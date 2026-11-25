@@ -134,6 +134,7 @@ VenueCaps BinanceVenue::caps() const noexcept {
   c.ws_order_entry = cfg_.ws_order_api;
   c.user_stream = cfg_.user_stream != UserStreamMode::None;
   c.internal_transfer = !cfg_.dry_run && cfg_.transfer.usable();
+  c.listing = true;
   return c;
 }
 
@@ -802,22 +803,141 @@ void BinanceVenue::on_md_open() {
   follow_md_demand();
 }
 
-void BinanceVenue::on_md_demand(InstrumentId id, bool needed) {
+void BinanceVenue::on_md_demand(InstrumentId id, MdLevel level) {
   if (md_feed_ == nullptr || pool_member()) return;
-  if (!md_feed_->set_released(id, !needed, md_conn_.is_live(), now_ns())) return;
-  if (!needed && !emit_md_released(*md_sink_, id_, id))
+  const MdLevel was = md_feed_->level(id);
+  if (!md_feed_->set_level(id, level, md_conn_.is_live(), now_ns())) return;
+  // Below Full the book is gone; the engine hears it as for a release.
+  if (was == MdLevel::Full && !emit_md_released(*md_sink_, id_, id))
     FASTMM_LOG_WARN("{}: {} released, but the market-data ring was full: the engine keeps its book",
                     cfg_.name,
                     symbols_->venue_symbol(id));
   stats_.books_total = md_feed_->book_count();
   stats_.books_released = md_feed_->released_count();
-  FASTMM_LOG_INFO("{}: {} market data {} ({} of {} released)",
+  FASTMM_LOG_INFO("{}: {} market data: {} ({} of {} without a book)",
                   cfg_.name,
                   symbols_->venue_symbol(id),
-                  needed ? "needed again" : "released",
+                  level == MdLevel::None  ? "released"
+                  : level == MdLevel::Top ? "top of book and trades"
+                                          : "the whole book",
                   stats_.books_released,
                   subscribed_.size());
   follow_md_demand();
+}
+
+// GET /api/v3/exchangeInfo?symbol=<one> (weight 20), on the REST connection, within the rate
+// limiter's bulk share. A pool member leaves it to its primary.
+void BinanceVenue::on_list_request(const ControlInstrumentMsg& m) {
+  constexpr std::uint32_t kExchangeInfoWeight = 20;
+  if (pool_member()) return;
+  const std::string_view sym = m.symbol.view();
+  if (rest_ == nullptr || rest_hard_stopped_) {
+    FASTMM_LOG_WARN("{}: cannot list {}: no REST connection", cfg_.name, sym);
+    return;
+  }
+  const std::int64_t now = now_ns();
+  if (!rate_.can_send(kExchangeInfoWeight, now, false, RateLimiter::kBulkShare)) {
+    FASTMM_LOG_WARN(
+        "{}: cannot list {} now: the request weight is used up; ask again", cfg_.name, sym);
+    return;
+  }
+  const Symbol symbol = m.symbol;
+  const std::uint64_t tier = m.arg;
+  std::weak_ptr<int> alive = alive_;
+  const bool queued = rest_->request("GET",
+                                     "/api/v3/exchangeInfo?symbol=" + std::string(sym),
+                                     {},
+                                     {},
+                                     [this, alive, symbol, tier](const net::HttpResponse& r) {
+                                       if (alive.expired() || r.error == net::NetError::Canceled)
+                                         return;
+                                       ++stats_.rest_requests;
+                                       note_rate_headers(r);
+                                       on_list_reply(r, symbol, tier);
+                                     });
+  if (!queued) {
+    FASTMM_LOG_WARN("{}: cannot list {}: the REST queue is full", cfg_.name, sym);
+    return;
+  }
+  rate_.on_bulk_sent(kExchangeInfoWeight, now);
+}
+
+void BinanceVenue::on_list_reply(const net::HttpResponse& r,
+                                 const Symbol& symbol,
+                                 std::uint64_t tier) {
+  if (!r.ok()) {
+    ++stats_.rest_errors;
+    int code = 0;
+    std::string msg;
+    static_cast<void>(decode_rest_error(r.body, code, msg));
+    FASTMM_LOG_WARN("{}: cannot list {}: exchangeInfo status={} code={} {}",
+                    cfg_.name,
+                    symbol.view(),
+                    r.status,
+                    code,
+                    msg);
+    return;
+  }
+  ExchangeInfo info;
+  if (const std::string err = decode_exchange_info(r.body, info); !err.empty()) {
+    ++stats_.rest_errors;
+    FASTMM_LOG_WARN("{}: cannot list {}: {}", cfg_.name, symbol.view(), err);
+    return;
+  }
+  const SymbolFilters* f = nullptr;
+  for (const SymbolFilters& s : info.symbols) {
+    if (iequals_symbol(s.symbol, symbol.view())) f = &s;
+  }
+  if (f == nullptr || !f->tick.is_positive() || !f->step.is_positive()) {
+    FASTMM_LOG_WARN("{}: cannot list {}: {}",
+                    cfg_.name,
+                    symbol.view(),
+                    f == nullptr ? "the venue does not list it" : "no tick or step size");
+    return;
+  }
+  Instrument inst{};
+  inst.venue = md_venue_;
+  inst.asset_class = AssetClass::Spot;
+  inst.flags = Instrument::kEnabled;
+  static_cast<void>(inst.symbol.assign(f->symbol));
+  static_cast<void>(inst.base.assign(f->base_asset));
+  static_cast<void>(inst.quote.assign(f->quote_asset));
+  inst.tick = f->tick;
+  inst.lot = f->step;
+  inst.min_qty = f->min_qty.is_positive() ? f->min_qty : f->step;
+  inst.max_qty = f->max_qty;
+  inst.min_notional = f->min_notional;
+  inst.max_notional = f->max_notional;
+  inst.status = trading_status(f->status);
+  if (!emit_instrument_list(*order_sink_, md_venue_, inst, tier))
+    FASTMM_LOG_WARN("{}: cannot list {}: the event ring is full", cfg_.name, symbol.view());
+}
+
+// The engine listed `id` (it is in the session's tables now): its streams join the market-data
+// connection with no data wanted until the engine asks (MdDemand), and the order path tracks it.
+// Allocates, once per listing, on this thread.
+void BinanceVenue::on_instrument_listed(InstrumentId id) {
+  if (symbols_ == nullptr || instruments_ == nullptr || !instruments_->contains(id) ||
+      symbols_->venue_of(id) != md_venue_)
+    return;
+  if (std::find(subscribed_.begin(), subscribed_.end(), id) != subscribed_.end()) return;
+  subscribed_.push_back(id);
+  if (md_feed_ && !pool_member()) {
+    md_feed_->add_instrument(id, MdLevel::None);
+    md_feed_->add_listed_subscription(md_subs_, id);
+  }
+  exec_replay_.set_streams(subscribed_.size());
+  audit_.set_streams(subscribed_.size());
+  std::size_t tracked = 0;
+  for (InstrumentId s : subscribed_) tracked = std::max<std::size_t>(tracked, s.value + 1U);
+  executions_.track(tracked, now_ns());
+  if (md_feed_ && !pool_member()) {
+    stats_.books_total = md_feed_->book_count();
+    stats_.books_released = md_feed_->released_count();
+  }
+  rules_.seed(id, rules_of(instruments_->get(id)));
+  if (rules_probe_.empty()) build_rules_target();
+  FASTMM_LOG_INFO("{}: {} listed as id {}", cfg_.name, symbols_->venue_symbol(id), id.value);
 }
 
 void BinanceVenue::follow_md_demand() {
@@ -1306,7 +1426,11 @@ void BinanceVenue::write_orders(Ring& ring) {
         } else if (is_reconcile_request(h)) {
           request_open_orders();
         } else if (is_md_demand(h)) {
-          on_md_demand(h.instrument, msg_cast<ControlMsg>(&h).arg != 0);
+          on_md_demand(h.instrument, md_demand_level(msg_cast<ControlMsg>(&h).arg));
+        } else if (is_list_request(h)) {
+          on_list_request(msg_cast<ControlInstrumentMsg>(&h));
+        } else if (is_instrument_listed(h)) {
+          on_instrument_listed(h.instrument);
         }
       },
       [this] {

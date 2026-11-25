@@ -74,14 +74,23 @@ class BinanceUsdmMdFeed : public binance::BasicBinanceMdFeed<BinanceUsdmMdParser
   }
   [[nodiscard]] StreamSubscriptions market_subscriptions() const {
     StreamSubscriptions subs;
-    for (InstrumentId id : ids_) {
-      const std::string sym(symbols_.lower_symbol(id));
-      std::vector<std::string> streams{sym + "@aggTrade"};
-      if (std::find(perps_.begin(), perps_.end(), id) != perps_.end())
-        streams.push_back(sym + "@markPrice@1s");
-      subs.add(id, std::move(streams));
-    }
+    for (InstrumentId id : ids_) add_market_subscription(subs, id, true);
     return subs;
+  }
+  // An instrument listed after the connections opened: its streams on each, by frames alone.
+  void add_listed_subscriptions(StreamSubscriptions& public_subs,
+                                StreamSubscriptions& market_subs,
+                                InstrumentId id) const {
+    static constexpr std::array<const char*, 2> kPublic = {"@depth@100ms", "@bookTicker"};
+    add_subscription(public_subs, id, kPublic, false);
+    add_market_subscription(market_subs, id, false);
+  }
+  void add_market_subscription(StreamSubscriptions& subs, InstrumentId id, bool in_url) const {
+    const std::string sym(symbols_.lower_symbol(id));
+    std::vector<std::string> streams{sym + "@aggTrade"};
+    if (std::find(perps_.begin(), perps_.end(), id) != perps_.end())
+      streams.push_back(sym + "@markPrice@1s");
+    subs.add(id, std::move(streams), {}, in_url);
   }
   // "/market/stream?streams=btcusdt@aggTrade/btcusdt@markPrice@1s": aggTrade for every
   // instrument, markPrice for the perpetuals.

@@ -312,8 +312,13 @@ class BinanceUsdmVenue final : public Venue, private ReconcileHooks {
   void open_rest();
   void report_channel_state(Channel ch, ConnState state, std::int32_t reason = 0);
   void on_trades_open();
-  // ControlCommand::MdDemand: the engine needs `id`'s market data, or no longer does.
-  void on_md_demand(InstrumentId id, bool needed);
+  // ControlCommand::MdDemand: what of `id`'s market data the engine needs.
+  void on_md_demand(InstrumentId id, MdLevel level);
+  // fastmm-ctl universe add (ControlCommand::ListInstrument): reads the symbol's rules and hands
+  // the instrument to the engine, which lists it (InstrumentListed) and asks for its data.
+  void on_list_request(const ControlInstrumentMsg& m);
+  void on_list_reply(const net::HttpResponse& r, const Symbol& symbol, std::uint64_t tier);
+  void on_instrument_listed(InstrumentId id);
   // The next SUBSCRIBE / UNSUBSCRIBE frames the md and trades connections owe the demand, if due.
   void follow_md_demand();
   void drain_outbound();
