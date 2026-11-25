@@ -87,7 +87,7 @@ Cancels skip every check, including the kill switch.
 
 | Value | Name | Cause |
 |---:|---|---|
-| 32 | `PoolExhausted` | the order pool or the id map is full: more than 4096 working orders (`kMaxOpenOrders`, `include/fastmm/core/oms.hpp`) |
+| 32 | `PoolExhausted` | the order pool or the id map is full: more working orders than `[engine] order_slots` (4096 by default) |
 | 33 | `UnknownOrder` | a cancel or replace for an id the OMS does not hold |
 | 34 | `InvalidState` | a cancel or replace for an order that is no longer working |
 | 35 | `DuplicateId` | the client order id is already in use, locally or at the venue |

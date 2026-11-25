@@ -70,7 +70,7 @@ The file holds an 8-byte sequence counter followed by one `StatusSnapshot`.
 | `balance_count`, `balances` | u32, 32 x balance entry | the balance table ([below](#balance-entry)); a gateway's is the account's over every strategy |
 | `perp_count`, `perps` | u32, 32 x perp entry | mark, index and funding per derivative that has reported ([below](#perp-entry)); a gateway's is the account's |
 | `ab_test`, `ab_arms` | char[40], 16 x char[24] | the `[ab]` test's name and its arms', empty without a test |
-| `quote_count`, `quotes` | u32, 256 x quote entry | the quote table, one entry per instrument in the table's order ([below](#quote-entry)) |
+| `quote_count`, `quotes` | u32, 256 x quote entry | the quote table, one entry per instrument in the table's order, the first 256 ([below](#quote-entry)) |
 | `metric_count`, `metrics` | u32, 32 x {name char[24], value f64} | the numbers the strategy publishes with `ctx.metric`, in the order it first named them |
 | `window_count`, `tzdata`, `windows` | u32, char[16], 32 x {name char[33], action u8, open u8, next_edge_s i64} | the [scheduled windows](../how-to/operations/schedule-windows.md) in the configuration's order: action (0 pull, 1 reduce_only), 1 while open, and when it next opens or closes in UTC seconds (INT64_MAX never, 0 before the engine starts); `tzdata` is the zone data's IANA release |
 | `gateway` | gateway block | `kind` 1 only, zero otherwise ([below](#gateway-block)) |

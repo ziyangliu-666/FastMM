@@ -86,6 +86,7 @@ Every FastMM program reads one TOML file passed with `--config <file.toml>`. Exa
 | `base_flows_from` | string |  | what base_flows measures the accounts' balance against the position from: session (the difference when the session's balances first settle) \| zero (the position is to equal the balance, a difference at the start included) (default session) |
 | `md_on_demand` | boolean |  | market data only for the instruments the engine needs: those the strategy wants (ctx.need_market_data), with a position or working orders, or pricing the FX conversion; the venue unsubscribes the others' streams on the open connection and subscribes them again when needed (Binance Spot and USD-M; other venues keep every stream) (default false) |
 | `md_release_s` | integer |  | md_on_demand: how long an instrument goes unneeded before its market data is released, s of engine time (default 60) |
+| `order_slots` | integer |  | orders the engine holds open at once, 64 to 1048576; an order past them is refused (PoolExhausted) (default 4096) |
 <!-- END config-keys -->
 
 `io_uring` is blocked by some seccomp profiles, including Docker's default ([Network reactor](../explanation/architecture.md#network-reactor)). `tsc_recalibrate_s`: the engine clock stays continuous and slews each measured offset away over one period (at most 500 ppm); it steps, with a warning, only when it was more than 1 ms off. `on_kill`: [Kill switch and shutdown](../how-to/operations/kill-switch-and-shutdown.md#after-a-kill-the-engine-trips-itself).

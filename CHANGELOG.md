@@ -49,6 +49,9 @@ All notable changes are recorded here (Keep a Changelog format).
 - tools: `journal_dump.py` names `MdDemand` and the engine's window and md demand timers.
 
 ### Changed
+- core: the instrument tables are sized at start-up from the instrument table, no longer capped at 256.
+- core: `[engine] order_slots` sets the open orders the engine holds (4096 by default, 64 to 1048576).
+- core: `[risk.underlying]` and `[gateway.underlying]` take up to 255 base assets, not 8.
 - core: the engine keeps its own copy of the instrument table.
 - venues: a Binance Spot symbol not trading at start-up is held instead of disabled.
 - core: `journal_retention_days` covers `.fmj.zst` and runs every minute in `fastmm-live`, not only at start.
