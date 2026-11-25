@@ -94,6 +94,13 @@ struct EngineConfig {
   BaseFlows base_flows = BaseFlows::Off;
   Duration base_flows_settle = seconds(30);
   bool base_flows_from_zero = false;
+  // [engine] md_on_demand, md_release_s: the engine tells each venue which instruments' market data
+  // it needs (ControlCommand::MdDemand on the outbound ring). An instrument is needed while the
+  // strategy wants it (StrategyContext::need_market_data, every one at the start), while it has a
+  // position or working orders, and while the FX conversion prices with its book; one that has not
+  // been needed for md_release is released. Off: every instrument's market data, all session.
+  bool md_on_demand = false;
+  Duration md_release = seconds(60);
   // [engine] queue_conservatism (a backtest: [backtest] queue_conservatism), in bps of 1: how much
   // of a level's shrink ahead of our order the queue estimate (StrategyContext::queue_ahead)
   // credits to cancels ahead of it. 10000: none.

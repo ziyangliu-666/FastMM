@@ -419,6 +419,20 @@ inline constexpr KeySpec kConfigSchema[] = {
      "what base_flows measures the accounts' balance against the position from: session (the "
      "difference when the session's balances first settle) | zero (the position is to equal the "
      "balance, a difference at the start included) (default session)"},
+    {"engine",
+     "md_on_demand",
+     KeyType::Bool,
+     false,
+     "market data only for the instruments the engine needs: those the strategy wants "
+     "(ctx.need_market_data), with a position or working orders, or pricing the FX conversion; "
+     "the venue unsubscribes the others' streams on the open connection and subscribes them again "
+     "when needed (Binance Spot and USD-M; other venues keep every stream) (default false)"},
+    {"engine",
+     "md_release_s",
+     KeyType::Int,
+     false,
+     "md_on_demand: how long an instrument goes unneeded before its market data is released, s of "
+     "engine time (default 60)"},
     // [venues.<name>]
     {"venues.*",
      "kind",

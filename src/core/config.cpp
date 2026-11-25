@@ -1013,6 +1013,9 @@ Config Config::parse(std::string_view text, const LoadOptions& opts, std::string
     get(*t, "base_flows_from", e.base_flows_from);
     if (e.base_flows_from != "session" && e.base_flows_from != "zero")
       fail_at(*t->get("base_flows_from"), "base_flows_from must be session|zero");
+    get(*t, "md_on_demand", e.md_on_demand);
+    get(*t, "md_release_s", e.md_release_s);
+    if (e.md_release_s < 1) fail_at(*t->get("md_release_s"), "md_release_s must be >= 1");
     for (std::size_t b : {e.md_ring_bytes, e.order_ring_bytes, e.journal_ring_bytes}) {
       if ((b & (b - 1)) != 0 || b < 64)
         throw ConfigError("engine ring sizes must be powers of two >= 64", line_of(*t), col_of(*t));
@@ -1350,10 +1353,14 @@ Config Config::parse(std::string_view text, const LoadOptions& opts, std::string
           if (other.name == g.name)
             fail_at(*h.get("name"), fmt::format("risk.hazard: two groups are named '{}'", g.name));
         }
-        for (const toml::node& m : *h.get("instruments")->as_array())
-          g.instruments.push_back(m.value_or(std::string{}));
-        if (g.instruments.empty())
-          fail_at(*h.get("instruments"), "risk.hazard.instruments must name an instrument");
+        if (const auto* names = h.get_as<toml::array>("instruments")) {
+          for (const toml::node& m : *names) g.instruments.push_back(m.value_or(std::string{}));
+        }
+        if (g.instruments.empty()) {
+          const toml::node* at = h.get("instruments");
+          fail_at(at != nullptr ? *at : static_cast<const toml::node&>(h),
+                  "risk.hazard.instruments must name an instrument");
+        }
         if (const auto* w = h.get_as<toml::table>("weights")) {
           for (const auto& [k, v] : *w) {
             const std::optional<double> x = v.value<double>();

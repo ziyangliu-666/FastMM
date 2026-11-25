@@ -168,10 +168,14 @@ struct EngineStats {
   std::uint64_t flattens = 0;              // operator flattens started (ControlCommand::Flatten)
   std::uint64_t reduce_only_switches = 0;  // ControlCommand::ReduceOnly applied
   std::uint64_t window_switches = 0;       // [[windows]] opened or closed
-  std::uint64_t home_changes = 0;          // pool homes changed (ControlCommand::PoolHome)
-  std::uint64_t home_unavailable = 0;      // orders refused HomeUnavailable
-  std::uint64_t home_spills = 0;           // adding orders spill = "busy" sent off their home
-  std::uint64_t priced_out = 0;            // orders and moves refused PricedOut ([capacity])
+  // [engine] md_on_demand: instruments whose market data the engine released and asked for again
+  // (ControlCommand::MdDemand).
+  std::uint64_t md_releases = 0;
+  std::uint64_t md_requests = 0;
+  std::uint64_t home_changes = 0;      // pool homes changed (ControlCommand::PoolHome)
+  std::uint64_t home_unavailable = 0;  // orders refused HomeUnavailable
+  std::uint64_t home_spills = 0;       // adding orders spill = "busy" sent off their home
+  std::uint64_t priced_out = 0;        // orders and moves refused PricedOut ([capacity])
   std::uint64_t treasury_records = 0;  // pool treasury transfer steps (ControlCommand::Transfer)
   // [engine] base_flows: changes of a base asset no fill or transfer made, and those the position
   // took (base_flows = "adjust").
@@ -219,6 +223,9 @@ class Engine {
   static constexpr Duration kFlowPeriod = seconds(1);
   // [[windows]]: the next instant a window opens or closes (core/windows.hpp).
   static constexpr std::uint8_t kWindowTimer = 9;
+  // [engine] md_on_demand: which instruments' market data is needed, every kMdDemandPeriod.
+  static constexpr std::uint8_t kMdDemandTimer = 10;
+  static constexpr Duration kMdDemandPeriod = seconds(1);
 
   Engine(const EngineConfig& cfg,
          const InstrumentTable& instruments,
@@ -488,6 +495,10 @@ class Engine {
         checkpoint_timer_ = timers_.add(now_, cfg_.checkpoint_interval, /*repeat=*/true);
     }
     if (!flows_.empty()) flow_timer_ = timers_.add(now_, kFlowPeriod, /*repeat=*/true);
+    if (cfg_.md_on_demand) {
+      md_since_.fill(now_.ns);
+      md_timer_ = timers_.add(now_, kMdDemandPeriod, /*repeat=*/true);
+    }
     flush_out();
     unlatch_clock();
     hide_own_all();
@@ -596,6 +607,21 @@ class Engine {
     if (id.value >= kMaxInstruments || !watch_[id.value].quiet) return;
     watch_[id.value].quiet = false;
     interest_changed(id);
+  }
+  // ---- market data on demand (StrategyContext::need_market_data, [engine] md_on_demand) ---------
+  // The strategy's want; with md_on_demand an instrument wanted again is asked for at once, one no
+  // longer wanted is released by the next md_demand_tick() past md_release.
+  void need_market_data(InstrumentId id, bool on) noexcept {
+    if (id.value >= kMaxInstruments || md_want_[id.value] == on) return;
+    md_want_[id.value] = on;
+    if (on && cfg_.md_on_demand && instruments_.contains(id) && !md_held_[id.value]) {
+      md_since_[id.value] = now_.ns;
+      md_demand(id, true);
+    }
+  }
+  // Whether the engine has the instrument's market data asked for (true without md_on_demand).
+  [[nodiscard]] bool market_data_held(InstrumentId id) const noexcept {
+    return id.value < kMaxInstruments && md_held_[id.value];
   }
   [[nodiscard]] const Position& position(InstrumentId id) const noexcept {
     return positions_.get(id);
@@ -1552,6 +1578,8 @@ class Engine {
       sweep_tick();  // replay of the pools' sweep
     } else if (t.engine == kFlowTimer) {
       flow_tick();  // replay of the base flows' look
+    } else if (t.engine == kMdDemandTimer) {
+      md_demand_tick();  // replay of the market-data demand's look
     } else if (t.engine != 0) {
       check_param_age();  // replay of the engine's max_param_age timer
     } else {
@@ -3322,6 +3350,8 @@ class Engine {
         break;
       case ControlCommand::BaseFlow:
         break;  // the engine's own record (flow_tick): a replay finds the flow again
+      case ControlCommand::MdDemand:
+        break;  // engine output, see md_demand
       case ControlCommand::ResetLossBudget:
         reset_loss_budget();
         break;
@@ -4044,8 +4074,9 @@ class Engine {
     const bool sweep_timer = sweep_timer_.valid() && id == sweep_timer_;
     const bool flow_timer = flow_timer_.valid() && id == flow_timer_;
     const bool window_timer = window_timer_.valid() && id == window_timer_;
+    const bool md_timer = md_timer_.valid() && id == md_timer_;
     const bool engine_timer = ack_timer || flatten_timer || state_timer || checkpoint_timer ||
-                              sweep_timer || flow_timer || window_timer ||
+                              sweep_timer || flow_timer || window_timer || md_timer ||
                               (param_timer_.valid() && id == param_timer_);
     // Journal a synthetic TimerMsg so replay reproduces the strategy's timer calls.
     if (journal_.enabled()) {
@@ -4059,6 +4090,7 @@ class Engine {
                  : sweep_timer      ? kSweepTimer
                  : flow_timer       ? kFlowTimer
                  : window_timer     ? kWindowTimer
+                 : md_timer         ? kMdDemandTimer
                  : engine_timer     ? 1
                                     : 0;
       t.user_data = user_data;
@@ -4095,6 +4127,8 @@ class Engine {
       sweep_tick();
     } else if (flow_timer) {
       flow_tick();
+    } else if (md_timer) {
+      md_demand_tick();
     } else if (engine_timer) {
       param_timer_ = TimerId{};  // a one-shot timer is freed once it has fired
       flush_out();
@@ -5917,6 +5951,51 @@ class Engine {
     ++stats_.cancels_sent;
   }
 
+  // ---- market data on demand ([engine] md_on_demand) --------------------------------------------
+  // An instrument's market data is needed while the strategy wants it, while it has a position or
+  // working orders (an order's fills and the position's risk are read off its book) and while the
+  // FX conversion prices with it.
+  [[nodiscard]] bool md_needed(const Instrument& inst) const noexcept {
+    const std::size_t i = inst.id.value;
+    return md_want_[i] || cfg_.fx.prices[i] != 0 || oms_.open_count(inst.id) != 0 ||
+           !positions_.get(inst.id).qty.is_zero();
+  }
+  // Every kMdDemandPeriod: a needed instrument whose data was released is asked for again; one not
+  // needed for md_release is released. Nothing is released while a venue reconciles or the session
+  // waits for its first reconciliation: the positions are not known yet.
+  void md_demand_tick() noexcept {
+    const bool settled = reconciling_ == 0 && awaiting_ == 0;
+    for (const Instrument& inst : instruments_) {
+      const std::size_t i = inst.id.value;
+      if (md_needed(inst)) {
+        md_since_[i] = now_.ns;
+        if (!md_held_[i]) md_demand(inst.id, true);
+      } else if (md_held_[i] && settled && now_.ns - md_since_[i] >= cfg_.md_release.ns) {
+        md_demand(inst.id, false);
+      }
+    }
+    flush_out();
+  }
+  // Tells the instrument's venue (its market-data venue: a pool's primary) whether its data is
+  // needed. The venue answers a release with a Disconnected state for the instrument
+  // (ConnectionStateMsg::kMdReleased), a request with a snapshot.
+  void md_demand(InstrumentId id, bool on) noexcept {
+    const Instrument& inst = instruments_.get(id);
+    md_held_[id.value] = on;
+    ControlMsg m{};
+    init_header(m, EventType::Control, id, inst.venue);
+    m.hdr.recv_ts = now_;
+    m.command = ControlCommand::MdDemand;
+    m.arg = on ? 1 : 0;
+    queue_out(m.hdr);
+    if (on) {
+      ++stats_.md_requests;
+    } else {
+      ++stats_.md_releases;
+    }
+    FASTMM_LOG_INFO("{}: market data {}", inst.symbol.view(), on ? "needed again" : "released");
+  }
+
   // The venue keeps refusing to cancel an order the engine thinks is working: ask the connector
   // for its open orders rather than retrying a cancel that cannot succeed.
   void request_reconcile(const OmsUpdate& u) noexcept {
@@ -6842,6 +6921,12 @@ class Engine {
   // [engine] base_flows: the base assets watched (FlowGroup).
   std::vector<FlowGroup> flows_;
   TimerId flow_timer_{};
+  // [engine] md_on_demand: the strategy's want (need_market_data), whether the engine has the data
+  // asked for, and when each instrument was last needed (engine clock, ns).
+  TimerId md_timer_{};
+  std::array<bool, kMaxInstruments> md_want_ = filled_true();
+  std::array<bool, kMaxInstruments> md_held_ = filled_true();
+  std::array<std::int64_t, kMaxInstruments> md_since_{};
   // Intents and notices for the transfer worker (core/transfer_worker.hpp).
   std::unique_ptr<SpscRing<LaneIntent, kLaneRing>> lane_out_;
   std::array<std::atomic<std::uint64_t>, kMaxVenues> hold_seq_pub_{};
