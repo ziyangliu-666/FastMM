@@ -251,6 +251,7 @@ static_assert(std::same_as<decltype(lvalue<Ctx>().rng()), Xoshiro256ss&>);
 | `cancel_timer(id)` | false when the timer no longer exists |
 | `watch(id, on)` | `watch(id, false)` stops `on_book`, `on_book_ticker`, `on_trade` and `on_option_ticker` for an instrument; its book stays current |
 | `quiet_book(id, lo, hi)`, `quiet_book(id)` | calls `on_book` only once the mid reaches `lo` or `hi` or the book turns invalid; the one-argument form ends it |
+| `need_market_data(id, on)`, `market_data_held(id)` | with `[engine] md_on_demand`, whether the strategy needs an instrument's market data at all ([Market data on demand](../how-to/operations/running-in-production.md#market-data-on-demand)); every instrument is needed at the start. `false` on one it neither quotes nor prices from releases it after `md_release_s` without a position or working order, and its book is empty from then on; `true` asks for it again at once |
 | `quoting_enabled()`, `killed()`, `venue_killed(venue)` | quoting state, the global kill switch, one venue's kill switch |
 | `reduce_only(id)` | [reduce-only mode](../how-to/operations/operate-a-running-session.md#reduce-only-mode) holds the instrument: an order or replace that would leave its position no nearer zero is refused with `ReduceOnly`, so quote only the side that reduces |
 | `note_quote(id, side, reason, budget = {})` | why the strategy quotes a side as it does, up to 23 bytes, and its budget, for `fastmm-top`'s quote table ([Monitoring](../how-to/operations/monitor-with-fastmm-top.md)) |

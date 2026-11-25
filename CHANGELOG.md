@@ -41,6 +41,12 @@ All notable changes are recorded here (Keep a Changelog format).
 - python: hot `ctx.quote_context`, `bid_context`, `ask_context` and `Strategy.quote_context_names`.
 - python: `Store.fill_context()`.
 - strategies: `basic_mm` publishes the mid and its inventory-skewed centre as its quote context.
+- core: `[engine] md_on_demand` releases the market data of instruments nothing needs, after `md_release_s`.
+- core: `ctx.need_market_data(id, on)` says whether the strategy needs an instrument's market data.
+- core: a position, a working order or an FX price keeps an instrument's market data; the engine journals each `MdDemand`.
+- venues: Binance Spot and USD-M unsubscribe and subscribe an instrument's streams on open connections and md copies.
+- live: the venue status line reports the market-data bytes received, and each md copy its own.
+- tools: `journal_dump.py` names `MdDemand` and the engine's window and md demand timers.
 
 ### Changed
 - core: the engine keeps its own copy of the instrument table.
