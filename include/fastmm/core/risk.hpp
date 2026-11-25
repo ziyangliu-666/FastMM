@@ -240,6 +240,10 @@ class RiskEngine {
   // [risk] stale_md_ms: a quiet FX book updates seldom) set, no older than that. Without a usable
   // rate an order that opens exposure in that currency is refused (FxRateUnknown) while max_loss
   // or an exposure cap is set; one that only takes its position towards zero passes.
+  // The currency index (FxPlan::ccy) of an instrument listed while the session runs.
+  void set_currency(InstrumentId id, std::uint8_t c) noexcept {
+    if (id.value < fx_ccy_.size()) fx_ccy_[id.value] = c;
+  }
   void set_fx(const FxPlan& plan) noexcept {
     fx_on_ = plan.active();
     fx_stale_ = plan.stale;
@@ -265,6 +269,10 @@ class RiskEngine {
     und_begin_ = plan.begin;
     for (std::size_t u = 0; u < kMaxUnderlyings; ++u) und_max_[u] = plan.max_net[u].raw;
     update_flags();
+  }
+  // An instrument listed while the session runs counts towards underlying `u` from now on.
+  bool add_underlying_member(InstrumentId id, std::size_t u) noexcept {
+    return fastmm::add_underlying_member(und_of_, und_members_, und_begin_, und_count_, id, u);
   }
   // A new limit for underlying `u` (0 lifts it). Returns false for an index the plan does not have.
   bool set_underlying_limit(std::size_t u, Qty max_net) noexcept {

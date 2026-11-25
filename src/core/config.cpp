@@ -1022,6 +1022,12 @@ Config Config::parse(std::string_view text, const LoadOptions& opts, std::string
         e.order_slots > static_cast<std::int64_t>(kOrderSlotLimit))
       fail_at(*t->get("order_slots"),
               fmt::format("order_slots must be in [{}, {}]", kMinOrderSlots, kOrderSlotLimit));
+    get(*t, "max_instruments", e.max_instruments);
+    if (e.max_instruments < 0 || e.max_instruments > static_cast<std::int64_t>(kInstrumentLimit))
+      fail_at(*t->get("max_instruments"),
+              fmt::format("max_instruments must be in [0, {}]", kInstrumentLimit));
+    // Every component built from now on, the connectors' and the engine's, has room for them.
+    reserve_instruments(static_cast<std::size_t>(e.max_instruments));
     for (std::size_t b : {e.md_ring_bytes, e.order_ring_bytes, e.journal_ring_bytes}) {
       if ((b & (b - 1)) != 0 || b < 64)
         throw ConfigError("engine ring sizes must be powers of two >= 64", line_of(*t), col_of(*t));
@@ -1822,6 +1828,7 @@ std::string Config::redacted() const {
   if (engine.send_token_reserve != 0) kv("send_token_reserve", engine.send_token_reserve);
   if (engine.quote_room_reserve != 0) kv("quote_room_reserve", engine.quote_room_reserve);
   if (engine.order_slots != 4096) kv("order_slots", engine.order_slots);
+  if (engine.max_instruments != 0) kv("max_instruments", engine.max_instruments);
   kv("post_only", engine.post_only);
   kv("supports_replace", engine.supports_replace);
   kq("on_kill", engine.on_kill);
@@ -2285,6 +2292,7 @@ std::string Config::effective_toml() const {
   if (engine.quote_room_reserve != 0)
     e.insert("quote_room_reserve", static_cast<std::int64_t>(engine.quote_room_reserve));
   if (engine.order_slots != 4096) e.insert("order_slots", engine.order_slots);
+  if (engine.max_instruments != 0) e.insert("max_instruments", engine.max_instruments);
   e.insert("on_kill", engine.on_kill);
   // Only when set, so a configuration without it keeps its effective text and hash.
   if (engine.cancel_unknown != "all") e.insert("cancel_unknown", engine.cancel_unknown);

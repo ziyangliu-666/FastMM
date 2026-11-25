@@ -33,6 +33,12 @@
 // status in the instrument table (Instrument::status, the high nibble of byte 119, beside
 // option_type in the low one; zero, trading, in older files).
 //
+// Format v7 (readers accept v1 to v7) adds InstrumentList records: an instrument joined the table
+// while the session ran (fastmm-ctl universe add). The venue's message has no id; the engine's
+// own record (kSynthetic) carries the id it took. A part opened after the listing has the
+// instrument in its header table, and a replay of the whole session finds it in the record.
+// Control records may carry ListInstrument (a ControlInstrumentMsg), InstrumentListed and SetTier.
+//
 // Blocks are 1 MiB max; a message never straddles blocks. A trailer is an empty block with
 // kBlockFlagTrailer; if it is missing the file was not closed cleanly and the reader
 // discards any partial tail block (crc mismatch / short read).
@@ -62,7 +68,7 @@
 
 namespace fastmm {
 
-inline constexpr std::uint32_t kJournalVersion = 6;
+inline constexpr std::uint32_t kJournalVersion = 7;
 inline constexpr std::uint32_t kJournalMinVersion = 1;  // oldest version JournalReader opens
 inline constexpr std::size_t kJournalBlockBytes = 1U << 20;
 inline constexpr std::size_t kJournalExtentBytes = 64U << 20;
@@ -432,11 +438,16 @@ class JournalFileWriter {
   void rotate() noexcept;     // closes the current part and opens the next
   // Follows the engine clock (engine_ns_) through a drained record.
   void follow_clock(const EventHeader& h) noexcept;
+  // Keeps an instrument the engine listed (its InstrumentList record) for the next part's table.
+  void note_listed(const EventHeader& h);
+  // Adds the instruments listed since the last part to the prologue's table.
+  void grow_prologue();
 
   MsgRing& ring_;
   std::string base_path_;
   JournalOptions opts_;
   std::vector<std::byte> prologue_;  // header + tables, rewritten at the head of every part
+  std::vector<Instrument> listed_;   // listed since the prologue was last built
   mutable std::mutex parts_mutex_;   // part_paths_ is read by other threads
   std::vector<std::string> part_paths_;
   std::uint64_t part_ = 0;

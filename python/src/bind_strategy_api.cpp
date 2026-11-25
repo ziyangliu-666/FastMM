@@ -513,6 +513,41 @@ void py_on_instrument_rules(PyRun& r, InstrumentId id, const Instrument& inst, b
   r.call(Hook::InstrumentRules, args, 2);
 }
 
+void py_on_instrument(PyRun& r,
+                      InstrumentId id,
+                      const Instrument& inst,
+                      const InstrumentEvent& e,
+                      bool call) noexcept {
+  const PyRun::Scope scope(r);
+  try {
+    if (e.kind == InstrumentEvent::Kind::Listed && id.value == r.inst_objs_.size()) {
+      r.inst_objs_.push_back(py::cast(InstrumentInfo{inst}));
+      r.book_objs_.push_back(py::cast(BookView{r.guard_, 0, nullptr, inst.id}));
+      r.book_views_.push_back(r.book_objs_.back().cast<BookView*>());
+      r.pos_objs_.push_back(py::cast(PositionView{r.guard_, 0, nullptr, inst.id}));
+      r.pos_views_.push_back(r.pos_objs_.back().cast<PositionView*>());
+      py::list insts(r.inst_tuple_);
+      insts.append(r.inst_objs_.back());
+      r.inst_tuple_ = py::tuple(insts);
+    }
+  } catch (...) {
+    r.fail_current("on_instrument");
+    return;
+  }
+  if (!call || id.value >= r.inst_objs_.size()) return;
+  py::object kind;
+  py::object tier;
+  try {
+    kind = py::str(e.kind == InstrumentEvent::Kind::Listed ? "listed" : "tier");
+    tier = py::str(std::string(to_string(e.tier)));
+  } catch (...) {
+    r.fail_current("on_instrument");
+    return;
+  }
+  PyObject* args[5] = {nullptr, r.ctx_.ptr(), r.inst_objs_[id.value].ptr(), kind.ptr(), tier.ptr()};
+  r.call(Hook::Listing, args, 4);
+}
+
 void py_on_risk_reject(PyRun& r, const RiskReject& reject) noexcept {
   const PyRun::Scope scope(r);
   // Rejects are rare and the hook keeps what it likes: a fresh object each time, no view.

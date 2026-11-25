@@ -278,6 +278,46 @@ class HotStrategy {
     }
   }
 
+  // An instrument joined the table while the session ran: it gets a record and parameter block
+  // like the others' (the shared parameters of an instrument that holds none of its own). This
+  // allocates, once per listing; an id past the slow tier's room is left out (its hooks are not
+  // called).
+  template <class Ctx>
+  void on_instrument(Ctx& ctx, InstrumentId id, const InstrumentEvent& e) noexcept {
+    if (e.kind != InstrumentEvent::Kind::Listed || id.value < inst_f_.size()) return;
+    if (slow_ != nullptr && id.value >= slow_->instruments()) return;
+    const std::size_t old = inst_f_.size();
+    const std::size_t n = id.value + 1U;
+    std::size_t shared = old;
+    for (std::size_t k = 0; k < old; ++k) {
+      if (own_[k].none()) {
+        shared = k;
+        break;
+      }
+    }
+    try {
+      records_.resize(n * record_size_);
+      params_.resize(n * param_bytes_);
+      inst_f_.resize(n);
+      param_ts_.resize(n, 0);
+      own_.resize(n);
+      param_seq_.resize(n, 0);
+      last_top_.resize(n);
+    } catch (...) {
+      return;
+    }
+    for (std::size_t i = old; i < n; ++i) {
+      if (record_size_ > 0)
+        std::memcpy(records_.data() + i * record_size_, program_.record.data(), record_size_);
+      if (param_bytes_ > 0)
+        std::memcpy(params_.data() + i * param_bytes_,
+                    shared < old ? params_.data() + shared * param_bytes_ : program_.record.data(),
+                    param_bytes_);
+      const Instrument& inst = ctx.instrument(InstrumentId{static_cast<std::uint32_t>(i)});
+      inst_f_[i] = {to_f(inst.tick.raw), to_f(inst.lot.raw), to_f(inst.min_qty.raw)};
+    }
+  }
+
   // The venue changed the instrument's rules: the hooks read the new tick, lot and min_qty.
   template <class Ctx>
   void on_instrument_rules(Ctx& ctx, InstrumentId id, const InstrumentRulesMsg&) noexcept {
@@ -466,6 +506,7 @@ class HotStrategy {
                                 fastmm_hot_fn fn,
                                 std::int32_t hook,
                                 std::int32_t timer) noexcept {
+    if (FASTMM_UNLIKELY(id.value >= inst_f_.size())) return;  // listed past its room
     const Instrument& inst = ctx.instrument(id);
     const InstFloats& f = inst_f_[id.value];
     fastmm_hot_ctx& c = cx_;

@@ -14,8 +14,10 @@
 #include "fastmm/core/strong_id.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 #include <type_traits>
 #include <vector>
@@ -142,9 +144,17 @@ enum class InstrumentError : std::uint8_t {
   EmptySymbol,
 };
 
-// Dense-by-id table built at startup; symbol lookup is a sorted array keyed by (venue, symbol).
-// Ids are the insertion index. Adding an instrument raises the process's capacity to the table's
-// size (core/capacity.hpp), so the components built for the table have room for every id in it.
+// Dense-by-id table; symbol lookup is a sorted array keyed by (venue, symbol). Ids are the
+// insertion index and are never reused. Adding an instrument raises the process's capacity to the
+// table's size (core/capacity.hpp), so the components built for the table have room for every id
+// in it.
+//
+// Two ways in. add() is for a table one thread owns (the start-up table, the engine's copy): it
+// keeps the sorted index, and allocates only past what reserve() made room for. publish() is for a
+// table other threads read while one thread adds to it (fastmm-live's table, which the connectors
+// and the control thread read while instruments are listed): it never moves an instrument, needs
+// the room reserve() made, and leaves the instrument out of the sorted index; a reader sees an
+// instrument whole once size() counts it, and find() looks through the unindexed ones one by one.
 class InstrumentTable {
  public:
   struct Key {
@@ -157,62 +167,119 @@ class InstrumentTable {
   // A table that refuses (TableFull) more than `capacity` instruments.
   explicit InstrumentTable(std::size_t capacity) noexcept
       : capacity_(std::min(capacity, kInstrumentLimit)) {}
+  InstrumentTable(const InstrumentTable& o)
+      : capacity_(o.capacity_),
+        by_id_(o.begin(), o.end()),
+        by_symbol_(o.by_symbol_),
+        indexed_(o.indexed_),
+        size_(by_id_.size()) {}
+  InstrumentTable(InstrumentTable&& o) noexcept
+      : capacity_(o.capacity_),
+        by_id_(std::move(o.by_id_)),
+        by_symbol_(std::move(o.by_symbol_)),
+        indexed_(o.indexed_),
+        size_(by_id_.size()) {
+    o.clear();
+  }
+  InstrumentTable& operator=(const InstrumentTable& o) {
+    if (this != &o) {
+      capacity_ = o.capacity_;
+      by_id_.assign(o.begin(), o.end());
+      by_symbol_ = o.by_symbol_;
+      indexed_ = o.indexed_;
+      size_.store(by_id_.size(), std::memory_order_release);
+    }
+    return *this;
+  }
+  InstrumentTable& operator=(InstrumentTable&& o) noexcept {
+    if (this != &o) {
+      capacity_ = o.capacity_;
+      by_id_ = std::move(o.by_id_);
+      by_symbol_ = std::move(o.by_symbol_);
+      indexed_ = o.indexed_;
+      size_.store(by_id_.size(), std::memory_order_release);
+      o.clear();
+    }
+    return *this;
+  }
+  ~InstrumentTable() = default;
 
-  // Start-up only: the arrays grow as instruments are added.
+  // Room for `n` instruments without allocating (at most capacity()). Before readers on other
+  // threads see the table: publish() adds only within it.
+  void reserve(std::size_t n) {
+    n = std::min(n, capacity_);
+    by_id_.reserve(n);
+    by_symbol_.reserve(n);
+  }
+  // Instruments add() and publish() take without allocating.
+  [[nodiscard]] std::size_t room() const noexcept { return by_id_.capacity(); }
+
+  // A table one thread owns. Allocates past reserve().
   Result<InstrumentId, InstrumentError> add(const Instrument& inst) noexcept {
-    if (inst.symbol.empty()) return fail(InstrumentError::EmptySymbol);
-    if (!inst.tick.is_positive()) return fail(InstrumentError::InvalidTick);
-    if (!inst.lot.is_positive()) return fail(InstrumentError::InvalidLot);
-    if (by_id_.size() >= capacity_) return fail(InstrumentError::TableFull);
+    if (auto bad = check(inst)) return fail(*bad);
     const InstrumentId id{static_cast<std::uint32_t>(by_id_.size())};
     const Key key{inst.venue, inst.symbol};
-    const auto at = std::lower_bound(
-        by_symbol_.begin(), by_symbol_.end(), key, [](const Entry& e, const Key& k) {
-          return e.key < k;
-        });
-    if (at != by_symbol_.end() && at->key == key) return fail(InstrumentError::DuplicateSymbol);
+    const auto at = lower(key);
+    if ((at != by_symbol_.end() && at->key == key) || find_unindexed(key) != nullptr)
+      return fail(InstrumentError::DuplicateSymbol);
     by_symbol_.insert(at, Entry{key, id});
     by_id_.push_back(inst);
     by_id_.back().id = id;
+    if (indexed_ + 1 == by_id_.size()) indexed_ = by_id_.size();
+    size_.store(by_id_.size(), std::memory_order_release);
     reserve_instruments(by_id_.size());
     return id;
   }
+  // A table other threads read: the instrument at the next id, within the room reserve() made
+  // (TableFull past it). One thread adds; any thread reads.
+  Result<InstrumentId, InstrumentError> publish(const Instrument& inst) noexcept {
+    if (auto bad = check(inst)) return fail(*bad);
+    if (by_id_.size() >= by_id_.capacity()) return fail(InstrumentError::TableFull);
+    if (find(inst.venue, inst.symbol.view()) != nullptr)
+      return fail(InstrumentError::DuplicateSymbol);
+    const InstrumentId id{static_cast<std::uint32_t>(by_id_.size())};
+    by_id_.push_back(inst);  // within capacity: nothing moves
+    by_id_.back().id = id;
+    size_.store(by_id_.size(), std::memory_order_release);
+    return id;
+  }
 
-  [[nodiscard]] std::size_t size() const noexcept { return by_id_.size(); }
+  [[nodiscard]] std::size_t size() const noexcept { return size_.load(std::memory_order_acquire); }
   // The most instruments add() takes.
   [[nodiscard]] std::size_t capacity() const noexcept { return capacity_; }
-  [[nodiscard]] bool contains(InstrumentId id) const noexcept { return id.value < by_id_.size(); }
+  [[nodiscard]] bool contains(InstrumentId id) const noexcept { return id.value < size(); }
   [[nodiscard]] const Instrument& get(InstrumentId id) const noexcept {
     FASTMM_ASSERT(contains(id));
-    return by_id_[id.value];
+    return by_id_.data()[id.value];
   }
   [[nodiscard]] Instrument& get(InstrumentId id) noexcept {
     FASTMM_ASSERT(contains(id));
-    return by_id_[id.value];
+    return by_id_.data()[id.value];
   }
   [[nodiscard]] const Instrument& operator[](InstrumentId id) const noexcept { return get(id); }
   [[nodiscard]] const Instrument* find(VenueId venue, std::string_view symbol) const noexcept {
     const Key key{venue, Symbol(symbol)};
-    const auto at = std::lower_bound(
-        by_symbol_.begin(), by_symbol_.end(), key, [](const Entry& e, const Key& k) {
-          return e.key < k;
-        });
-    return at != by_symbol_.end() && at->key == key ? &by_id_[at->id.value] : nullptr;
+    const auto at = lower(key);
+    if (at != by_symbol_.end() && at->key == key) return by_id_.data() + at->id.value;
+    return find_unindexed(key);
   }
   [[nodiscard]] const Instrument* begin() const noexcept { return by_id_.data(); }
-  [[nodiscard]] const Instrument* end() const noexcept { return by_id_.data() + by_id_.size(); }
+  [[nodiscard]] const Instrument* end() const noexcept { return by_id_.data() + size(); }
   [[nodiscard]] const Instrument* data() const noexcept { return by_id_.data(); }
   // Two instruments settle alike when they name the same settlement currency, linear or inverse
   // (Deribit's inverse BTC-PERPETUAL and its BTC-quoted options both settle in BTC); an unnamed
   // currency only matches another unnamed one of the same kind.
+  [[nodiscard]] static bool settle_alike(const Instrument& a, const Instrument& b) noexcept {
+    return a.settlement_ccy() == b.settlement_ccy() &&
+           (!a.settlement_ccy().empty() || a.inverse() == b.inverse());
+  }
   [[nodiscard]] SettlementMix settlement_mix() const noexcept {
     SettlementMix m;
     for (const Instrument& inst : *this) {
       if (!inst.enabled()) continue;
       if (m.first == nullptr) {
         m.first = &inst;
-      } else if (inst.settlement_ccy() != m.first->settlement_ccy() ||
-                 (inst.settlement_ccy().empty() && inst.inverse() != m.first->inverse())) {
+      } else if (!settle_alike(inst, *m.first)) {
         m.other = &inst;
         break;
       }
@@ -222,6 +289,8 @@ class InstrumentTable {
   void clear() noexcept {
     by_id_.clear();
     by_symbol_.clear();
+    indexed_ = 0;
+    size_.store(0, std::memory_order_release);
   }
 
  private:
@@ -229,9 +298,34 @@ class InstrumentTable {
     Key key;
     InstrumentId id;
   };
+  [[nodiscard]] std::optional<InstrumentError> check(const Instrument& inst) const noexcept {
+    if (inst.symbol.empty()) return InstrumentError::EmptySymbol;
+    if (!inst.tick.is_positive()) return InstrumentError::InvalidTick;
+    if (!inst.lot.is_positive()) return InstrumentError::InvalidLot;
+    if (by_id_.size() >= capacity_) return InstrumentError::TableFull;
+    return std::nullopt;
+  }
+  [[nodiscard]] std::vector<Entry>::const_iterator lower(const Key& key) const noexcept {
+    return std::lower_bound(
+        by_symbol_.begin(), by_symbol_.end(), key, [](const Entry& e, const Key& k) {
+          return e.key < k;
+        });
+  }
+  // The instruments publish() added, which the sorted index leaves out.
+  [[nodiscard]] const Instrument* find_unindexed(const Key& key) const noexcept {
+    const std::size_t n = size();
+    for (std::size_t i = indexed_; i < n; ++i) {
+      const Instrument& inst = by_id_.data()[i];
+      if (inst.venue == key.venue && inst.symbol == key.symbol) return &inst;
+    }
+    return nullptr;
+  }
+
   std::size_t capacity_ = kInstrumentLimit;
   std::vector<Instrument> by_id_;
-  std::vector<Entry> by_symbol_;  // sorted by key
+  std::vector<Entry> by_symbol_;  // sorted by key: the ids below indexed_
+  std::size_t indexed_ = 0;       // ids [0, indexed_) are in by_symbol_
+  std::atomic<std::size_t> size_{0};
 };
 
 }  // namespace fastmm

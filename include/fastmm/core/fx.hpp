@@ -82,6 +82,13 @@ struct FxPlan {
   Duration stale{};
 
   [[nodiscard]] bool active() const noexcept { return count > 1; }
+  // The index of currency `name`, or -1 when the plan does not convert it.
+  [[nodiscard]] int index_of(std::string_view name) const noexcept {
+    for (std::size_t c = 0; c < count; ++c) {
+      if (same_currency(names[c].view(), name)) return static_cast<int>(c);
+    }
+    return -1;
+  }
   [[nodiscard]] std::string_view reporting() const noexcept { return names[0].view(); }
   // The currency `id` is an FX source of, or -1.
   [[nodiscard]] int priced_by(InstrumentId id) const noexcept {

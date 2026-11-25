@@ -149,6 +149,61 @@ TEST_CASE("core.journal: journal_max_bytes rolls over and every part is a comple
   CHECK(total == 40'000);
 }
 
+TEST_CASE("core.journal: a part opened after a listing has the instrument in its table") {
+  const auto dir = fresh_dir("rotate_listed");
+  const auto path = (dir / "s.fmj").string();
+  const InstrumentTable table = make_table();
+  MsgRing ring(1 << 22);
+  std::vector<std::string> parts;
+  {
+    JournalOptions o;
+    o.max_bytes = 1 << 20;
+    JournalFileWriter fw(ring, path, make_info(table), o);
+    REQUIRE(fw.ok());
+    JournalWriter w(&ring);
+    write_trades(w, 5'000);
+    // The engine's record of an instrument it listed (kSynthetic, with the id it took).
+    InstrumentListMsg m{};
+    init_header(m, EventType::InstrumentList, InstrumentId{1}, VenueId{0});
+    m.hdr.flags |= EventHeader::kSynthetic;
+    m.inst.symbol = "SOLUSDT";
+    m.inst.tick = Price::from_decimal("0.01").value();
+    m.inst.lot = Qty::from_decimal("0.01").value();
+    m.inst.flags = Instrument::kEnabled;
+    m.tier = Tier::Watched;
+    REQUIRE(w.record(m.hdr));
+    // The venue's message (no id) is an input, not a listing: it changes no table.
+    InstrumentListMsg v = m;
+    v.hdr.flags = 0;
+    v.hdr.instrument = InstrumentId{};
+    v.inst.symbol = "XRPUSDT";
+    REQUIRE(w.record(v.hdr));
+    for (int batch = 0; batch < 8; ++batch) {
+      write_trades(w, 5'000);
+      fw.drain_once();
+    }
+    fw.drain_once();
+    fw.stop();
+    parts = fw.part_paths();
+    CHECK_FALSE(fw.failed());
+  }
+  REQUIRE(parts.size() >= 3);
+  JournalReader first;
+  REQUIRE(first.open(parts[0]));
+  CHECK(first.instruments().size() == 1);
+  for (std::size_t k = 1; k < parts.size(); ++k) {
+    JournalReader r;
+    REQUIRE_MESSAGE(r.open(parts[k]), "cannot open " << parts[k]);
+    CHECK(r.version() == kJournalVersion);
+    REQUIRE(r.instruments().size() == 2);
+    CHECK(r.instruments()[0].symbol == "BTCUSDT");
+    CHECK(r.instruments()[1].symbol == "SOLUSDT");
+    CHECK(r.instruments()[1].id == InstrumentId{1});
+    CHECK(r.header().config_bytes == first.header().config_bytes);
+    CHECK(r.complete());
+  }
+}
+
 TEST_CASE("core.journal: retention removes journals older than the limit and keeps the rest") {
   const auto dir = fresh_dir("retention");
   const auto old_file = dir / "old.fmj";

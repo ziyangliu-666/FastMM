@@ -76,6 +76,17 @@ class FeeTable {
            (has_[id.value / 64] & (std::uint64_t{1} << (id.value % 64))) != 0;
   }
   [[nodiscard]] constexpr const FeeRates& default_schedule() const noexcept { return default_; }
+  // A venue's rates ([venues.<name>.fees]), for an instrument listed on it while the session runs.
+  void set_venue(VenueId v, FeeRates s) noexcept {
+    if (v.value >= kVenues) return;
+    venue_[v.value] = s;
+    venue_set_ |= std::uint64_t{1} << v.value;
+  }
+  // The venue's rates; nullptr when none were set.
+  [[nodiscard]] const FeeRates* venue_schedule(VenueId v) const noexcept {
+    return v.value < kVenues && (venue_set_ & (std::uint64_t{1} << v.value)) != 0 ? &venue_[v.value]
+                                                                                  : nullptr;
+  }
   [[nodiscard]] const FeeRates& schedule(InstrumentId id) const noexcept {
     return has_override(id) ? per_[id.value] : default_;
   }
@@ -103,7 +114,10 @@ class FeeTable {
   }
 
  private:
+  static constexpr std::size_t kVenues = 64;
   FeeRates default_{};
+  std::array<FeeRates, kVenues> venue_{};
+  std::uint64_t venue_set_ = 0;
   FixedArray<FeeRates> per_{max_instruments()};
   FixedArray<std::uint64_t> has_{(max_instruments() + 63) / 64};
 };

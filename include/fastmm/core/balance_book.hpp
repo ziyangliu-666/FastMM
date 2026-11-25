@@ -171,6 +171,31 @@ class BalanceBook {
     }
   }
 
+  // Room for `instruments` instruments' rows, and their pool copies with `pools`, so that add()
+  // does not allocate.
+  void reserve(std::size_t instruments, bool pools) {
+    rows_.reserve(2 * instruments + 16);
+    if (pools) members_.reserve(instruments * (PoolMembers::kMax - 1));
+  }
+  // An instrument listed while the session runs: its rows and rates, as build() makes them. An
+  // asset no row kept yet is unreported until the venue's next report names it. Allocates only past
+  // reserve().
+  void add(const Instrument& i,
+           const FeeTable& fees = {},
+           const BalanceConfig& cfg = {},
+           const PoolPlan* pools = nullptr) {
+    if (i.id.value >= inst_.size()) return;
+    Inst& in = inst_[i.id.value];
+    place(in, i, i.venue, fees, cfg);
+    if (pools == nullptr || !pools->pooled(i.venue)) return;
+    const PoolMembers m = pools->members(i.venue);
+    in.first_member = static_cast<std::uint16_t>(members_.size());
+    for (std::size_t k = 1; k < m.size(); ++k) {
+      place(members_.emplace_back(), i, m[k], fees, cfg);
+      ++in.n_members;
+    }
+  }
+
   [[nodiscard]] bool live() const noexcept { return live_; }
   [[nodiscard]] bool check_enabled() const noexcept { return check_; }
   // [risk] check_balance at run time (fastmm-ctl limits check_balance=...).
