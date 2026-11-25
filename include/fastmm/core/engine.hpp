@@ -3348,10 +3348,11 @@ class Engine {
       case ControlCommand::PoolSweep:
         on_pool_sweep(c);
         break;
+      // BaseFlow: the engine's own record (flow_tick), a replay finds the flow again; MdDemand:
+      // engine output (md_demand).
       case ControlCommand::BaseFlow:
-        break;  // the engine's own record (flow_tick): a replay finds the flow again
       case ControlCommand::MdDemand:
-        break;  // engine output, see md_demand
+        break;
       case ControlCommand::ResetLossBudget:
         reset_loss_budget();
         break;
