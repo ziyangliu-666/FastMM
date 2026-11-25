@@ -408,6 +408,69 @@ TEST_CASE("hotpath.noalloc: engine step on BookDelta with BasicMM") {
   CHECK(engine->stats().timers_fired >= 1);
 }
 
+// The tables are sized at start-up: a session past the 256 instruments of earlier builds, with more
+// order slots than the 4096 default, quotes its last instrument and cancels everything without
+// allocating.
+TEST_CASE("hotpath.noalloc: engine with 600 instruments and 8192 order slots") {
+  const ScopedInstrumentCapacity restore(max_instruments());
+  InstrumentTable table;
+  for (int k = 0; k < 600; ++k) {
+    Instrument i = make_inst();
+    i.symbol = ("S" + std::to_string(k)).c_str();
+    REQUIRE(table.add(i));
+  }
+  REQUIRE(max_instruments() >= 600);
+  const InstrumentId last{599};
+  SimClock clock{Timestamp{seconds(1000).ns}};
+  NullTransport transport;
+  InlineFeed feed{1 << 20};
+  MsgRing journal_ring{1 << 20};
+  BasicMM strategy;  // after the table: its per-instrument state is sized to it
+  REQUIRE_FALSE(strategy.configure(
+      {{"half_spread_bps", "10"}, {"quote_qty", "0.01"}, {"max_inventory", "0.05"}}));
+  EngineConfig cfg;
+  cfg.risk.max_order_qty = qt("1");
+  cfg.risk.max_position = qt("1");
+  cfg.risk.max_open_orders = 8;
+  cfg.quotes.min_requote_interval = Duration{};
+  cfg.order_slots = 8192;
+  using E = Engine<BasicMM, SimClock, NullTransport, InlineFeed>;
+  auto engine = std::make_unique<E>(cfg, table, clock, transport, feed, strategy, &journal_ring);
+  CHECK(engine->oms().order_slots() == 8192);
+  engine->warm_up();
+  engine->start();
+  auto push_book = [&](const char* bid, const char* ask, std::uint64_t seq, bool snap) {
+    std::byte* p = feed.reserve(BookDeltaMsg::size_for(1, 1));
+    REQUIRE(p != nullptr);
+    auto* d = reinterpret_cast<BookDeltaMsg*>(p);
+    init_header(*d,
+                snap ? EventType::BookSnapshot : EventType::BookDelta,
+                last,
+                VenueId{0},
+                BookDeltaMsg::size_for(1, 1));
+    if (snap) d->hdr.flags |= EventHeader::kSnapshot;
+    d->hdr.recv_ts = clock.now();
+    d->hdr.t0_cycles = clock.cycles();
+    d->bid_count = d->ask_count = 1;
+    d->last_update_id = seq;
+    d->levels()[0] = Level{px(bid), qt("5")};
+    d->levels()[1] = Level{px(ask), qt("5")};
+    feed.commit();
+  };
+  push_book("100.00", "100.02", 1, true);
+  push_book("100.10", "100.12", 2, false);
+  {
+    NoAllocScope guard(true);
+    while (engine->step() > 0) {
+    }
+    CHECK(engine->oms().open_qty(last, Side::Buy) > Qty{});
+    engine->mass_cancel();
+  }
+  CHECK(engine->stats().book_updates == 2);
+  CHECK(engine->stats().orders_sent >= 2);
+  CHECK(transport.sent >= 2);  // the quotes (unacked: their cancels wait for the acks)
+}
+
 // [risk.underlying]: the check gathers positions and open orders over the underlying's instruments
 // (one of them inverse, at its mark) on every order, without allocating.
 TEST_CASE("hotpath.noalloc: engine step with a net limit per underlying") {
@@ -1151,6 +1214,7 @@ TEST_CASE("hotpath.noalloc: engine step with home placement on an account pool")
                  BalanceMsg::kSnapshot | BalanceMsg::kSnapshotEnd);
   }
   push_book("100.00", "100.02", 1);
+  PoolLoad load;  // the planner's, made once and reused (core/pool_homes.hpp)
   {
     NoAllocScope guard(true);
     std::size_t n = 0;
@@ -1163,7 +1227,6 @@ TEST_CASE("hotpath.noalloc: engine step with home placement on an account pool")
       static_cast<void>(engine->context().holding(InstrumentId{0}, VenueId{1}));
       static_cast<void>(engine->context().pieces(InstrumentId{0}));
     }
-    PoolLoad load;
     engine->pool_load(VenueId{0}, load);
     CHECK(load.count == 1);
     CHECK(n > 0);

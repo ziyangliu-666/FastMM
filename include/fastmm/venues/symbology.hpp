@@ -6,10 +6,12 @@
 // venues differ in case (Binance streams are lowercase, REST/user-data payloads uppercase,
 // Bybit always uppercase) so the canonical key is uppercase and lookups fold case on the fly
 // without allocating.
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/instrument.hpp"
 #include "fastmm/core/strong_id.hpp"
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
@@ -43,10 +45,12 @@ namespace fastmm::venues {
 
 class SymbolTable {
  public:
-  static constexpr std::size_t kSlots = 1024;  // >= 4 * kMaxInstruments: load factor <= 0.25
-  static_assert((kSlots & (kSlots - 1)) == 0);
-
-  SymbolTable() noexcept { clear(); }
+  // Room for the process's instrument capacity (core/capacity.hpp), with 4 hash slots per
+  // instrument: a load factor of at most 0.25.
+  SymbolTable()
+      : slots_(std::bit_ceil(4 * max_instruments())),
+        by_id_(max_instruments()),
+        mask_(slots_.size() - 1) {}
 
   void clear() noexcept {
     for (Slot& s : slots_) s = Slot{};
@@ -65,13 +69,13 @@ class SymbolTable {
   }
 
   bool add(InstrumentId id, VenueId venue, std::string_view symbol) noexcept {
-    if (symbol.empty() || symbol.size() > Symbol::kCapacity || id.value >= kMaxInstruments)
+    if (symbol.empty() || symbol.size() > Symbol::kCapacity || id.value >= by_id_.size())
       return false;
     if (find(venue, symbol).valid()) return false;
-    if (count_ >= kMaxInstruments) return false;
+    if (count_ >= by_id_.size()) return false;
     const std::uint64_t h = symbol_hash(symbol);
-    std::size_t i = static_cast<std::size_t>(h) & (kSlots - 1);
-    while (slots_[i].used) i = (i + 1) & (kSlots - 1);
+    std::size_t i = static_cast<std::size_t>(h) & mask_;
+    while (slots_[i].used) i = (i + 1) & mask_;
     slots_[i] = Slot{h, id, venue, true};
     Entry& e = by_id_[id.value];
     e.venue = venue;
@@ -87,34 +91,34 @@ class SymbolTable {
   // Case-insensitive lookup; invalid id when unknown. Hot path: no allocation.
   [[nodiscard]] InstrumentId find(VenueId venue, std::string_view symbol) const noexcept {
     const std::uint64_t h = symbol_hash(symbol);
-    std::size_t i = static_cast<std::size_t>(h) & (kSlots - 1);
-    for (std::size_t probes = 0; probes < kSlots; ++probes) {
+    std::size_t i = static_cast<std::size_t>(h) & mask_;
+    for (std::size_t probes = 0; probes <= mask_; ++probes) {
       const Slot& s = slots_[i];
       if (!s.used) return InstrumentId::invalid();
       if (s.hash == h && s.venue == venue &&
           iequals_symbol(by_id_[s.id.value].upper.view(), symbol))
         return s.id;
-      i = (i + 1) & (kSlots - 1);
+      i = (i + 1) & mask_;
     }
     return InstrumentId::invalid();
   }
 
   // Canonical (uppercase) venue symbol, e.g. "BTCUSDT"; empty if unknown.
   [[nodiscard]] std::string_view venue_symbol(InstrumentId id) const noexcept {
-    return id.value < kMaxInstruments && by_id_[id.value].valid ? by_id_[id.value].upper.view()
-                                                                : std::string_view{};
+    return id.value < by_id_.size() && by_id_[id.value].valid ? by_id_[id.value].upper.view()
+                                                              : std::string_view{};
   }
   // Lowercase form used by Binance stream names ("btcusdt@depth@100ms").
   [[nodiscard]] std::string_view lower_symbol(InstrumentId id) const noexcept {
-    return id.value < kMaxInstruments && by_id_[id.value].valid ? by_id_[id.value].lower.view()
-                                                                : std::string_view{};
+    return id.value < by_id_.size() && by_id_[id.value].valid ? by_id_[id.value].lower.view()
+                                                              : std::string_view{};
   }
   [[nodiscard]] VenueId venue_of(InstrumentId id) const noexcept {
-    return id.value < kMaxInstruments && by_id_[id.value].valid ? by_id_[id.value].venue
-                                                                : VenueId::invalid();
+    return id.value < by_id_.size() && by_id_[id.value].valid ? by_id_[id.value].venue
+                                                              : VenueId::invalid();
   }
   [[nodiscard]] bool contains(InstrumentId id) const noexcept {
-    return id.value < kMaxInstruments && by_id_[id.value].valid;
+    return id.value < by_id_.size() && by_id_[id.value].valid;
   }
   [[nodiscard]] std::size_t size() const noexcept { return count_; }
 
@@ -131,8 +135,9 @@ class SymbolTable {
     VenueId venue{};
     bool valid = false;
   };
-  std::array<Slot, kSlots> slots_;
-  std::array<Entry, kMaxInstruments> by_id_;
+  FixedArray<Slot> slots_;
+  FixedArray<Entry> by_id_;
+  std::size_t mask_;
   std::size_t count_ = 0;
 };
 

@@ -8,6 +8,7 @@
 // (trades) connection.
 //
 // Everything here runs on the venue's reactor thread; after add_instrument() nothing allocates.
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/log.hpp"
 #include "fastmm/core/time.hpp"
 #include "fastmm/venues/binance/binance_depth_sync.hpp"
@@ -63,9 +64,8 @@ class BasicBinanceMdFeed {
 
   // Startup only.
   bool add_instrument(InstrumentId id) {
-    if (!symbols_.contains(id) || id.value >= kMaxInstruments || index_[id.value] >= 0)
-      return false;
-    index_[id.value] = static_cast<std::int16_t>(syncs_.size());
+    if (!symbols_.contains(id) || id.value >= index_.size() || index_[id.value] >= 0) return false;
+    index_[id.value] = static_cast<std::int32_t>(syncs_.size());
     syncs_.push_back(std::make_unique<Sync>(id, venue_, sink_, requester_, min_interval_));
     syncs_.back()->set_log_names(log_name_, symbols_.venue_symbol(id));
     ids_.push_back(id);
@@ -194,7 +194,7 @@ class BasicBinanceMdFeed {
   }
 
   [[nodiscard]] Sync* sync(InstrumentId id) noexcept {
-    if (id.value >= kMaxInstruments || index_[id.value] < 0) return nullptr;
+    if (id.value >= index_.size() || index_[id.value] < 0) return nullptr;
     return syncs_[static_cast<std::size_t>(index_[id.value])].get();
   }
   // The books expected: every instrument's but the released ones'.
@@ -270,7 +270,7 @@ class BasicBinanceMdFeed {
   std::string_view log_name_ = "binance";
   std::uint64_t truncated_logged_ = 0;
   Parser parser_;
-  std::array<std::int16_t, kMaxInstruments> index_{};
+  FixedArray<std::int32_t> index_{max_instruments()};
   std::vector<std::unique_ptr<Sync>> syncs_;
   std::vector<InstrumentId> ids_;
   UpdateFilter* filter_ = nullptr;

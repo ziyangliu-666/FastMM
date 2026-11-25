@@ -18,6 +18,7 @@
 // on production 2026-09-30: the replies to an unsubscribe and a subscribe sent together arrive
 // before the new snapshot, while on a fresh connection the snapshot came before the subscribe's
 // reply; the unsubscribe's reply precedes the snapshot either way.
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/time.hpp"
 #include "fastmm/venues/event_sink.hpp"
 #include "fastmm/venues/feed.hpp"
@@ -64,9 +65,8 @@ class GeminiMdFeed {
 
   // `perpetual`: also subscribe the instrument's mark and funding streams.
   bool add_instrument(InstrumentId id, bool perpetual = false) {
-    if (!symbols_.contains(id) || id.value >= kMaxInstruments || index_[id.value] >= 0)
-      return false;
-    index_[id.value] = static_cast<std::int16_t>(books_.size());
+    if (!symbols_.contains(id) || id.value >= index_.size() || index_[id.value] >= 0) return false;
+    index_[id.value] = static_cast<std::int32_t>(books_.size());
     books_.push_back(std::make_unique<Book>(id, venue_, sink_, requester_, min_interval_));
     books_.back()->sync.set_log_names(log_name_, symbols_.venue_symbol(id));
     ids_.push_back(id);
@@ -202,7 +202,7 @@ class GeminiMdFeed {
   };
 
   [[nodiscard]] Book* book(InstrumentId id) noexcept {
-    if (id.value >= kMaxInstruments || index_[id.value] < 0) return nullptr;
+    if (id.value >= index_.size() || index_[id.value] < 0) return nullptr;
     return books_[static_cast<std::size_t>(index_[id.value])].get();
   }
 
@@ -262,7 +262,7 @@ class GeminiMdFeed {
   InstrumentCallback requester_;
   std::int64_t min_interval_;
   GeminiMdParser parser_;
-  std::array<std::int16_t, kMaxInstruments> index_{};
+  FixedArray<std::int32_t> index_{max_instruments()};
   std::vector<std::unique_ptr<Book>> books_;
   std::vector<InstrumentId> ids_;
   std::vector<InstrumentId> perps_;

@@ -81,6 +81,7 @@
 // shape as Binance USD-M countdownCancelAll); timeOut "0" on disconnect(). It covers "all trading
 // symbols through order book (except Spread trading)", spot included.
 #include "fastmm/config/config.hpp"
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/containers/open_hash_map.hpp"
 #include "fastmm/core/seqlock.hpp"
 #include "fastmm/net/connection.hpp"
@@ -303,8 +304,8 @@ class OkxVenue final : public Venue, private ReconcileHooks {
   EventSink* order_sink_ = nullptr;
   MsgRing* outbound_ = nullptr;
   net::Reactor* reactor_ = nullptr;
-  std::array<std::int64_t, kMaxInstruments> inst_codes_{};  // instIdCode, -1 unknown
-  std::array<bool, kMaxInstruments> spot_{};                // a spot pair (instType SPOT)
+  FixedArray<std::int64_t> inst_codes_{max_instruments()};  // instIdCode, -1 unknown
+  FixedArray<bool> spot_{max_instruments()};                // a spot pair (instType SPOT)
   bool has_swap_ = false;
   bool has_spot_ = false;
   // The instType of each execution-replay stream (fills-history requires one).
@@ -362,7 +363,7 @@ class OkxVenue final : public Venue, private ReconcileHooks {
     std::int64_t last_event_ns = 0;
     bool pending = false;
   };
-  std::array<PositionCheck, kMaxInstruments> positions_{};
+  FixedArray<PositionCheck> positions_{max_instruments()};
 
   // Execution replay and funding, one account-wide stream each. OKX's history has no ascending
   // id: the watermarks are times (`ts`), and the rows read at or after them are known by id.

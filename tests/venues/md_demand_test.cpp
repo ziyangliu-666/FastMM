@@ -37,7 +37,7 @@ TEST_CASE("md_demand: the released set and its generation") {
   CHECK(d.generation() == g0 + 1);
   CHECK(d.set_released(kEth, false));
   CHECK(d.count() == 0);
-  CHECK_FALSE(d.released(InstrumentId{static_cast<std::uint32_t>(kMaxInstruments)}));
+  CHECK_FALSE(d.released(InstrumentId{static_cast<std::uint32_t>(max_instruments())}));
 }
 
 TEST_CASE("md_demand: frames bring a session to the demand, one per gap") {

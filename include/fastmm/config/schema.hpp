@@ -433,6 +433,12 @@ inline constexpr KeySpec kConfigSchema[] = {
      false,
      "md_on_demand: how long an instrument goes unneeded before its market data is released, s of "
      "engine time (default 60)"},
+    {"engine",
+     "order_slots",
+     KeyType::Int,
+     false,
+     "orders the engine holds open at once, 64 to 1048576; an order past them is refused "
+     "(PoolExhausted) (default 4096)"},
     // [venues.<name>]
     {"venues.*",
      "kind",

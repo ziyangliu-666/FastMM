@@ -47,7 +47,7 @@ class MdAggregator {
                Timestamp start)
       : cfg_(cfg),
         me_(me),
-        count_(std::clamp<std::size_t>(instruments, 1, kMaxInstruments)),
+        count_(std::clamp<std::size_t>(instruments, 1, max_instruments())),
         st_(new InstState[count_]),
         buf_(new std::byte[BookDeltaMsg::size_for(kMaxAggLevels, kMaxAggLevels)]),
         next_flush_(start + cfg.interval) {}

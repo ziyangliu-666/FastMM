@@ -8,6 +8,7 @@
 #include "fastmm/core/fill_cluster.hpp"
 #include "fastmm/core/fx.hpp"
 #include "fastmm/core/hazard.hpp"
+#include "fastmm/core/oms.hpp"
 #include "fastmm/core/perp_book.hpp"
 #include "fastmm/core/pool_homes.hpp"
 #include "fastmm/core/quote_manager.hpp"
@@ -100,6 +101,9 @@ struct EngineConfig {
   // position or working orders, and while the FX conversion prices with its book; one that has not
   // been needed for md_release is released. Off: every instrument's market data, all session.
   bool md_on_demand = false;
+  // [engine] order_slots: the orders the OMS holds open at once (core/oms.hpp), and with them the
+  // tables kept per open order.
+  std::size_t order_slots = kDefaultOrderSlots;
   Duration md_release = seconds(60);
   // [engine] queue_conservatism (a backtest: [backtest] queue_conservatism), in bps of 1: how much
   // of a level's shrink ahead of our order the queue estimate (StrategyContext::queue_ahead)

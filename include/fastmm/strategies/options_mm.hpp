@@ -28,6 +28,7 @@
 // DOCUMENTED EXCEPTION to the no-double rule (as in avellaneda_stoikov.hpp): the option model is
 // evaluated in double (core/options/black76.hpp) and rounded back to the tick grid; Price/Qty
 // arithmetic is untouched. Every hook is noexcept and allocation-free.
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/fixed_point.hpp"
 #include "fastmm/core/instrument.hpp"
 #include "fastmm/core/messages.hpp"
@@ -424,7 +425,7 @@ class OptionsMM : public StrategyBase<OptionsMMParams> {
   }
 
   TimerId stale_timer_{};
-  State st_[kMaxInstruments] = {};
+  FixedArray<State> st_{max_instruments()};
 };
 
 static_assert(StrategyLike<OptionsMM>);

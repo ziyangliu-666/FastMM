@@ -432,6 +432,7 @@ BacktestConfig BacktestConfig::from_config(const Config& cfg) {
   b.engine.base_flows_from_zero = cfg.engine.base_flows_from == "zero";
   b.engine.md_on_demand = cfg.engine.md_on_demand;
   b.engine.md_release = seconds(cfg.engine.md_release_s);
+  b.engine.order_slots = static_cast<std::size_t>(cfg.engine.order_slots);
   b.engine.latency_publish_interval = milliseconds(cfg.engine.latency_publish_ms);
   b.engine.spin_mode = SpinMode::Busy;
   b.engine.risk = cfg.risk_limits();

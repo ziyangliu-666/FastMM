@@ -16,6 +16,7 @@
 // positions, and the settings that act on every message. A message the engine does not need is
 // one that, taken, would have changed nothing a catch-up does not restore.
 #include "fastmm/core/book/l2_book.hpp"
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/fixed_point.hpp"
 #include "fastmm/core/instrument.hpp"
 #include "fastmm/core/messages.hpp"
@@ -49,8 +50,8 @@ struct MarketView {
 
   explicit MarketView(const InstrumentTable& instruments)
       : instruments_(&instruments),
-        books(std::make_unique<L2Book<256>[]>(kMaxInstruments)),
-        inst(std::make_unique<Instrument[]>(kMaxInstruments)) {}
+        books(std::make_unique<L2Book<256>[]>(max_instruments())),
+        inst(std::make_unique<Instrument[]>(max_instruments())) {}
 
   // Message `m` reached the engines at engine time `now` (its arrival, or later when the clock
   // already was), after its book took it and every engine that needed it did: the rows it changes
@@ -102,8 +103,8 @@ struct MarketView {
   const InstrumentTable* instruments_;
 
  public:
-  std::unique_ptr<L2Book<256>[]> books;  // kMaxInstruments, indexed by instrument id
-  std::unique_ptr<Instrument[]> inst;    // kMaxInstruments
+  std::unique_ptr<L2Book<256>[]> books;  // max_instruments(), indexed by instrument id
+  std::unique_ptr<Instrument[]> inst;    // max_instruments()
   VenueHealth health;                    // the feed's lag per venue
   std::array<std::uint64_t, VenueHealth::kVenues> health_at{};  // the message that last moved it
   Counts counts;
@@ -134,7 +135,7 @@ struct MdInterest {
   // venue's marks, the strategy's queue estimate and a quote held back for a token or by a reject
   // backoff act on any.
   bool every = true;
-  std::array<Instrument, kMaxInstruments> inst{};
+  FixedArray<Instrument> inst{max_instruments()};
 };
 
 }  // namespace fastmm

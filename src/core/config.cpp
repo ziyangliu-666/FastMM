@@ -4,6 +4,7 @@
 #include "fastmm/config/env_subst.hpp"
 #include "fastmm/config/schema.hpp"
 #include "fastmm/core/journal.hpp"
+#include "fastmm/core/oms.hpp"
 #include "fastmm/strategies/ab_test.hpp"
 #include "fastmm/strategies/param_overrides.hpp"
 
@@ -1016,6 +1017,11 @@ Config Config::parse(std::string_view text, const LoadOptions& opts, std::string
     get(*t, "md_on_demand", e.md_on_demand);
     get(*t, "md_release_s", e.md_release_s);
     if (e.md_release_s < 1) fail_at(*t->get("md_release_s"), "md_release_s must be >= 1");
+    get(*t, "order_slots", e.order_slots);
+    if (e.order_slots < static_cast<std::int64_t>(kMinOrderSlots) ||
+        e.order_slots > static_cast<std::int64_t>(kOrderSlotLimit))
+      fail_at(*t->get("order_slots"),
+              fmt::format("order_slots must be in [{}, {}]", kMinOrderSlots, kOrderSlotLimit));
     for (std::size_t b : {e.md_ring_bytes, e.order_ring_bytes, e.journal_ring_bytes}) {
       if ((b & (b - 1)) != 0 || b < 64)
         throw ConfigError("engine ring sizes must be powers of two >= 64", line_of(*t), col_of(*t));
@@ -1815,6 +1821,7 @@ std::string Config::redacted() const {
   kv("quote_token_reserve", engine.quote_token_reserve);
   if (engine.send_token_reserve != 0) kv("send_token_reserve", engine.send_token_reserve);
   if (engine.quote_room_reserve != 0) kv("quote_room_reserve", engine.quote_room_reserve);
+  if (engine.order_slots != 4096) kv("order_slots", engine.order_slots);
   kv("post_only", engine.post_only);
   kv("supports_replace", engine.supports_replace);
   kq("on_kill", engine.on_kill);
@@ -2277,6 +2284,7 @@ std::string Config::effective_toml() const {
     e.insert("send_token_reserve", static_cast<std::int64_t>(engine.send_token_reserve));
   if (engine.quote_room_reserve != 0)
     e.insert("quote_room_reserve", static_cast<std::int64_t>(engine.quote_room_reserve));
+  if (engine.order_slots != 4096) e.insert("order_slots", engine.order_slots);
   e.insert("on_kill", engine.on_kill);
   // Only when set, so a configuration without it keeps its effective text and hash.
   if (engine.cancel_unknown != "all") e.insert("cancel_unknown", engine.cancel_unknown);
@@ -2636,7 +2644,7 @@ HazardConfig hazard_config(const Config& cfg,
                            const InstrumentTable& table,
                            std::span<const std::string> venue_names) {
   HazardConfig out;
-  std::vector<std::string> owner(kMaxInstruments);
+  std::vector<std::string> owner(std::max(max_instruments(), table.size()));
   for (const HazardSection& g : cfg.risk.hazard) {
     HazardGroupConfig c;
     c.name = g.name;

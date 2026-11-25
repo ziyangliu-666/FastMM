@@ -360,7 +360,7 @@ void bind_config(py::module_& m) {
       .def(
           "set_instrument_fees",
           [](BacktestConfig& c, std::uint32_t instrument, double maker_bps, double taker_bps) {
-            if (instrument >= kMaxInstruments)
+            if (instrument >= max_instruments())
               throw py::value_error("instrument id is out of range");
             sim::FeeSchedule s;
             s.maker_cbps = static_cast<std::int32_t>(cbps_from_bps(maker_bps));
@@ -393,7 +393,7 @@ void bind_config(py::module_& m) {
       .def(
           "instrument_fees",
           [](const BacktestConfig& c, std::uint32_t instrument) {
-            if (instrument >= kMaxInstruments)
+            if (instrument >= max_instruments())
               throw py::value_error("instrument id is out of range");
             const sim::FeeSchedule& s = c.transport.fees.schedule(InstrumentId{instrument});
             return py::make_tuple(static_cast<double>(s.maker_cbps) / 100.0,

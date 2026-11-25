@@ -1,6 +1,8 @@
 // Shared OUCH helpers (see ouch_common.hpp).
 #include "fastmm/codecs/ouch/ouch_common.hpp"
 
+#include "fastmm/core/capacity.hpp"
+
 namespace fastmm::codecs::ouch {
 
 namespace {
@@ -61,11 +63,12 @@ Liquidity liquidity_from_flag(char flag) noexcept {
 }
 
 SymbolMap::SymbolMap()
-    : names_(new char[kMaxInstruments * 8]), known_(new std::uint8_t[kMaxInstruments]()) {}
+    : names_(new char[max_instruments() * 8]),
+      known_(new std::uint8_t[max_instruments()]()),
+      capacity_(max_instruments()) {}
 
 bool SymbolMap::add(std::string_view symbol, InstrumentId id) noexcept {
-  if (symbol.empty() || symbol.size() > 8 || !id.valid() || id.value >= kMaxInstruments)
-    return false;
+  if (symbol.empty() || symbol.size() > 8 || !id.valid() || id.value >= capacity_) return false;
   char field[8];
   nasdaq::put_alpha(field, sizeof field, symbol);
   if (by_symbol_.assign(nasdaq::symbol_key8(field), id) == nullptr) return false;
@@ -75,7 +78,7 @@ bool SymbolMap::add(std::string_view symbol, InstrumentId id) noexcept {
 }
 
 const char* SymbolMap::symbol8(InstrumentId id) const noexcept {
-  if (!id.valid() || id.value >= kMaxInstruments || known_[id.value] == 0) return nullptr;
+  if (!id.valid() || id.value >= capacity_ || known_[id.value] == 0) return nullptr;
   return names_.get() + static_cast<std::size_t>(id.value) * 8U;
 }
 

@@ -77,6 +77,7 @@
 //     are in, against Spot's single openOrders reply;
 //   * cancel_all(): Spot treats the -2011 "no open orders" reply as success, this one does not.
 #include "fastmm/config/config.hpp"
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/containers/open_hash_map.hpp"
 #include "fastmm/core/containers/recent_map.hpp"
 #include "fastmm/core/log.hpp"
@@ -460,7 +461,7 @@ class BinanceUsdmVenue final : public Venue, private ReconcileHooks {
   // GET /fapi/v1/fundingInfo's interval of each listed instrument (load_reference_data()).
   std::vector<std::pair<InstrumentId, Duration>> funding_intervals_;
   CountdownDriver dms_;
-  std::array<PositionCheck, kMaxInstruments> positions_{};
+  FixedArray<PositionCheck> positions_{max_instruments()};
   // The snapshot's two REST replies, collected before anything is emitted.
   int snapshot_replies_ = 0;
   bool snapshot_failed_ = false;

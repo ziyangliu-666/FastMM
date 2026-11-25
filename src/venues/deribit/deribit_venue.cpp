@@ -1199,7 +1199,8 @@ void DeribitVenue::handle_positions_response(std::string_view json, bool error) 
   } else {
     const ParseStatus st = private_parser_->decode_positions(json, [&](const PositionRecord& p) {
       const InstrumentId inst = symbols_->find(id_, p.instrument_name);
-      if (!inst.valid() || !instruments_->contains(inst) || inst.value >= kMaxInstruments) return;
+      if (!inst.valid() || !instruments_->contains(inst) || inst.value >= snapshot_qty_.size())
+        return;
       snapshot_qty_[inst.value] =
           amount_to_contracts(p.size, instruments_->get(inst).contract_multiplier);
       snapshot_avg_[inst.value] = p.average_price;
@@ -1220,7 +1221,7 @@ void DeribitVenue::finish_snapshot_reply() {
   // get_positions lists what the account holds in the currency: a subscribed instrument it does
   // not list is flat.
   for (InstrumentId id : subscribed_) {
-    if (id.value >= kMaxInstruments) continue;
+    if (id.value >= snapshot_qty_.size()) continue;
     reconcile_.add_position(id, snapshot_qty_[id.value], snapshot_avg_[id.value]);
   }
   reconcile_.fetched(snapshot_generation_, true);

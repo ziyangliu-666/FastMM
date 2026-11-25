@@ -41,7 +41,7 @@ class AccountBook {
               VenueId venue,
               const FxPlan& fx = {},
               const PerpConfig& perp = {})
-      : insts_(&insts), seen_(std::make_unique<Seen>()), books_(kMaxInstruments) {
+      : insts_(&insts), seen_(std::make_unique<Seen>()), books_(max_instruments()) {
     for (const Instrument& i : insts) {
       if (i.venue == venue) books_[i.id.value] = std::make_unique<Book>();
     }
@@ -150,7 +150,7 @@ class AccountBook {
   // mark does (`now`: the clock the venue marks are aged on). Returns true when the book is valid.
   bool on_book(const BookDeltaMsg& d, Timestamp now = {}) noexcept {
     const InstrumentId id = d.hdr.instrument;
-    if (id.value >= kMaxInstruments || books_[id.value] == nullptr) return false;
+    if (id.value >= books_.size() || books_[id.value] == nullptr) return false;
     Book& b = *books_[id.value];
     b.apply_delta(d);
     if (!b.is_valid()) return false;
@@ -161,7 +161,7 @@ class AccountBook {
   // when its mark values the position from now on.
   bool on_perp_state(const PerpStateMsg& m, Timestamp now) noexcept {
     const InstrumentId id = m.hdr.instrument;
-    if (id.value >= kMaxInstruments || books_[id.value] == nullptr) return false;
+    if (id.value >= books_.size() || books_[id.value] == nullptr) return false;
     if (!perp_.on_report(m, now)) return false;
     pos_.mark(id, m.mark_price, insts_->get(id));
     return true;

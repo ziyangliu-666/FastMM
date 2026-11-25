@@ -234,7 +234,7 @@ Result<void, std::string> GateUsdtVenue::load_reference_data(InstrumentTable& in
                         inst->symbol.view(),
                         inst->base.view());
       }
-      if (inst->id.value < kMaxInstruments) {
+      if (inst->id.value < positions_.size()) {
         funding_interval_[inst->id.value] = Duration{f->funding_interval_s * 1'000'000'000LL};
         funding_next_ms_[inst->id.value] = f->funding_next_apply_s * 1000;
       }
@@ -387,7 +387,7 @@ void GateUsdtVenue::subscribe(std::span<const InstrumentId> instruments) {
     if (symbols_ == nullptr || symbols_->venue_of(id) != id_) continue;
     if (std::find(subscribed_.begin(), subscribed_.end(), id) != subscribed_.end()) continue;
     subscribed_.push_back(id);
-    if (md_feed_ && id.value < kMaxInstruments) {
+    if (md_feed_ && id.value < positions_.size()) {
       md_feed_->add_instrument(id);
       md_feed_->set_funding(id, funding_interval_[id.value], funding_next_ms_[id.value]);
     }
@@ -671,7 +671,7 @@ void GateUsdtVenue::on_private_text(std::string_view t, std::int64_t ts) {
       switch (h->type) {
         case EventType::PositionUpdate: {
           const auto& p = *reinterpret_cast<const PositionUpdateMsg*>(h);
-          if (cfg_.position_from_stream && p.hdr.instrument.value < kMaxInstruments) {
+          if (cfg_.position_from_stream && p.hdr.instrument.value < positions_.size()) {
             PositionCheck& pc = positions_[p.hdr.instrument.value];
             if (!pc.pending || pc.venue != p.qty) pc.last_event_ns = now_ns();
             pc.venue = p.qty;
@@ -1686,7 +1686,7 @@ void GateUsdtVenue::on_timer(std::int64_t now) {
 }
 
 void GateUsdtVenue::note_fill(const OrderFillMsg& f) noexcept {
-  if (f.hdr.instrument.value >= kMaxInstruments) return;
+  if (f.hdr.instrument.value >= positions_.size()) return;
   PositionCheck& p = positions_[f.hdr.instrument.value];
   p.tracked = f.side == Side::Buy ? p.tracked + f.qty : p.tracked - f.qty;
   p.last_event_ns = now_ns();

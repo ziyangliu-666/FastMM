@@ -217,7 +217,7 @@ Result<void, std::string> BybitVenue::load_reference_data(InstrumentTable& instr
         inst->contract_multiplier = Qty::from_int(1);
         // The tickers topic states the interval too (fundingIntervalHour); this covers a frame
         // without it.
-        if (inst->id.value < kMaxInstruments)
+        if (inst->id.value < positions_.size())
           funding_interval_[inst->id.value] = Duration{f->funding_interval_min * 60'000'000'000LL};
         inst->expiry_ns = 0;
         inst->flags = static_cast<std::uint8_t>((inst->flags | Instrument::kReduceOnlySupported) &
@@ -400,7 +400,7 @@ void BybitVenue::subscribe(std::span<const InstrumentId> instruments) {
     if (md_feed_) {
       // Linear instruments are LinearPerpetual (load_reference_data): their tickers are read.
       md_feed_->add_instrument(id, cfg_.category == BybitCategory::Linear);
-      if (id.value < kMaxInstruments)
+      if (id.value < positions_.size())
         md_feed_->set_funding_interval(id, funding_interval_[id.value]);
     }
     if (cfg_.category == BybitCategory::Linear && instruments_ != nullptr) {
@@ -696,7 +696,7 @@ void BybitVenue::on_private_text(std::string_view t, std::int64_t ts) {
             // Compared with the fills in check_positions(), not forwarded as is: the position and
             // execution topics are not ordered against each other.
             const auto& p = *reinterpret_cast<const PositionUpdateMsg*>(h);
-            if (cfg_.position_from_stream && p.hdr.instrument.value < kMaxInstruments) {
+            if (cfg_.position_from_stream && p.hdr.instrument.value < positions_.size()) {
               PositionCheck& pc = positions_[p.hdr.instrument.value];
               // Bybit publishes the position on every order create/amend/cancel "regardless if
               // there's any actual change": only a change restarts the settle clock.
@@ -1750,7 +1750,7 @@ void BybitVenue::on_timer(std::int64_t now) {
 }
 
 void BybitVenue::note_fill(const OrderFillMsg& f) noexcept {
-  if (cfg_.category != BybitCategory::Linear || f.hdr.instrument.value >= kMaxInstruments) return;
+  if (cfg_.category != BybitCategory::Linear || f.hdr.instrument.value >= positions_.size()) return;
   PositionCheck& p = positions_[f.hdr.instrument.value];
   p.tracked = f.side == Side::Buy ? p.tracked + f.qty : p.tracked - f.qty;
   p.last_event_ns = now_ns();

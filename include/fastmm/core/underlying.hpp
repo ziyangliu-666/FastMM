@@ -12,6 +12,7 @@
 // UnderlyingPlan is built once, after the venues' reference data has loaded (only the venue says
 // which contracts are inverse and what their multiplier is): each configured underlying's index,
 // its limit, and the instruments that count towards it.
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/fixed_point.hpp"
 #include "fastmm/core/fixed_string.hpp"
 #include "fastmm/core/instrument.hpp"
@@ -28,7 +29,8 @@
 
 namespace fastmm {
 
-inline constexpr std::size_t kMaxUnderlyings = 8;
+// Underlyings are indexed by a byte (1 + the index, 0 for none).
+inline constexpr std::size_t kMaxUnderlyings = 255;
 using UnderlyingName = FixedString<8>;
 
 // [risk.underlying.<BASE>] (or [gateway.underlying.<BASE>]): max_net per base asset, a decimal
@@ -80,16 +82,17 @@ struct UnderlyingSpec {
 struct UnderlyingPlan {
   std::uint8_t count = 0;  // configured underlyings
   std::array<UnderlyingName, kMaxUnderlyings> names{};
-  std::array<Qty, kMaxUnderlyings> max_net{};      // base units; 0: tracked, no limit
-  std::array<std::uint8_t, kMaxInstruments> of{};  // 1 + the underlying of each instrument; 0: none
+  std::array<Qty, kMaxUnderlyings> max_net{};  // base units; 0: tracked, no limit
+  // 1 + the underlying of each instrument; 0: none.
+  FixedArray<std::uint8_t> of{max_instruments()};
   // The instruments of underlying u are members[begin[u] .. begin[u + 1]).
-  std::array<InstrumentId, kMaxInstruments> members{};
-  std::array<std::uint16_t, kMaxUnderlyings + 1> begin{};
+  FixedArray<InstrumentId> members{max_instruments()};
+  std::array<std::uint32_t, kMaxUnderlyings + 1> begin{};
 
   [[nodiscard]] bool active() const noexcept { return count > 0; }
   // The underlying `id` counts towards, or -1.
   [[nodiscard]] int underlying_of(InstrumentId id) const noexcept {
-    return id.value < kMaxInstruments ? static_cast<int>(of[id.value]) - 1 : -1;
+    return id.value < of.size() ? static_cast<int>(of[id.value]) - 1 : -1;
   }
   [[nodiscard]] std::span<const InstrumentId> instruments(std::size_t u) const noexcept {
     return u < count ? std::span<const InstrumentId>(members.data() + begin[u],

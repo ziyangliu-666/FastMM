@@ -115,7 +115,7 @@ void HyperliquidVenue::set_asset(InstrumentId id,
                                  std::string coin,
                                  std::uint32_t asset,
                                  int sz_decimals) {
-  if (id.value >= kMaxInstruments) return;
+  if (id.value >= assets_.size()) return;
   assets_[id.value] = AssetSpec{asset, sz_decimals, true};
   coins_[id.value] = std::move(coin);
 }
@@ -332,7 +332,7 @@ void HyperliquidVenue::subscribe(std::span<const InstrumentId> instruments) {
   for (InstrumentId id : instruments) {
     if (symbols_ == nullptr || symbols_->venue_of(id) != id_) continue;
     if (std::find(subscribed_.begin(), subscribed_.end(), id) != subscribed_.end()) continue;
-    if (id.value >= kMaxInstruments) continue;
+    if (id.value >= assets_.size()) continue;
     if (coins_[id.value].empty()) {  // no reference data (offline): the configured symbol
       const Instrument& inst = instruments_->get(id);
       std::string coin(inst.symbol.view());
@@ -884,8 +884,7 @@ bool HyperliquidVenue::wire_of(InstrumentId inst,
                                Qty qty,
                                ClientOrderId id,
                                OrderWire& out) const noexcept {
-  if (inst.value >= kMaxInstruments || !assets_[inst.value].known || !px.is_positive())
-    return false;
+  if (inst.value >= assets_.size() || !assets_[inst.value].known || !px.is_positive()) return false;
   const AssetSpec& a = assets_[inst.value];
   const bool buy = side == Side::Buy;
   const Price p = round_price(px, a.sz_decimals, buy);
@@ -1006,7 +1005,7 @@ void HyperliquidVenue::stage(const OrderCommand& cmd) {
     case OrderCommandKind::Cancel: {
       const Shadow* s = shadows_.find(cmd.cl_ord_id);
       const InstrumentId inst = s != nullptr ? s->instrument : cmd.instrument;
-      if (inst.value >= kMaxInstruments || !assets_[inst.value].known)
+      if (inst.value >= assets_.size() || !assets_[inst.value].known)
         return refuse(cmd, RejectReason::UnknownOrder, "cancel: no asset for the instrument");
       std::uint64_t oid = s != nullptr ? s->oid : 0;
       if (oid == 0 && cmd.venue_order_id != nullptr) {

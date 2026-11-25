@@ -49,7 +49,8 @@ TEST_CASE("md_copy: UpdateFilter passes each update id once, per kind and instru
   // Kinds the filter does not keep, and instruments out of range, always pass.
   CHECK(f.first(MdKind::BookDelta, a, 1));
   CHECK(f.first(MdKind::BookDelta, a, 1));
-  CHECK(f.first(MdKind::BookTicker, InstrumentId{kMaxInstruments}, 1));
+  CHECK(
+      f.first(MdKind::BookTicker, InstrumentId{static_cast<std::uint32_t>(max_instruments())}, 1));
   CHECK(UpdateFilter::keeps(MdKind::BookTicker));
   CHECK_FALSE(UpdateFilter::keeps(MdKind::PerpState));
 }

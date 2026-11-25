@@ -1,9 +1,10 @@
 // Deribit request encoding (golden JSON-RPC frames), tick schedules, exact JSON numbers, the error
 // map and the credit bucket.
-#include "fastmm/venues/deribit/deribit_order_encoder.hpp"
+#include "fastmm//venues/deribit/deribit_order_encoder.hpp"
 
 #include "venue_test_util.hpp"
 
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/venues/deribit/deribit_credits.hpp"
 #include "fastmm/venues/deribit/deribit_error_map.hpp"
 #include "fastmm/venues/deribit/deribit_json.hpp"
@@ -28,7 +29,7 @@ Qty qt(const char* s) {
 struct Universe {
   InstrumentTable instruments;
   SymbolTable symbols;
-  std::array<TickSchedule, kMaxInstruments> ticks{};
+  FixedArray<TickSchedule> ticks{max_instruments()};
   Universe() {
     Instrument call = fastmm::venues::test::make_instrument("BTC-15SEP26-77000-C", 2, "BTC", "BTC");
     call.asset_class = AssetClass::Option;

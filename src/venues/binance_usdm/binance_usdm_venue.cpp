@@ -1086,7 +1086,7 @@ void BinanceUsdmVenue::on_user_text(std::string_view t, std::int64_t ts) {
           }
           if (f->leaves_qty.raw <= 0) forget_order(f->cl_ord_id);
         }
-        if (f->hdr.instrument.value < kMaxInstruments) {
+        if (f->hdr.instrument.value < positions_.size()) {
           PositionCheck& p = positions_[f->hdr.instrument.value];
           p.tracked = f->side == Side::Buy ? p.tracked + f->qty : p.tracked - f->qty;
           p.last_event_ns = now_ns();
@@ -1103,7 +1103,7 @@ void BinanceUsdmVenue::on_user_text(std::string_view t, std::int64_t ts) {
 }
 
 void BinanceUsdmVenue::on_account_position(const PositionUpdateMsg& m) {
-  if (!cfg_.position_from_account_update || m.hdr.instrument.value >= kMaxInstruments) return;
+  if (!cfg_.position_from_account_update || m.hdr.instrument.value >= positions_.size()) return;
   PositionCheck& p = positions_[m.hdr.instrument.value];
   p.venue = m.qty;
   p.venue_avg = m.avg_px;

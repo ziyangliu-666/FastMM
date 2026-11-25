@@ -105,6 +105,18 @@ TEST_CASE("core.config: feed_budget_per_ring and net_spin_dedicated") {
                        ConfigError);
 }
 
+TEST_CASE("core.config: [engine] order_slots") {
+  CHECK(Config::parse("[engine]\n").engine.order_slots == 4096);
+  CHECK(Config::parse("[engine]\n").effective_toml().find("order_slots") == std::string::npos);
+  const Config cfg = Config::parse("[engine]\norder_slots = 20000\n");
+  CHECK(cfg.engine.order_slots == 20'000);
+  CHECK(cfg.effective_toml().find("order_slots = 20000") != std::string::npos);
+  CHECK(Config::parse(cfg.effective_toml()).engine.order_slots == 20'000);
+  CHECK_THROWS_WITH_AS(Config::parse("[engine]\norder_slots = 10\n"),
+                       doctest::Contains("order_slots must be in [64, 1048576]"),
+                       ConfigError);
+}
+
 TEST_CASE("core.config: instance_lock, lock_file and handoff_timeout_ms") {
   const Config defaults = Config::parse("[engine]\n");
   CHECK_FALSE(defaults.engine.instance_lock);
@@ -626,9 +638,10 @@ TEST_CASE("core.config: [risk.underlying] errors") {
         std::string::npos);
   CHECK(err("[risk.underlying.BTC]\nmax_net = 1\n[risk.underlying.btc]\nmax_net = 2\n")
             .find("named already") != std::string::npos);
-  std::string nine;
-  for (int i = 0; i < 9; ++i) nine += "[risk.underlying.C" + std::to_string(i) + "]\nmax_net = 1\n";
-  CHECK(err(nine).find("at most 8 base assets") != std::string::npos);
+  std::string many;
+  for (std::size_t i = 0; i <= kMaxUnderlyings; ++i)
+    many += "[risk.underlying.C" + std::to_string(i) + "]\nmax_net = 1\n";
+  CHECK(err(many).find("at most 255 base assets") != std::string::npos);
   CHECK(err("[gateway.underlying.BTC]\nmax_net = -2\n").find("gateway.underlying.BTC.max_net") !=
         std::string::npos);
   // `underlying` as a plain key of [risk] (two_currencies' [risk] is open: the risk text goes

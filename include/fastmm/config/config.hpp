@@ -161,6 +161,8 @@ struct EngineSection {
   // long an instrument goes unneeded before it is released.
   bool md_on_demand = false;
   int md_release_s = 60;
+  // The orders the engine holds open at once (EngineConfig::order_slots).
+  std::int64_t order_slots = 4096;
 };
 
 struct FeesSection {

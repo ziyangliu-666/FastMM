@@ -252,13 +252,17 @@ ssize_t send_with_fds(int sock, const void* data, std::size_t len, std::span<con
 ssize_t recv_with_fds(
     int sock, void* data, std::size_t len, int* fds, std::size_t max_fds, std::size_t* nfds);
 
-inline constexpr std::size_t kMaxDatagram =
-    sizeof(AttachReply) + 8 * sizeof(VenueInfo) + kMaxInstruments * sizeof(Instrument);
-inline constexpr std::size_t kMaxRequest =
-    sizeof(AttachRequest) + kMaxKnownExecIds * sizeof(ExecId) +
-    kMaxInstruments * sizeof(InstrumentClaim) + kMaxInstruments * sizeof(PositionSeed) +
-    kMaxVenuesConfig * sizeof(VenueResume) + kMaxPastEpochs * sizeof(std::uint16_t) +
-    kMaxPastOrders * sizeof(PastOrder);
+// The largest attach reply and request, for the process's instrument capacity
+// (core/capacity.hpp).
+[[nodiscard]] inline std::size_t max_datagram() noexcept {
+  return sizeof(AttachReply) + 8 * sizeof(VenueInfo) + max_instruments() * sizeof(Instrument);
+}
+[[nodiscard]] inline std::size_t max_request() noexcept {
+  return sizeof(AttachRequest) + kMaxKnownExecIds * sizeof(ExecId) +
+         max_instruments() * sizeof(InstrumentClaim) + max_instruments() * sizeof(PositionSeed) +
+         kMaxVenuesConfig * sizeof(VenueResume) + kMaxPastEpochs * sizeof(std::uint16_t) +
+         kMaxPastOrders * sizeof(PastOrder);
+}
 // Strategies attached to one gateway at once.
 inline constexpr std::size_t kMaxAttachments = 16;
 

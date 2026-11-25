@@ -66,7 +66,10 @@ class OwnQuantity {
   };
 
   // keep_all: never drop a segment (a whole journal, then index()).
-  explicit OwnQuantity(bool keep_all = false, Duration retention = seconds(5));
+  // `slots`: the records it holds at once, the engine's order slots ([engine] order_slots).
+  explicit OwnQuantity(bool keep_all = false,
+                       Duration retention = seconds(5),
+                       std::size_t slots = kDefaultOrderSlots);
   OwnQuantity(const OwnQuantity&) = delete;
   OwnQuantity& operator=(const OwnQuantity&) = delete;
   ~OwnQuantity();
@@ -138,7 +141,6 @@ class OwnQuantity {
     Side side;
   };
   struct Index;
-  using InstBits = BucketBits<kMaxOpenOrders, kMaxInstruments>;
 
   // F(start, end, qty) for each of the order's segments: its leaves from the ack, stepping down at
   // each fill, until it stopped resting.
@@ -167,9 +169,9 @@ class OwnQuantity {
   ClientOrderId watermark_;
   VenueId reconcile_venue_;
   Stats stats_;
-  std::unique_ptr<Pool<Life, kMaxOpenOrders>> lives_;
-  std::unique_ptr<OpenHashMap<ClientOrderId, Handle<Life>, kMaxOpenOrders * 2>> by_id_;
-  InstBits by_inst_;                    // each instrument's records
+  std::unique_ptr<Pool<Life, kDefaultOrderSlots>> lives_;
+  std::unique_ptr<OpenHashMap<ClientOrderId, Handle<Life>, kDefaultOrderSlots * 2>> by_id_;
+  BucketBits by_inst_;                  // each instrument's records
   std::vector<ClientOrderId> scratch_;  // orders to end or drop, collected before
   std::vector<Segment> dropped_;        // keep_all: segments of the records the pool gave up
   std::unique_ptr<Index> index_;        // keep_all, after index()

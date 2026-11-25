@@ -10,6 +10,7 @@
 // taker_bps override one instrument (fee_table, config/config.hpp). The simulated venue charges
 // fills with it (sim::FeeModel is this type) and the engine hands the same table to strategies
 // (StrategyContext::fees).
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/enums.hpp"
 #include "fastmm/core/fixed_point.hpp"
 #include "fastmm/core/instrument.hpp"
@@ -66,21 +67,21 @@ class FeeTable {
   // Rates of every instrument without an override.
   void set_default(FeeRates s) noexcept { default_ = s; }
   void set_instrument(InstrumentId id, FeeRates s) noexcept {
-    if (id.value >= kMaxInstruments) return;
+    if (id.value >= per_.size()) return;
     per_[id.value] = s;
     has_[id.value / 64] |= std::uint64_t{1} << (id.value % 64);
   }
-  [[nodiscard]] constexpr bool has_override(InstrumentId id) const noexcept {
-    return id.value < kMaxInstruments &&
+  [[nodiscard]] bool has_override(InstrumentId id) const noexcept {
+    return id.value < per_.size() &&
            (has_[id.value / 64] & (std::uint64_t{1} << (id.value % 64))) != 0;
   }
   [[nodiscard]] constexpr const FeeRates& default_schedule() const noexcept { return default_; }
-  [[nodiscard]] constexpr const FeeRates& schedule(InstrumentId id) const noexcept {
+  [[nodiscard]] const FeeRates& schedule(InstrumentId id) const noexcept {
     return has_override(id) ? per_[id.value] : default_;
   }
   // True when every override equals the default, so one line describes the whole run.
-  [[nodiscard]] constexpr bool is_uniform() const noexcept {
-    for (std::size_t i = 0; i < kMaxInstruments; ++i) {
+  [[nodiscard]] bool is_uniform() const noexcept {
+    for (std::size_t i = 0; i < per_.size(); ++i) {
       if (has_override(InstrumentId{static_cast<std::uint32_t>(i)}) && !(per_[i] == default_))
         return false;
     }
@@ -90,10 +91,7 @@ class FeeTable {
   [[nodiscard]] constexpr std::int64_t maker_cbps() const noexcept { return default_.maker_cbps; }
   [[nodiscard]] constexpr std::int64_t taker_cbps() const noexcept { return default_.taker_cbps; }
 
-  [[nodiscard]] constexpr Notional fee(InstrumentId id,
-                                       Price px,
-                                       Qty qty,
-                                       Liquidity l) const noexcept {
+  [[nodiscard]] Notional fee(InstrumentId id, Price px, Qty qty, Liquidity l) const noexcept {
     return schedule(id).fee(px, qty, l);
   }
   // The default rates; for callers without an instrument (the sim exchange server).
@@ -106,10 +104,8 @@ class FeeTable {
 
  private:
   FeeRates default_{};
-  std::array<FeeRates, kMaxInstruments> per_{};
-  std::array<std::uint64_t, kMaxInstruments / 64> has_{};
+  FixedArray<FeeRates> per_{max_instruments()};
+  FixedArray<std::uint64_t> has_{(max_instruments() + 63) / 64};
 };
-
-static_assert(std::is_trivially_copyable_v<FeeTable>);
 
 }  // namespace fastmm

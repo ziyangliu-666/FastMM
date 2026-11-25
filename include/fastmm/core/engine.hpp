@@ -54,6 +54,7 @@
 #include "fastmm/core/balance_book.hpp"
 #include "fastmm/core/book/l2_book.hpp"
 #include "fastmm/core/config_macros.hpp"
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/containers/recent_map.hpp"
 #include "fastmm/core/containers/static_vector.hpp"
 #include "fastmm/core/engine_config.hpp"
@@ -244,7 +245,7 @@ class Engine {
         ctx_(this),
         own_books_(new Book[std::max<std::size_t>(instruments.size(), 1)]),
         books_(own_books_.get()),
-        oms_(cfg.session_epoch),
+        oms_(cfg.session_epoch, kMaxSeq, cfg.order_slots),
         risk_(cfg.risk, clock.now()),
         quotes_(cfg.quotes),
         timers_(clock.now()),
@@ -270,7 +271,7 @@ class Engine {
     quotes_.set_params(qp);
     for (const Instrument& inst : instruments_) not_trading_[inst.id.value] = !inst.trading();
     cluster_.configure(cfg_.fill_cluster);
-    hazard_.configure(cfg_.hazard, kMaxInstruments);
+    hazard_.configure(cfg_.hazard, inst_cap_);
     hazard_on_ = hazard_.enabled();
     if (records_.enabled()) {
       for (const std::int64_t ms : cfg.markout_ms) {
@@ -289,8 +290,9 @@ class Engine {
       for (const VenueId v : cfg_.pools.members(inst.venue)) own_venues_ |= venue_mask(v);
     }
     if (own_venues_ != 0) {
-      own_ = std::make_unique<OwnQuantity>();
+      own_ = std::make_unique<OwnQuantity>(false, seconds(5), oms_.order_slots());
       own_shown_ = std::make_unique<OwnShown[]>(instruments_.size());
+      own_shown_ids_.reserve(instruments_.size());
     }
     risk_.set_underlying(cfg.underlying);
     balances_->build(instruments_, cfg.fees, cfg.balance, &cfg_.pools);
@@ -307,7 +309,7 @@ class Engine {
     ro_session_ = cfg.reduce_only;
     ro_venues_ = cfg.reduce_only_venues;
     refresh_reduce_only();
-    if (pools_on_) held_ = std::make_unique<HeldTable>();
+    if (pools_on_) held_ = std::make_unique<HeldTable>(inst_cap_);
     if (cfg.capacity.on()) {
       CapacityConfig cc = cfg.capacity;
       double min_n = 0.0;
@@ -333,14 +335,15 @@ class Engine {
         lanes_on_ = true;
       }
       if (lanes_on_) {
-        sweep_cells_ = std::make_unique<SweepCells>();
+        sweep_cells_ = std::make_unique<SweepCells>(inst_cap_);
+        sweep_seen_ = FixedArray<FixedString<8>>(inst_cap_);
         lane_out_ = std::make_unique<SpscRing<LaneIntent, kLaneRing>>();
       }
       // The orders the planner counts are those a home carries: every order with placement =
       // "home", a spot sell where a balance-placed pool sweeps, and every order in the observe
       // mode (what home placement would carry).
       for (const Instrument& inst : instruments_) {
-        if (inst.id.value >= kMaxInstruments || !cfg_.pools.pooled(inst.venue)) continue;
+        if (inst.id.value >= inst_cap_ || !cfg_.pools.pooled(inst.venue)) continue;
         const bool swept_sells = !cfg_.homes.of(inst.venue).homes() &&
                                  inst.venue.value < kMaxVenues && lanes_[inst.venue.value];
         home_load_[inst.id.value] =
@@ -490,7 +493,7 @@ class Engine {
       // A checkpoint's buffers, made once so that writing one (the timer below, a take-over)
       // does not allocate on the engine thread.
       position_buf_ = std::make_unique<StatePosition[]>(instruments_.size() + 1);
-      order_buf_ = std::make_unique<StateOrder[]>(kMaxOpenOrders);
+      order_buf_ = std::make_unique<StateOrder[]>(oms_.order_slots());
       if (cfg_.checkpoint_interval.ns > 0)
         checkpoint_timer_ = timers_.add(now_, cfg_.checkpoint_interval, /*repeat=*/true);
     }
@@ -590,12 +593,12 @@ class Engine {
 
   // ---- what the strategy watches (StrategyContext::watch, quiet_book) ---------------------------
   void watch(InstrumentId id, bool on) noexcept {
-    if (id.value >= kMaxInstruments || watch_[id.value].on == on) return;
+    if (id.value >= inst_cap_ || watch_[id.value].on == on) return;
     watch_[id.value].on = on;
     interest_changed(id);
   }
   void quiet_book(InstrumentId id, Price lo, Price hi) noexcept {
-    if (id.value >= kMaxInstruments) return;
+    if (id.value >= inst_cap_) return;
     Watch& w = watch_[id.value];
     if (w.quiet && w.lo == lo && w.hi == hi) return;
     w.quiet = true;
@@ -604,7 +607,7 @@ class Engine {
     interest_changed(id);
   }
   void quiet_book(InstrumentId id) noexcept {
-    if (id.value >= kMaxInstruments || !watch_[id.value].quiet) return;
+    if (id.value >= inst_cap_ || !watch_[id.value].quiet) return;
     watch_[id.value].quiet = false;
     interest_changed(id);
   }
@@ -612,7 +615,7 @@ class Engine {
   // The strategy's want; with md_on_demand an instrument wanted again is asked for at once, one no
   // longer wanted is released by the next md_demand_tick() past md_release.
   void need_market_data(InstrumentId id, bool on) noexcept {
-    if (id.value >= kMaxInstruments || md_want_[id.value] == on) return;
+    if (id.value >= inst_cap_ || md_want_[id.value] == on) return;
     md_want_[id.value] = on;
     if (on && cfg_.md_on_demand && instruments_.contains(id) && !md_held_[id.value]) {
       md_since_[id.value] = now_.ns;
@@ -621,7 +624,7 @@ class Engine {
   }
   // Whether the engine has the instrument's market data asked for (true without md_on_demand).
   [[nodiscard]] bool market_data_held(InstrumentId id) const noexcept {
-    return id.value < kMaxInstruments && md_held_[id.value];
+    return id.value < inst_cap_ && md_held_[id.value];
   }
   [[nodiscard]] const Position& position(InstrumentId id) const noexcept {
     return positions_.get(id);
@@ -703,7 +706,7 @@ class Engine {
   // Reduce-only mode holds the instrument (ControlCommand::ReduceOnly, [risk] reduce_only): an
   // order or replace on it that would leave its position no nearer zero is refused.
   [[nodiscard]] bool reduce_only(InstrumentId id) const noexcept {
-    return id.value < kMaxInstruments && reduce_only_[id.value];
+    return id.value < inst_cap_ && reduce_only_[id.value];
   }
   // The scopes it was turned on for: the whole session, the venues (bit per venue id), and how
   // many instruments it holds through any of them.
@@ -932,7 +935,7 @@ class Engine {
   // The instrument's home account; invalid without a [venues.<primary>.pool] table or before it
   // has one.
   [[nodiscard]] VenueId home(InstrumentId id) const noexcept {
-    return id.value < kMaxInstruments ? home_[id.value] : VenueId{};
+    return id.value < inst_cap_ ? home_[id.value] : VenueId{};
   }
   // The pool's placement ([venues.<primary>.pool] placement; "balance" without the table).
   [[nodiscard]] Placement placement(VenueId primary) const noexcept {
@@ -989,7 +992,8 @@ class Engine {
       out.usable[k] = (unusable & venue_mask(v)) == 0;
     }
     for (const Instrument& inst : instruments_) {
-      if (inst.venue != primary || inst.id.value >= kMaxInstruments) continue;
+      if (inst.venue != primary || inst.id.value >= inst_cap_) continue;
+      if (out.count >= out.instrument.size()) break;
       const std::size_t j = out.count++;
       out.instrument[j] = inst.id;
       out.orders[j] = inst_orders_[inst.id.value].load(std::memory_order_relaxed);
@@ -1036,7 +1040,7 @@ class Engine {
     out = PoolFunding{};
     out.members = cfg_.pools.members(primary);
     for (const Instrument& inst : instruments_) {
-      if (inst.venue != primary || inst.id.value >= kMaxInstruments) continue;
+      if (inst.venue != primary || inst.id.value >= inst_cap_) continue;
       const std::int64_t need = need_pub_[inst.id.value].load(std::memory_order_relaxed);
       if (need <= 0) continue;
       const std::string_view ccy = inst.is_derivative() ? inst.settlement_ccy() : inst.quote.view();
@@ -1289,7 +1293,7 @@ class Engine {
   // Cancels every working order (kill switch / control). Cancels are always allowed.
   void mass_cancel() noexcept {
     enter_api();
-    StaticVector<Handle<Order>, kMaxOpenOrders> handles;
+    HandleLists::List handles = handle_lists_.take();
     oms_.for_each_open_order([&](Handle<Order> h, const Order& o) {
       if (o.is_working()) static_cast<void>(handles.push_back(h));
     });
@@ -1636,10 +1640,10 @@ class Engine {
       }
     }
     const bool has = shows_own(i);
-    if (has && !had) static_cast<void>(own_shown_ids_.push_back(i));
+    if (has && !had) own_shown_ids_.push_back(i);
     if (!has && had) {
       auto it = std::find(own_shown_ids_.begin(), own_shown_ids_.end(), i);
-      own_shown_ids_.erase_at(static_cast<std::size_t>(it - own_shown_ids_.begin()));
+      own_shown_ids_.erase(it);
     }
     if (own_showing_) show_own(i);
     interest_changed(id);
@@ -2094,7 +2098,7 @@ class Engine {
     }
   }
   void note_refusal(InstrumentId id, Side side, RejectReason reason) noexcept {
-    if (id.value >= kMaxInstruments) return;
+    if (id.value >= inst_cap_) return;
     QuoteTrack& t = quote_track_[track_index(id, side)];
     t.refused_ns = now_.ns;
     t.refused = reason;
@@ -2131,7 +2135,7 @@ class Engine {
   void publish_quotes(EngineLiveStats& live) noexcept {
     std::uint32_t n = 0;
     for (const Instrument& inst : instruments_) {
-      if (n == kMaxInstruments) break;
+      if (n == kMaxLiveQuotes) break;
       LiveQuoteInstrument& q = live.quotes[n++];
       const Position& p = positions_.get(inst.id);
       q.instrument = inst.id.value;
@@ -2222,7 +2226,7 @@ class Engine {
                                      std::string_view text = {}) noexcept {
     RejectFold* fold = nullptr;
     std::uint32_t folded = 0;
-    if (id.value < kMaxInstruments && account.value < kMaxVenues) {
+    if (id.value < inst_cap_ && account.value < kMaxVenues) {
       fold = &reject_folds_[reject_fold_index(id, side, account)];
       const bool same = fold->reason == reason && fold->source == source && fold->flags == flags;
       const bool run = same && now_.ns - fold->seen_ns < RejectRecord::kFoldMaxNs;
@@ -2285,7 +2289,7 @@ class Engine {
   void flush_stale_reject_folds(Timestamp now) noexcept {
     if (!reject_folds_pending_) return;
     bool left = false;
-    for (std::size_t k = 0; k < kRejectFolds; ++k) {
+    for (std::size_t k = 0; k < reject_fold_count_; ++k) {
       RejectFold& f = reject_folds_[k];
       if (f.pending == 0) continue;
       if (now.ns - f.last_ns < f.hold_ns) {
@@ -2299,7 +2303,7 @@ class Engine {
     reject_folds_pending_ = left;
   }
   void flush_reject_folds() noexcept {
-    for (std::size_t k = 0; k < kRejectFolds; ++k) {
+    for (std::size_t k = 0; k < reject_fold_count_; ++k) {
       if (reject_folds_[k].pending != 0)
         flush_reject_fold(reject_folds_[k],
                           InstrumentId{static_cast<std::uint32_t>(k / (2 * kMaxVenues))},
@@ -3006,7 +3010,7 @@ class Engine {
       positions_.set(id, qty, avg_px, inst);  // not an account of the pool: as reported
       return;
     }
-    if (pool_pos_ == nullptr) pool_pos_ = std::make_unique<PoolPositions>();
+    if (pool_pos_ == nullptr) pool_pos_ = std::make_unique<PoolPositions>(inst_cap_);
     PoolPosition& mine = (*pool_pos_)[id.value][k];
     if (held_ != nullptr) (*held_)[id.value][k] = qty;
     mine.qty = qty;
@@ -3123,7 +3127,7 @@ class Engine {
       const std::uint8_t arm = m.arm == ParamUpdateMsg::kArmNone ? 0 : m.arm;
       if (m.all_instruments()) {
         ab_arm_.fill(arm);
-      } else if (m.hdr.instrument.value < kMaxInstruments) {
+      } else if (m.hdr.instrument.value < inst_cap_) {
         ab_arm_[m.hdr.instrument.value] = arm;
       }
     }
@@ -3631,7 +3635,7 @@ class Engine {
       enter_api();
       for (const Instrument& inst : instruments_) {
         if (!reduce_only_[inst.id.value]) continue;
-        StaticVector<Handle<Order>, kMaxOpenOrders> handles;
+        HandleLists::List handles = handle_lists_.take();
         oms_.for_each_open_order(inst.id, [&](Handle<Order> h, const Order& o) {
           if (o.is_working() && adds(inst.id, o.side)) static_cast<void>(handles.push_back(h));
         });
@@ -3645,7 +3649,7 @@ class Engine {
   void refresh_reduce_only() noexcept {
     ro_count_ = 0;
     for (const Instrument& inst : instruments_) {
-      if (inst.id.value >= kMaxInstruments) continue;
+      if (inst.id.value >= inst_cap_) continue;
       const bool held = ro_session_ || (ro_venues_ & venue_mask(inst.venue)) != 0 ||
                         ro_inst_[inst.id.value] || win_ro_[inst.id.value];
       reduce_only_[inst.id.value] = held;
@@ -3689,8 +3693,10 @@ class Engine {
     const std::uint32_t changed = open ^ windows_open_;
     windows_open_ = open;
     ++stats_.window_switches;
-    std::array<bool, kMaxInstruments> pull{};
-    std::array<bool, kMaxInstruments> hold{};
+    FixedArray<bool>& pull = win_pull_;
+    FixedArray<bool>& hold = win_hold_;
+    pull.fill(false);
+    hold.fill(false);
     for (std::size_t i = 0; i < rules.size() && i < kMaxWindows; ++i) {
       const WindowRule& w = rules[i];
       if ((changed >> i) & 1U) {
@@ -3702,14 +3708,14 @@ class Engine {
             w.whole_session() ? std::string_view("the session") : std::string_view("its scope"));
       }
       if (((open >> i) & 1U) == 0) continue;
-      std::array<bool, kMaxInstruments>& mark = w.action == WindowAction::Pull ? pull : hold;
+      FixedArray<bool>& mark = w.action == WindowAction::Pull ? pull : hold;
       for (const Instrument& inst : instruments_) {
-        if (inst.id.value >= kMaxInstruments) continue;
+        if (inst.id.value >= inst_cap_) continue;
         if (w.whole_session() || (w.venues & venue_mask(inst.venue)) != 0)
           mark[inst.id.value] = true;
       }
       for (const InstrumentId id : w.instruments) {
-        if (id.value < kMaxInstruments) mark[id.value] = true;
+        if (id.value < inst_cap_) mark[id.value] = true;
       }
     }
     enter_api();
@@ -3717,7 +3723,7 @@ class Engine {
     bool holds_changed = false;
     for (const Instrument& inst : instruments_) {
       const std::uint32_t k = inst.id.value;
-      if (k >= kMaxInstruments) continue;
+      if (k >= inst_cap_) continue;
       const bool was_pulled = (inst_pulled_[k] & kPulledByWindow) != 0;
       if (pull[k] && !was_pulled) {
         inst_pulled_[k] |= kPulledByWindow;
@@ -3728,12 +3734,12 @@ class Engine {
       holds_changed = holds_changed || hold[k] != win_ro_[k];
     }
     if (holds_changed) {
-      win_ro_ = hold;
+      win_ro_.swap(hold);  // hold is scratch: refilled before its next use
       refresh_reduce_only();
       // As set_reduce_only: the working orders that add to a position on a held instrument go.
       for (const Instrument& inst : instruments_) {
-        if (inst.id.value >= kMaxInstruments || !win_ro_[inst.id.value]) continue;
-        StaticVector<Handle<Order>, kMaxOpenOrders> handles;
+        if (inst.id.value >= inst_cap_ || !win_ro_[inst.id.value]) continue;
+        HandleLists::List handles = handle_lists_.take();
         oms_.for_each_open_order(inst.id, [&](Handle<Order> h, const Order& o) {
           if (o.is_working() && adds(inst.id, o.side)) static_cast<void>(handles.push_back(h));
         });
@@ -3773,7 +3779,7 @@ class Engine {
     enter_api();
     if (scope.valid()) {
       pull_instrument(scope);
-      StaticVector<Handle<Order>, kMaxOpenOrders> handles;
+      HandleLists::List handles = handle_lists_.take();
       oms_.for_each_open_order(scope, [&](Handle<Order> h, const Order& o) {
         if (o.is_working()) static_cast<void>(handles.push_back(h));
       });
@@ -3956,7 +3962,7 @@ class Engine {
     for (const Instrument& inst : instruments_) {
       if (inst.venue == venue) quotes_.pull_quotes(inst, oms_, place);
     }
-    StaticVector<Handle<Order>, kMaxOpenOrders> handles;
+    HandleLists::List handles = handle_lists_.take();
     oms_.for_each_open_order([&](Handle<Order> h, const Order& o) {
       if (o.venue == venue && o.is_working()) static_cast<void>(handles.push_back(h));
     });
@@ -4876,7 +4882,7 @@ class Engine {
   void cancel_adding_off_home(InstrumentId id) noexcept {
     const Instrument& inst = instruments_.get(id);
     const VenueId h = home_[id.value];
-    StaticVector<Handle<Order>, kMaxOpenOrders> handles;
+    HandleLists::List handles = handle_lists_.take();
     oms_.for_each_open_order(id, [&](Handle<Order> hd, const Order& o) {
       if (!o.is_working() || o.venue == h) return;
       const bool adding = inst.is_derivative() ? !o.has(Order::kReduceOnly) && adds(id, o.side)
@@ -4886,7 +4892,7 @@ class Engine {
     for (const Handle<Order> hd : handles) static_cast<void>(submit_cancel(hd));
   }
   void pin_home(InstrumentId id, bool on) noexcept {
-    if (id.value >= kMaxInstruments) return;
+    if (id.value >= inst_cap_) return;
     pinned_[id.value] = on;
     pinned_pub_[id.value].store(on, std::memory_order_relaxed);
   }
@@ -4898,8 +4904,8 @@ class Engine {
     if (!cfg_.homes.of(primary).homes() || cfg_.homes.of(primary).spill == HomeSpill::Busy) return;
     enter_api();
     for (const Instrument& inst : instruments_) {
-      if (inst.venue == primary && inst.id.value < kMaxInstruments &&
-          home_[inst.id.value].valid() && home_[inst.id.value] != v)
+      if (inst.venue == primary && inst.id.value < inst_cap_ && home_[inst.id.value].valid() &&
+          home_[inst.id.value] != v)
         cancel_adding_off_home(inst.id);
     }
     flush_out();
@@ -4907,7 +4913,7 @@ class Engine {
   // [venues.<primary>.pool] homes, at the start.
   void apply_pins() noexcept {
     for (const Instrument& inst : instruments_) {
-      if (inst.id.value >= kMaxInstruments) continue;
+      if (inst.id.value >= inst_cap_) continue;
       const VenueId pin = cfg_.homes.pin[inst.id.value];
       if (pin.valid() && apply_home(inst.id, pin, HomeSource::Pin)) pin_home(inst.id, true);
     }
@@ -4928,7 +4934,7 @@ class Engine {
     homes_reconciled_ |= venue_mask(primary);
     enter_api();
     for (const Instrument& inst : instruments_) {
-      if (inst.venue != primary || inst.id.value >= kMaxInstruments) continue;
+      if (inst.venue != primary || inst.id.value >= inst_cap_) continue;
       const InstrumentId id = inst.id;
       const Price mid = books_[id.value].mid();
       VenueId only{};
@@ -4973,7 +4979,7 @@ class Engine {
   // One more new order or replace of the instrument on `side`, counted for the planner
   // (pool_load) when its home carries that side (home_load_).
   FASTMM_FORCE_INLINE void note_inst_order(InstrumentId id, Side side) noexcept {
-    if (FASTMM_LIKELY(!homes_on_) || id.value >= kMaxInstruments ||
+    if (FASTMM_LIKELY(!homes_on_) || id.value >= inst_cap_ ||
         (home_load_[id.value] & (side == Side::Sell ? kLoadSell : kLoadBuy)) == 0)
       return;
     std::atomic<std::uint64_t>& c = inst_orders_[id.value];
@@ -5073,11 +5079,10 @@ class Engine {
     const PoolMembers members = cfg_.pools.members(primary);
     std::array<SweepCandidate, 64> cands{};
     std::size_t n = 0;
-    std::array<FixedString<8>, kMaxInstruments> seen{};
+    FixedArray<FixedString<8>>& seen = sweep_seen_;
     std::size_t n_seen = 0;
     for (const Instrument& inst : instruments_) {
-      if (inst.venue != primary || inst.is_derivative() || inst.id.value >= kMaxInstruments)
-        continue;
+      if (inst.venue != primary || inst.is_derivative() || inst.id.value >= inst_cap_) continue;
       const InstrumentId id = inst.id;
       // One instrument per base asset: a second one with the same base shares the first's sweep.
       bool dup = false;
@@ -5276,7 +5281,7 @@ class Engine {
       case TreasuryEventKind::Failed: {
         ++lane.stats().failed;
         release_lane(*t);
-        if (t->instrument.valid() && t->instrument.value < kMaxInstruments) {
+        if (t->instrument.valid() && t->instrument.value < inst_cap_) {
           (*sweep_cells_)[t->instrument.value][pool_index(primary, t->from)].retry =
               now_ + lane.config().sweep_retry;
         }
@@ -5448,7 +5453,7 @@ class Engine {
 
   void build_flows() {
     for (const Instrument& inst : instruments_) {
-      if (inst.is_derivative() || inst.id.value >= kMaxInstruments || inst.base.empty()) continue;
+      if (inst.is_derivative() || inst.id.value >= inst_cap_ || inst.base.empty()) continue;
       FlowGroup* g = nullptr;
       for (FlowGroup& x : flows_) {
         if (x.primary == inst.venue && same_currency(x.asset.view(), inst.base.view())) g = &x;
@@ -5769,7 +5774,7 @@ class Engine {
                      n * sizeof(StatePosition));
     std::size_t k = 0;
     oms_.for_each_open_order([&](Handle<Order>, const Order& o) {
-      if (k == kMaxOpenOrders) return;
+      if (k == oms_.order_slots()) return;
       order_buf_[k++] = StateOrder{o.cl_ord_id.value,
                                    o.instrument.value,
                                    o.venue.value,
@@ -6629,6 +6634,8 @@ class Engine {
   // The engine's own copy of the table it was given: InstrumentRules events change its tick, lot,
   // limits and trading status on the engine thread (on_instrument_rules).
   InstrumentTable instruments_;
+  // The instruments the engine's tables have room for: ids [0, inst_cap_) (core/capacity.hpp).
+  const std::size_t inst_cap_ = std::max(max_instruments(), instruments_.size());
   Clock& clock_;
   Transport& transport_;
   Feed& feed_;
@@ -6647,24 +6654,14 @@ class Engine {
     Price lo;
     Price hi;
   };
-  std::array<Watch, kMaxInstruments> watch_{};
-  std::array<std::int64_t, kMaxInstruments> risk_lo_ = filled(MdInterest::kBelow);
-  std::array<std::int64_t, kMaxInstruments> risk_hi_ = filled(MdInterest::kAbove);
+  FixedArray<Watch> watch_{inst_cap_};
+  FixedArray<std::int64_t> risk_lo_{inst_cap_, MdInterest::kBelow};
+  FixedArray<std::int64_t> risk_hi_{inst_cap_, MdInterest::kAbove};
   bool risk_band_stale_ = true;     // a limit, a kill or a mark past its band since
   std::uint64_t band_changes_ = 0;  // positions_.changes() the bands were set at
   MdInterest interest_;
-  std::array<bool, kMaxInstruments> interest_stale_ = filled_true();
+  FixedArray<bool> interest_stale_{inst_cap_, true};
   bool interest_any_stale_ = true;
-  static constexpr std::array<std::int64_t, kMaxInstruments> filled(std::int64_t v) noexcept {
-    std::array<std::int64_t, kMaxInstruments> a{};
-    a.fill(v);
-    return a;
-  }
-  static constexpr std::array<bool, kMaxInstruments> filled_true() noexcept {
-    std::array<bool, kMaxInstruments> a{};
-    a.fill(true);
-    return a;
-  }
   Oms oms_;
   RiskEngine risk_;
   VenueHealth health_;  // feed lag and ack RTT per venue, and the feed-lag gate
@@ -6703,26 +6700,24 @@ class Engine {
   Timestamp last_publish_{};
   // The last ParamUpdate applied (its fields are not read: the strategy holds the values), the
   // engine time of it, and the publish_seq of the last from the control socket (EngineLiveStats).
-  std::unique_ptr<QuoteTrack[]> quote_track_ =
-      std::make_unique<QuoteTrack[]>(static_cast<std::size_t>(kMaxInstruments) * 2);
+  std::unique_ptr<QuoteTrack[]> quote_track_ = std::make_unique<QuoteTrack[]>(inst_cap_ * 2);
   std::array<LiveMetric, kMaxStrategyMetrics> metrics_{};
   std::size_t metric_count_ = 0;
   // ctx.quote_context, per instrument and side (track_index): copied into each order sent or moved
   // on the side and into the record of each fill.
-  std::unique_ptr<QuoteContext[]> quote_ctx_ =
-      std::make_unique<QuoteContext[]>(static_cast<std::size_t>(kMaxInstruments) * 2);
+  std::unique_ptr<QuoteContext[]> quote_ctx_ = std::make_unique<QuoteContext[]>(inst_cap_ * 2);
   // RejectRecord folding, per instrument and side (record_reject).
-  static constexpr std::size_t kRejectFolds = kMaxInstruments * 2 * kMaxVenues;
-  std::unique_ptr<RejectFold[]> reject_folds_ = std::make_unique<RejectFold[]>(kRejectFolds);
+  const std::size_t reject_fold_count_ = inst_cap_ * 2 * kMaxVenues;
+  std::unique_ptr<RejectFold[]> reject_folds_ = std::make_unique<RejectFold[]>(reject_fold_count_);
   bool reject_folds_pending_ = false;  // a fold may hold counted refusals
   ParamUpdateMsg last_param_{};
   Timestamp last_param_ts_{};
   std::uint64_t control_param_seq_ = 0;
   // [ab]: the arm each instrument is in (ParamUpdateMsg::arm), 0 none, k + 1 arm k. A new order
   // or replace takes its instrument's (Order::arm).
-  std::array<std::uint8_t, kMaxInstruments> ab_arm_{};
+  FixedArray<std::uint8_t> ab_arm_{inst_cap_};
   // The parameters each instrument holds values of its own for (strategies/param_overrides.hpp).
-  std::array<ParamMask, kMaxInstruments> param_own_{};
+  FixedArray<ParamMask> param_own_{inst_cap_};
   // [engine] markout_ms: per horizon, a ring of the fills whose mid is still to be read, in fill
   // order; markout_next_ns_ is the earliest one due (INT64_MAX: none).
   struct PendingMarkout {
@@ -6810,18 +6805,18 @@ class Engine {
   // scope, a flatten), until a matching resume; an open [[windows]] window, until it closes.
   static constexpr std::uint8_t kPulledByOperator = 1;
   static constexpr std::uint8_t kPulledByWindow = 2;
-  std::array<std::uint8_t, kMaxInstruments> inst_pulled_{};
+  FixedArray<std::uint8_t> inst_pulled_{inst_cap_};
   // The venue does not trade the instrument (Instrument::status): nothing is sent for it.
-  std::array<bool, kMaxInstruments> not_trading_{};
+  FixedArray<bool> not_trading_{inst_cap_};
   // The flatten slice each instrument has in flight (invalid: none).
-  std::array<ClientOrderId, kMaxInstruments> flatten_order_{};
+  FixedArray<ClientOrderId> flatten_order_{inst_cap_};
   std::uint32_t venue_pulled_ = 0;
   // Reduce-only mode by scope (ControlCommand::ReduceOnly), and reduce_only_ per instrument, the
   // union the risk check reads; ro_count_ instruments it holds.
   bool ro_session_ = false;
   std::uint32_t ro_venues_ = 0;
-  std::array<bool, kMaxInstruments> ro_inst_{};
-  std::array<bool, kMaxInstruments> reduce_only_{};
+  FixedArray<bool> ro_inst_{inst_cap_};
+  FixedArray<bool> reduce_only_{inst_cap_};
   std::uint32_t ro_count_ = 0;
   // [[windows]]: the open ones (bit per window), the next instant one opens or closes (max: none),
   // each one's next edge in UTC seconds, the instruments the open reduce_only windows hold, and the
@@ -6833,7 +6828,10 @@ class Engine {
     a.fill(kNoEdge);
     return a;
   }();
-  std::array<bool, kMaxInstruments> win_ro_{};
+  FixedArray<bool> win_ro_{inst_cap_};
+  // apply_windows' scratch: the instruments the open windows pull and hold.
+  FixedArray<bool> win_pull_{inst_cap_};
+  FixedArray<bool> win_hold_{inst_cap_};
   TimerId window_timer_{};
   // Bit per venue whose order link is not live (ConnectionStateMsg channel 1): the pool routing
   // skips such a member.
@@ -6864,28 +6862,28 @@ class Engine {
     Price avg_px{};
     bool reported = false;
   };
-  using PoolPositions = std::array<std::array<PoolPosition, PoolMembers::kMax>, kMaxInstruments>;
+  using PoolPositions = FixedArray<std::array<PoolPosition, PoolMembers::kMax>>;
   std::unique_ptr<PoolPositions> pool_pos_;
   // With pools: each account's part of each instrument's position, from its own fills and its
   // position reports, by index in the pool (holding(); a spot instrument's is its base balance
   // once the account has reported it).
-  using HeldTable = std::array<std::array<Qty, PoolMembers::kMax>, kMaxInstruments>;
+  using HeldTable = FixedArray<std::array<Qty, PoolMembers::kMax>>;
   std::unique_ptr<HeldTable> held_;
   // Homes (core/pool_homes.hpp) by instrument, and a copy any thread reads (pool_load).
-  std::array<VenueId, kMaxInstruments> home_{};
-  std::array<std::atomic<std::uint8_t>, kMaxInstruments> home_pub_{};
+  FixedArray<VenueId> home_{inst_cap_};
+  FixedArray<std::atomic<std::uint8_t>> home_pub_{inst_cap_};
   // Homes the planner and a spill leave alone: [venues.<primary>.pool] homes and the operator's
   // moves (fastmm-ctl pool home without --free); and the copy pool_load reads.
-  std::array<bool, kMaxInstruments> pinned_{};
-  std::array<std::atomic<bool>, kMaxInstruments> pinned_pub_{};
+  FixedArray<bool> pinned_{inst_cap_};
+  FixedArray<std::atomic<bool>> pinned_pub_{inst_cap_};
   // New orders and replaces by instrument since the start, of the sides its home carries
   // (home_load_: kLoadBuy, kLoadSell), for the planner (any thread).
-  std::array<std::atomic<std::uint64_t>, kMaxInstruments> inst_orders_{};
+  FixedArray<std::atomic<std::uint64_t>> inst_orders_{inst_cap_};
   static constexpr std::uint8_t kLoadBuy = 1;
   static constexpr std::uint8_t kLoadSell = 2;
-  std::array<std::uint8_t, kMaxInstruments> home_load_{};
+  FixedArray<std::uint8_t> home_load_{inst_cap_};
   // Funding needs by instrument (set_funding_need; raw Notional), for pool_funding (any thread).
-  std::array<std::atomic<std::int64_t>, kMaxInstruments> need_pub_{};
+  FixedArray<std::atomic<std::int64_t>> need_pub_{inst_cap_};
   // The payout a pool treasury holds (on_transfer), by the pool's primary, and the copy
   // pool_funding reads.
   struct TransferHold {
@@ -6916,18 +6914,19 @@ class Engine {
     Timestamp retry{};
     std::int64_t planned = BalanceBook::kUnreported;
   };
-  using SweepCells = std::array<std::array<SweepCell, PoolMembers::kMax>, kMaxInstruments>;
+  using SweepCells = FixedArray<std::array<SweepCell, PoolMembers::kMax>>;
   std::unique_ptr<SweepCells> sweep_cells_;
-  std::array<bool, kMaxInstruments> sweep_now_{};  // fastmm-ctl pool sweep SYMBOL
+  FixedArray<FixedString<8>> sweep_seen_;  // sweep_pool's base assets, with sweep_cells_
+  FixedArray<bool> sweep_now_{inst_cap_};  // fastmm-ctl pool sweep SYMBOL
   // [engine] base_flows: the base assets watched (FlowGroup).
   std::vector<FlowGroup> flows_;
   TimerId flow_timer_{};
   // [engine] md_on_demand: the strategy's want (need_market_data), whether the engine has the data
   // asked for, and when each instrument was last needed (engine clock, ns).
   TimerId md_timer_{};
-  std::array<bool, kMaxInstruments> md_want_ = filled_true();
-  std::array<bool, kMaxInstruments> md_held_ = filled_true();
-  std::array<std::int64_t, kMaxInstruments> md_since_{};
+  FixedArray<bool> md_want_{inst_cap_, true};
+  FixedArray<bool> md_held_{inst_cap_, true};
+  FixedArray<std::int64_t> md_since_{inst_cap_};
   // Intents and notices for the transfer worker (core/transfer_worker.hpp).
   std::unique_ptr<SpscRing<LaneIntent, kLaneRing>> lane_out_;
   std::array<std::atomic<std::uint64_t>, kMaxVenues> hold_seq_pub_{};
@@ -6955,16 +6954,18 @@ class Engine {
     StaticVector<Added, 2 * Book::kOwnLevels> added;
   };
   std::unique_ptr<OwnShown[]> own_shown_;
-  StaticVector<std::uint32_t, kMaxInstruments> own_shown_ids_;  // instruments with levels
-  bool own_showing_ = false;                                    // in a step: the books show them
+  std::vector<std::uint32_t> own_shown_ids_;  // instruments with levels, reserved: never grows
+  bool own_showing_ = false;                  // in a step: the books show them
   // Balances per venue and asset, and the hold of each open order by its OMS slot (valid once a
   // venue has reported: balances_live_).
   std::unique_ptr<BalanceBook> balances_ = std::make_unique<BalanceBook>();
   // The venues' marks, indices and funding per instrument (on_perp_state).
   PerpBook perp_;
-  std::unique_ptr<std::int64_t[]> holds_ = std::make_unique<std::int64_t[]>(kMaxOpenOrders);
-  std::unique_ptr<bool[]> unacked_ = std::make_unique<bool[]>(kMaxOpenOrders);  // no ack yet
-  QueueTracker queue_{cfg_.queue_conservatism_bps};
+  std::unique_ptr<std::int64_t[]> holds_ = std::make_unique<std::int64_t[]>(oms_.order_slots());
+  std::unique_ptr<bool[]> unacked_ = std::make_unique<bool[]>(oms_.order_slots());  // no ack yet
+  // The cancel loops' lists of orders (mass_cancel, a venue kill, reduce-only, ...).
+  HandleLists handle_lists_{oms_.order_slots()};
+  QueueTracker queue_{cfg_.queue_conservatism_bps, oms_.order_slots()};
 };
 
 }  // namespace fastmm

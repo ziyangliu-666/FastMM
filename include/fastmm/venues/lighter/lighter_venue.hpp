@@ -56,6 +56,7 @@
 // wants the time 5 minutes ahead at the least), refreshed at a third of it over the trade
 // connection, aborted at a clean stop.
 #include "fastmm/config/config.hpp"
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/containers/open_hash_map.hpp"
 #include "fastmm/core/seqlock.hpp"
 #include "fastmm/net/connection.hpp"
@@ -160,13 +161,13 @@ class LighterVenue final : public Venue, private ReconcileHooks {
   [[nodiscard]] std::int64_t quota_remaining() const noexcept { return quota_; }
   [[nodiscard]] const Signer& signer() const noexcept { return signer_; }
   [[nodiscard]] std::uint32_t market_of(InstrumentId id) const noexcept {
-    return id.value < kMaxInstruments ? markets_[id.value].market : 0;
+    return id.value < markets_.size() ? markets_[id.value].market : 0;
   }
   [[nodiscard]] int size_decimals_of(InstrumentId id) const noexcept {
-    return id.value < kMaxInstruments ? markets_[id.value].size_decimals : 0;
+    return id.value < markets_.size() ? markets_[id.value].size_decimals : 0;
   }
   [[nodiscard]] int price_decimals_of(InstrumentId id) const noexcept {
-    return id.value < kMaxInstruments ? markets_[id.value].price_decimals : 0;
+    return id.value < markets_.size() ? markets_[id.value].price_decimals : 0;
   }
   [[nodiscard]] const LighterMdFeed* md_feed() const noexcept { return md_feed_.get(); }
 
@@ -329,8 +330,8 @@ class LighterVenue final : public Venue, private ReconcileHooks {
   MsgRing* outbound_ = nullptr;
   net::Reactor* reactor_ = nullptr;
 
-  std::array<MarketSpec, kMaxInstruments> markets_{};
-  std::array<std::string, kMaxInstruments> symbols_by_id_{};
+  FixedArray<MarketSpec> markets_{max_instruments()};
+  FixedArray<std::string> symbols_by_id_{max_instruments()};
   MarketMap market_map_;
 
   std::unique_ptr<LighterMdFeed> md_feed_;

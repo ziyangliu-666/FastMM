@@ -114,7 +114,7 @@ FeeTable fee_table(const Config& cfg,
                               is.taker_bps.value_or(vf.taker_bps));
   };
   if (table == nullptr) {
-    for (std::size_t k = 0; k < cfg.instruments.size() && k < kMaxInstruments; ++k)
+    for (std::size_t k = 0; k < cfg.instruments.size() && k < max_instruments(); ++k)
       t.set_instrument(InstrumentId{static_cast<std::uint32_t>(k)}, rates(cfg.instruments[k]));
     return t;
   }
@@ -156,7 +156,7 @@ BalanceConfig balance_config(const Config& cfg,
     return *r;
   };
   if (table == nullptr) {
-    for (std::size_t k = 0; k < cfg.instruments.size() && k < kMaxInstruments; ++k)
+    for (std::size_t k = 0; k < cfg.instruments.size() && k < max_instruments(); ++k)
       b.initial_margin[k] = rate(cfg.instruments[k]);
     return b;
   }

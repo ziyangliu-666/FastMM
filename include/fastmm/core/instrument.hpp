@@ -5,23 +5,23 @@
 //
 // All asset-class differences live here (contract_multiplier, option fields) so strategies
 // never branch on asset class; they call inst.notional()/pnl_per_tick().
+#include "fastmm/core/capacity.hpp"
 #include "fastmm/core/config_macros.hpp"
-#include "fastmm/core/containers/flat_map.hpp"
-#include "fastmm/core/containers/static_vector.hpp"
 #include "fastmm/core/enums.hpp"
 #include "fastmm/core/fixed_point.hpp"
 #include "fastmm/core/fixed_string.hpp"
 #include "fastmm/core/result.hpp"
 #include "fastmm/core/strong_id.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
 #include <type_traits>
+#include <vector>
 
 namespace fastmm {
 
-inline constexpr std::size_t kMaxInstruments = 256;
 using Symbol = FixedString<20>;
 
 struct alignas(kCacheLine) Instrument {
@@ -142,8 +142,9 @@ enum class InstrumentError : std::uint8_t {
   EmptySymbol,
 };
 
-// Dense-by-id table built at startup; symbol lookup is a sorted FlatMap keyed by
-// (venue, symbol). Ids are the insertion index.
+// Dense-by-id table built at startup; symbol lookup is a sorted array keyed by (venue, symbol).
+// Ids are the insertion index. Adding an instrument raises the process's capacity to the table's
+// size (core/capacity.hpp), so the components built for the table have room for every id in it.
 class InstrumentTable {
  public:
   struct Key {
@@ -152,20 +153,34 @@ class InstrumentTable {
     constexpr auto operator<=>(const Key&) const noexcept = default;
   };
 
+  InstrumentTable() = default;
+  // A table that refuses (TableFull) more than `capacity` instruments.
+  explicit InstrumentTable(std::size_t capacity) noexcept
+      : capacity_(std::min(capacity, kInstrumentLimit)) {}
+
+  // Start-up only: the arrays grow as instruments are added.
   Result<InstrumentId, InstrumentError> add(const Instrument& inst) noexcept {
     if (inst.symbol.empty()) return fail(InstrumentError::EmptySymbol);
     if (!inst.tick.is_positive()) return fail(InstrumentError::InvalidTick);
     if (!inst.lot.is_positive()) return fail(InstrumentError::InvalidLot);
-    if (by_id_.full()) return fail(InstrumentError::TableFull);
+    if (by_id_.size() >= capacity_) return fail(InstrumentError::TableFull);
     const InstrumentId id{static_cast<std::uint32_t>(by_id_.size())};
-    auto [p, inserted] = by_symbol_.insert(Key{inst.venue, inst.symbol}, id);
-    if (!inserted) return fail(InstrumentError::DuplicateSymbol);
+    const Key key{inst.venue, inst.symbol};
+    const auto at = std::lower_bound(
+        by_symbol_.begin(), by_symbol_.end(), key, [](const Entry& e, const Key& k) {
+          return e.key < k;
+        });
+    if (at != by_symbol_.end() && at->key == key) return fail(InstrumentError::DuplicateSymbol);
+    by_symbol_.insert(at, Entry{key, id});
     by_id_.push_back(inst);
-    by_id_[id.value].id = id;
+    by_id_.back().id = id;
+    reserve_instruments(by_id_.size());
     return id;
   }
 
   [[nodiscard]] std::size_t size() const noexcept { return by_id_.size(); }
+  // The most instruments add() takes.
+  [[nodiscard]] std::size_t capacity() const noexcept { return capacity_; }
   [[nodiscard]] bool contains(InstrumentId id) const noexcept { return id.value < by_id_.size(); }
   [[nodiscard]] const Instrument& get(InstrumentId id) const noexcept {
     FASTMM_ASSERT(contains(id));
@@ -177,11 +192,15 @@ class InstrumentTable {
   }
   [[nodiscard]] const Instrument& operator[](InstrumentId id) const noexcept { return get(id); }
   [[nodiscard]] const Instrument* find(VenueId venue, std::string_view symbol) const noexcept {
-    const InstrumentId* id = by_symbol_.find(Key{venue, Symbol(symbol)});
-    return id == nullptr ? nullptr : &by_id_[id->value];
+    const Key key{venue, Symbol(symbol)};
+    const auto at = std::lower_bound(
+        by_symbol_.begin(), by_symbol_.end(), key, [](const Entry& e, const Key& k) {
+          return e.key < k;
+        });
+    return at != by_symbol_.end() && at->key == key ? &by_id_[at->id.value] : nullptr;
   }
-  [[nodiscard]] const Instrument* begin() const noexcept { return by_id_.begin(); }
-  [[nodiscard]] const Instrument* end() const noexcept { return by_id_.end(); }
+  [[nodiscard]] const Instrument* begin() const noexcept { return by_id_.data(); }
+  [[nodiscard]] const Instrument* end() const noexcept { return by_id_.data() + by_id_.size(); }
   [[nodiscard]] const Instrument* data() const noexcept { return by_id_.data(); }
   // Two instruments settle alike when they name the same settlement currency, linear or inverse
   // (Deribit's inverse BTC-PERPETUAL and its BTC-quoted options both settle in BTC); an unnamed
@@ -206,8 +225,13 @@ class InstrumentTable {
   }
 
  private:
-  StaticVector<Instrument, kMaxInstruments> by_id_;
-  FlatMap<Key, InstrumentId, kMaxInstruments> by_symbol_;
+  struct Entry {
+    Key key;
+    InstrumentId id;
+  };
+  std::size_t capacity_ = kInstrumentLimit;
+  std::vector<Instrument> by_id_;
+  std::vector<Entry> by_symbol_;  // sorted by key
 };
 
 }  // namespace fastmm
