@@ -693,6 +693,7 @@ void BinanceVenue::open_md() {
   std::string path(base->path);
   if (path == "/" || path.empty()) path = "/stream";
   const std::string url = origin_of(*base) + md_feed_->stream_target(path);
+  md_subs_ = md_feed_->stream_subscriptions();
   net::ConnectionConfig c = ws_config(url, /*manual_subscribe=*/false);
   // SBE streams authenticate the connection with the API key header only (no signature).
   if (sbe) c.extra_headers = api_key_header(signer_.api_key());
@@ -714,7 +715,7 @@ std::unique_ptr<MdCopy> BinanceVenue::make_md_copy(EventSink& sink, UpdateFilter
   std::string path(base->path);
   if (path == "/" || path.empty()) path = "/stream";
   md_feed_->set_update_filter(&filter);
-  return std::make_unique<WsMdCopy<BinanceMdParser>>(
+  auto copy = std::make_unique<WsMdCopy<BinanceMdParser>>(
       fmt::format("{}: md copy {}", cfg_.name, ++md_copies_),
       ws_config(origin_of(*base) + md_feed_->ticker_target(path), /*manual_subscribe=*/false),
       sink,
@@ -723,6 +724,8 @@ std::unique_ptr<MdCopy> BinanceVenue::make_md_copy(EventSink& sink, UpdateFilter
       *symbols_,
       id_,
       kMdCopyParserBytes);
+  copy->follow_demand(md_feed_->demand(), md_feed_->ticker_subscriptions());
+  return copy;
 }
 
 void BinanceVenue::open_user() {
@@ -774,12 +777,14 @@ void BinanceVenue::on_md_state(net::ConnState s) {
       }
       break;
     case ConnState::Disconnected:
+      md_subs_.on_close();
       if (prev != ConnState::Connecting) {
         md_feed_->on_disconnected();
         emit_connection_state(Channel::Md, ConnState::Disconnected);
       }
       break;
     case ConnState::Connecting:
+      md_subs_.on_close();
       if (prev == ConnState::Live || prev == ConnState::Stale) {
         md_feed_->on_disconnected();
         emit_connection_state(Channel::Md, ConnState::Disconnected);
@@ -791,7 +796,36 @@ void BinanceVenue::on_md_state(net::ConnState s) {
 }
 
 void BinanceVenue::on_md_open() {
-  md_feed_->on_connected();  // start every syncer -> REST snapshots
+  md_feed_->on_connected();  // start every syncer but the released ones' -> REST snapshots
+  // The session carries the URL's streams, every instrument's: unsubscribe the released ones.
+  md_subs_.on_open();
+  follow_md_demand();
+}
+
+void BinanceVenue::on_md_demand(InstrumentId id, bool needed) {
+  if (md_feed_ == nullptr || pool_member()) return;
+  if (!md_feed_->set_released(id, !needed, md_conn_.is_live(), now_ns())) return;
+  if (!needed && !emit_md_released(*md_sink_, id_, id))
+    FASTMM_LOG_WARN("{}: {} released, but the market-data ring was full: the engine keeps its book",
+                    cfg_.name,
+                    symbols_->venue_symbol(id));
+  stats_.books_total = md_feed_->book_count();
+  stats_.books_released = md_feed_->released_count();
+  FASTMM_LOG_INFO("{}: {} market data {} ({} of {} released)",
+                  cfg_.name,
+                  symbols_->venue_symbol(id),
+                  needed ? "needed again" : "released",
+                  stats_.books_released,
+                  subscribed_.size());
+  follow_md_demand();
+}
+
+void BinanceVenue::follow_md_demand() {
+  if (md_feed_ == nullptr || pool_member()) return;
+  if (md_subs_.next_frame(*md_feed_->demand(), now_ns(), md_frame_) &&
+      !md_conn_.send_text(md_frame_))
+    FASTMM_LOG_WARN("{}: could not send a subscription change; the next session starts afresh",
+                    cfg_.name);
 }
 
 // A new consumer (a strategy attached to fastmm-gateway) needs whole books: every syncer asks for
@@ -808,10 +842,14 @@ void BinanceVenue::on_md_text(std::string_view t, std::int64_t ts) {
   if (raw_md_.enabled()) raw_md_.record(ts, t);
   if (cfg_.md_format == MdFormat::Sbe) {
     // Only control replies / errors arrive as text on an SBE stream connection.
-    FASTMM_LOG_WARN("{}: text frame on the SBE stream: {}", cfg_.name, t.substr(0, 200));
+    if (!is_subscription_reply(t) || is_subscription_error(t))
+      FASTMM_LOG_WARN("{}: text frame on the SBE stream: {}", cfg_.name, t.substr(0, 200));
     return;
   }
-  note_md_status(md_feed_->on_message(t, ts), ts);
+  const ParseStatus st = md_feed_->on_message(t, ts);
+  if (FASTMM_UNLIKELY(st == ParseStatus::Ignored) && is_subscription_error(t))
+    FASTMM_LOG_WARN("{}: the venue refused a subscription change: {}", cfg_.name, t);
+  note_md_status(st, ts);
 }
 
 void BinanceVenue::on_md_binary(std::span<const std::byte> b, std::int64_t ts) {
@@ -1267,6 +1305,8 @@ void BinanceVenue::write_orders(Ring& ring) {
           send_command(*cmd);
         } else if (is_reconcile_request(h)) {
           request_open_orders();
+        } else if (is_md_demand(h)) {
+          on_md_demand(h.instrument, msg_cast<ControlMsg>(&h).arg != 0);
         }
       },
       [this] {
@@ -2234,6 +2274,7 @@ void BinanceVenue::align_rate_windows() noexcept {
 void BinanceVenue::on_timer(std::int64_t now) {
   if (!connected_) return;
   md_feed_->on_timer(now);
+  follow_md_demand();
   if (cfg_.user_stream == UserStreamMode::ListenKey && !cfg_.dry_run && !private_deferred_) {
     if (listen_key_.empty()) {
       request_listen_key();
@@ -2272,6 +2313,7 @@ void BinanceVenue::publish_status() noexcept {
   stats_.execution_queries = exec_replay_.replays();
   stats_.books_synced = md_feed_ ? md_feed_->synced_count() : 0;
   stats_.resyncs = md_feed_ ? md_feed_->resync_count() : 0;
+  stats_.md_bytes = md_conn_.stats().bytes_rx;
   stats_.md_dropped = md_feed_ ? md_feed_->stats().dropped : 0;
   stats_.rate_limit_cooldowns = rate_.cooldowns();
   stats_.clock_offset_ms = clock_offset_ms_;

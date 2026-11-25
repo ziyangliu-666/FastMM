@@ -227,4 +227,11 @@ class SentWatermark {
          msg_cast<ControlMsg>(&h).command == ControlCommand::Reconcile;
 }
 
+// The engine needs an instrument's market data (arg 1) or no longer does (arg 0)
+// (ControlCommand::MdDemand on the outbound ring; hdr.instrument).
+[[nodiscard]] inline bool is_md_demand(const EventHeader& h) noexcept {
+  return h.type == EventType::Control &&
+         msg_cast<ControlMsg>(&h).command == ControlCommand::MdDemand;
+}
+
 }  // namespace fastmm::venues

@@ -1212,6 +1212,60 @@ TEST_CASE("binance_usdm.venue: markPrice on the market connection with fundingIn
   h.srv.stop();
 }
 
+TEST_CASE("binance_usdm.venue: a released instrument leaves the public and market connections") {
+  Harness h;
+  h.mark_price = true;
+  InstrumentTable instruments;
+  REQUIRE(instruments.add(make_instrument("BTCUSDT", 0, "BTC", "USDT")));
+  REQUIRE(instruments.add(make_instrument("ETHUSDT", 0, "ETH", "USDT")));
+  RecordingSink md(8U << 20);
+  RecordingSink orders(1U << 20, SinkPolicy::Spin);
+  MsgRing outbound(1U << 16);
+  net::Reactor reactor;
+  SymbolTable symbols;
+  BinanceUsdmVenue venue(VenueId{0}, h.config(true));
+  REQUIRE(venue.load_reference_data(instruments));
+  REQUIRE(symbols.build(instruments));
+  venue.attach(symbols, instruments, md.sink, orders.sink, &outbound);
+  const InstrumentId ids[] = {InstrumentId{0}, InstrumentId{1}};
+  venue.subscribe(ids);
+  venue.connect(reactor);
+  REQUIRE(pump_until(reactor, [&] {
+    return h.srv.open_count("/public/stream") == 1 && h.srv.open_count("/market/stream") == 1;
+  }));
+  const auto demand = [&](bool needed) {
+    ControlMsg m{};
+    init_header(m, EventType::Control, InstrumentId{1}, VenueId{0});
+    m.command = ControlCommand::MdDemand;
+    m.arg = needed ? 1 : 0;
+    REQUIRE(outbound.try_push(&m, m.hdr.len));
+    venue.on_wake();
+  };
+  const auto has = [&](const char* path, const std::string& frame) {
+    const auto frames = h.srv.frames(path);
+    return std::find(frames.begin(), frames.end(), frame) != frames.end();
+  };
+  demand(false);
+  CHECK(venue.md_feed()->book_count() == 1);
+  REQUIRE(pump_until(reactor, [&] {
+    return has("/public/stream",
+               R"({"method":"UNSUBSCRIBE","params":["ethusdt@depth@100ms","ethusdt@bookTicker"],"id":1})") &&
+           has("/market/stream",
+               R"({"method":"UNSUBSCRIBE","params":["ethusdt@aggTrade","ethusdt@markPrice@1s"],"id":1})");
+  }));
+  demand(true);
+  CHECK(venue.md_feed()->book_count() == 2);
+  REQUIRE(pump_until(reactor, [&] {
+    return has("/public/stream",
+               R"({"method":"SUBSCRIBE","params":["ethusdt@depth@100ms","ethusdt@bookTicker"],"id":2})") &&
+           has("/market/stream",
+               R"({"method":"SUBSCRIBE","params":["ethusdt@aggTrade","ethusdt@markPrice@1s"],"id":2})");
+  }));
+  venue.disconnect();
+  reactor.run_once(0);
+  h.srv.stop();
+}
+
 TEST_CASE("binance_usdm.venue: market-data copies of the bookTickers, first copy wins") {
   Harness h;
   InstrumentTable instruments;

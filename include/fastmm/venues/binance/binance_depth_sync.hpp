@@ -58,6 +58,7 @@ class BasicBinanceDepthSync {
   // stream's first event, or from on_timer() kStreamWait after this without one, subject to the
   // rate limit; on_timer() retries when it was deferred.
   void start(std::int64_t now_ns) noexcept {
+    released_ = false;
     now_ = now_ns;
     stream_wait_since_ = now_ns;
     awaiting_stream_ = true;
@@ -73,7 +74,18 @@ class BasicBinanceDepthSync {
     // BookSyncer has no explicit stop; a resync on the next start() rebuilds it.
   }
 
+  // The engine no longer needs the book (ControlCommand::MdDemand): its streams are unsubscribed,
+  // and until start() nothing is requested and anything that still arrives is dropped.
+  void release() noexcept {
+    syncer_.start();  // drops the book and the buffered deltas: not synced
+    stop();
+    away_since_ = 0;
+    released_ = true;
+  }
+  [[nodiscard]] bool released() const noexcept { return released_; }
+
   void on_delta(const BookDeltaMsg& d, std::int64_t now_ns) noexcept {
+    if (FASTMM_UNLIKELY(released_)) return;
     now_ = now_ns;
     overflowed_ = false;
     cause_ = &d;
@@ -86,6 +98,7 @@ class BasicBinanceDepthSync {
   }
   // REST snapshot arrived (already decoded to a kSnapshot BookDeltaMsg).
   void on_snapshot(const BookDeltaMsg& snap, std::int64_t now_ns) noexcept {
+    if (released_) return;
     now_ = now_ns;
     pending_request_ = false;
     want_request_ = false;  // this one answers it; the syncer asks again if it is too old
@@ -99,17 +112,20 @@ class BasicBinanceDepthSync {
   }
   // REST snapshot failed (HTTP error / timeout): retry after the interval.
   void on_snapshot_failed(std::int64_t now_ns) noexcept {
+    if (released_) return;
     now_ = now_ns;
     pending_request_ = false;
     want_request_ = true;
     flush_request(now_ns);
   }
   void resync(SyncReason reason, std::int64_t now_ns) noexcept {
+    if (released_) return;
     now_ = now_ns;
     syncer_.resync(reason);
     flush_request(now_ns);
   }
   void on_timer(std::int64_t now_ns) noexcept {
+    if (released_) return;
     now_ = now_ns;
     flush_request(now_ns);
   }
@@ -228,6 +244,7 @@ class BasicBinanceDepthSync {
   bool overflowed_ = false;
   bool stopped_ = false;
   bool awaiting_stream_ = false;  // a new stream has delivered no event yet (see the top)
+  bool released_ = false;         // release() until start()
   Inner inner_;
   BookSyncer<Traits, Inner> syncer_;
 };

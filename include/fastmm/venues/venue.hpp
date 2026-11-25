@@ -127,7 +127,12 @@ struct VenueStatus {
   ChannelState user = ChannelState::Down;
   ChannelState order = ChannelState::Down;
   std::uint32_t books_synced = 0;
-  std::uint32_t books_total = 0;
+  std::uint32_t books_total = 0;  // the books expected: the released ones are not counted
+  // Instruments whose market data the engine released ([engine] md_on_demand).
+  std::uint32_t books_released = 0;
+  // Bytes received on the venue's own market-data connections (its md copies count theirs,
+  // MdCopyStats::bytes), frames and their WebSocket and TLS framing.
+  std::uint64_t md_bytes = 0;
   std::uint64_t md_messages = 0;
   std::uint64_t md_malformed = 0;
   std::uint64_t md_dropped = 0;  // ring overflow

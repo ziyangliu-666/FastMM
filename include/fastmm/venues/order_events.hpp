@@ -170,6 +170,18 @@ inline void emit_venue_kill(EventSink& sink, VenueId venue, KillReason reason) n
   static_cast<void>(sink.push(m.hdr));
 }
 
+// The engine released `instrument`'s market data (ControlCommand::MdDemand): its book is gone until
+// a snapshot brings it back (ConnectionStateMsg::kMdReleased). False: the ring was full.
+inline bool emit_md_released(EventSink& sink, VenueId venue, InstrumentId instrument) noexcept {
+  ConnectionStateMsg m{};
+  init_header(m, EventType::ConnectionState, instrument, venue);
+  m.state = ConnState::Disconnected;
+  m.channel = 0;
+  m.reason_code = ConnectionStateMsg::kMdReleased;
+  m.hdr.recv_ts = wall_now();
+  return sink.push(m.hdr);
+}
+
 // channel: 0 = market data, 1 = order/user stream (ConnectionStateMsg contract).
 inline void emit_connection_state(EventSink& sink,
                                   VenueId venue,

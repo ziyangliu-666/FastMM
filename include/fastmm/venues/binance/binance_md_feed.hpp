@@ -35,16 +35,19 @@ class BinanceMdFeed : public BasicBinanceMdFeed<BinanceMdParser, BinanceDepthSyn
   // json: "/stream?streams=btcusdt@depth@100ms/btcusdt@bookTicker/btcusdt@trade"
   // sbe:  "/stream?streams=btcusdt@depth/btcusdt@bestBidAsk/btcusdt@trade"
   [[nodiscard]] std::string stream_target(std::string_view base_path = "/stream") const {
-    static constexpr std::array<const char*, 3> kJson = {"@depth@100ms", "@bookTicker", "@trade"};
-    static constexpr std::array<const char*, 3> kSbe = {"@depth", "@bestBidAsk", "@trade"};
-    return stream_target_for(base_path,
-                             format_ == MdFormat::Sbe ? std::span(kSbe) : std::span(kJson));
+    return stream_target_for(base_path, stream_suffixes());
+  }
+  // The same streams per instrument, for SUBSCRIBE / UNSUBSCRIBE (venues/md_demand.hpp).
+  [[nodiscard]] StreamSubscriptions stream_subscriptions() const {
+    return subscriptions_for(stream_suffixes());
   }
 
   // "/stream?streams=btcusdt@bookTicker": a redundant connection's streams (md_copies, JSON).
   [[nodiscard]] std::string ticker_target(std::string_view base_path = "/stream") const {
-    static constexpr std::array<const char*, 1> kTicker = {"@bookTicker"};
     return stream_target_for(base_path, kTicker);
+  }
+  [[nodiscard]] StreamSubscriptions ticker_subscriptions() const {
+    return subscriptions_for(kTicker);
   }
 
   // One SBE binary frame (md_format = "sbe"). A trade frame can yield several TradeMsgs.
@@ -55,6 +58,10 @@ class BinanceMdFeed : public BasicBinanceMdFeed<BinanceMdParser, BinanceDepthSyn
     bool overflow = false;
     const ParseStatus st =
         sbe_.decode(frame, recv, t0, scratch_, [&](EventHeader& h, MdKind kind) noexcept {
+          if (FASTMM_UNLIKELY(demand_->count() != 0) && demand_->released(h.instrument)) {
+            ++stats_.released;
+            return;
+          }
           h.t1_delta = static_cast<std::uint32_t>(rdtscp() - t0);
           if (kind == MdKind::BookDelta) {
             note_truncated(sbe_.stats().truncated);
@@ -102,6 +109,14 @@ class BinanceMdFeed : public BasicBinanceMdFeed<BinanceMdParser, BinanceDepthSyn
   }
 
  private:
+  static constexpr std::array<const char*, 3> kJson = {"@depth@100ms", "@bookTicker", "@trade"};
+  static constexpr std::array<const char*, 3> kSbe = {"@depth", "@bestBidAsk", "@trade"};
+  static constexpr std::array<const char*, 1> kTicker = {"@bookTicker"};
+  [[nodiscard]] std::span<const char* const> stream_suffixes() const noexcept {
+    return format_ == MdFormat::Sbe ? std::span<const char* const>(kSbe)
+                                    : std::span<const char* const>(kJson);
+  }
+
   MdFormat format_;
   BinanceSbeMdParser sbe_;
 };
