@@ -851,6 +851,30 @@ def test_reduce_only_refuses_an_order_that_adds(example_config):
     assert len(r.fills["ts"]) == 0
 
 
+def test_retire_and_admit(example_config):
+    class Retirer(Strategy):
+        def on_start(self, ctx):
+            (inst,) = ctx.instruments
+            self.events = []
+            self.start = (ctx.tier(inst), ctx.max_instruments >= 1, ctx.retire(inst),
+                          ctx.retiring(inst), ctx.reduce_only(inst))
+            with pytest.raises(ValueError):
+                ctx.admit(inst, "listed")
+
+        def on_instrument(self, ctx, inst, kind, tier):
+            self.events.append((kind, tier, ctx.tier(inst), ctx.retiring(inst), ctx.gone(inst)))
+            if kind == "retired":
+                self.admitted = ctx.admit(inst, "watched")
+                self.after = (ctx.tier(inst), ctx.reduce_only(inst))
+
+    s = Retirer()
+    r = fastmm.run_backtest(_cfg(example_config), data=FIXTURE_FMJ, strategy=s)
+    assert s.start == ("quoted", True, True, True, True)
+    assert s.events == [("retired", "known", "known", False, False)]
+    assert s.admitted and s.after == ("watched", False)
+    assert len(r.fills["ts"]) == 0
+
+
 def _pool_config(placement, seconds=10):
     from conftest import EXAMPLE_TOML
 
