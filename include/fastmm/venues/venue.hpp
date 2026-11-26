@@ -47,6 +47,9 @@ struct VenueCaps {
   // Moves an asset between accounts of the same exchange (Venue::transfer): the connector has the
   // credentials for it (Binance: a master-account key, transfer_api_key_env).
   bool internal_transfer = false;
+  // Reads the rules of a symbol it was not started with and takes it in while the session runs
+  // (fastmm-ctl universe add: ControlCommand::ListInstrument and InstrumentListed).
+  bool listing = false;
 };
 
 enum class ChannelState : std::uint8_t { Down = 0, Connecting = 1, Live = 2, Stale = 3 };

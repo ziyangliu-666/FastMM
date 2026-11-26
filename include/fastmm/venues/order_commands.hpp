@@ -233,5 +233,16 @@ class SentWatermark {
   return h.type == EventType::Control &&
          msg_cast<ControlMsg>(&h).command == ControlCommand::MdDemand;
 }
+// fastmm-ctl universe add, on its way to the venue: read the rules of the symbol (a
+// ControlInstrumentMsg).
+[[nodiscard]] inline bool is_list_request(const EventHeader& h) noexcept {
+  return h.type == EventType::Control && h.len >= sizeof(ControlInstrumentMsg) &&
+         msg_cast<ControlMsg>(&h).command == ControlCommand::ListInstrument;
+}
+// The engine listed an instrument (its id in the header): the venue takes it in.
+[[nodiscard]] inline bool is_instrument_listed(const EventHeader& h) noexcept {
+  return h.type == EventType::Control &&
+         msg_cast<ControlMsg>(&h).command == ControlCommand::InstrumentListed;
+}
 
 }  // namespace fastmm::venues

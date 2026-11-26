@@ -182,6 +182,23 @@ inline bool emit_md_released(EventSink& sink, VenueId venue, InstrumentId instru
   return sink.push(m.hdr);
 }
 
+// fastmm-ctl universe add: the venue read the rules of a symbol it was asked for. `inst` has no id;
+// the engine gives it one (InstrumentListMsg).
+inline bool emit_instrument_list(EventSink& sink,
+                                 VenueId venue,
+                                 const Instrument& inst,
+                                 std::uint64_t tier) noexcept {
+  InstrumentListMsg m{};
+  init_header(m, EventType::InstrumentList, InstrumentId{}, venue);
+  m.inst = inst;
+  m.inst.id = InstrumentId{};
+  m.inst.venue = venue;
+  m.tier =
+      tier <= static_cast<std::uint64_t>(Tier::Quoted) ? static_cast<Tier>(tier) : Tier::Quoted;
+  m.hdr.recv_ts = wall_now();
+  return sink.push(m.hdr);
+}
+
 // channel: 0 = market data, 1 = order/user stream (ConnectionStateMsg contract).
 inline void emit_connection_state(EventSink& sink,
                                   VenueId venue,
