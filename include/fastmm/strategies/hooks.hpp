@@ -8,6 +8,7 @@
 //   on_order_update(ctx, u)  on_timer(ctx, timer_id, tag)  on_connection(ctx, m)
 //   on_quoting(ctx, enabled)  on_params(ctx)  on_balance(ctx, m)  on_perp_state(ctx, id, m)
 //   on_risk_reject(ctx, r)  on_batch_end(ctx)  on_instrument_rules(ctx, id, m)
+//   on_instrument(ctx, id, e)
 //
 // The engine checks every hook name when it is instantiated. If the strategy has a member with a
 // hook's name (function, template, data member, static, inherited or private) and the engine's
@@ -82,6 +83,17 @@ struct RiskReject {
   Qty qty;
   ClientOrderId order;
   Timestamp time;
+};
+
+// What changed about an instrument of the table (on_instrument).
+//   Listed       it joined the table while the session ran (fastmm-ctl universe add); `tier` is
+//                the tier it starts at. ctx.instrument(id) has its rules.
+//   TierChanged  its tier is `tier` now, `from` before (fastmm-ctl universe tier)
+struct InstrumentEvent {
+  enum class Kind : std::uint8_t { Listed = 0, TierChanged = 1 };
+  Kind kind = Kind::Listed;
+  Tier tier = Tier::Quoted;
+  Tier from = Tier::Known;
 };
 
 // The hook table. X(Enum, name, word, (parameters), (arguments), "expected signature"). The
@@ -168,7 +180,13 @@ struct RiskReject {
     "instrument_rules",                                                                      \
     (Ctx & ctx, InstrumentId id, const InstrumentRulesMsg& m),                               \
     (ctx, id, m),                                                                            \
-    "void on_instrument_rules(auto& ctx, InstrumentId id, const InstrumentRulesMsg& m)")
+    "void on_instrument_rules(auto& ctx, InstrumentId id, const InstrumentRulesMsg& m)")     \
+  X(Listing,                                                                                 \
+    on_instrument,                                                                           \
+    "instrument",                                                                            \
+    (Ctx & ctx, InstrumentId id, const InstrumentEvent& e),                                  \
+    (ctx, id, e),                                                                            \
+    "void on_instrument(auto& ctx, InstrumentId id, const InstrumentEvent& e)")
 
 // Optional state the engine keeps across sessions ([strategy] state_file): `std::string_view
 // state()` returns the bytes to save (valid until the strategy's next hook; the engine copies them

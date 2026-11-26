@@ -258,6 +258,11 @@ class PositionTracker {
   // keeps the totals per currency and converts them at the rate last set for each (set_rate), and
   // the totals below are in the reporting currency. A currency whose rate was never set counts as
   // zero. Without one (the default) nothing is converted and every Notional is added as it is.
+  // The currency index (FxPlan::ccy) of an instrument listed while the session runs, before its
+  // first fill.
+  void set_currency(InstrumentId id, std::uint8_t c) noexcept {
+    if (id.value < ccy_.size()) ccy_[id.value] = c;
+  }
   void set_accounting(const FxPlan& plan) noexcept {
     ++changes_;
     ccy_count_ = plan.count;

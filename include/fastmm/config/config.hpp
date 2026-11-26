@@ -163,6 +163,9 @@ struct EngineSection {
   int md_release_s = 60;
   // The orders the engine holds open at once (EngineConfig::order_slots).
   std::int64_t order_slots = 4096;
+  // Instruments the session holds, those listed while it runs included (EngineConfig::
+  // max_instruments); 0: the configured ones.
+  std::int64_t max_instruments = 0;
 };
 
 struct FeesSection {

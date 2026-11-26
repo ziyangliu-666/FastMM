@@ -79,6 +79,25 @@ struct UnderlyingSpec {
   return max_net > 0 && abs_worst > max_net && abs_worst > abs_net;
 }
 
+// Inserts `id` at the end of underlying `u`'s members (the CSR arrays of UnderlyingPlan and
+// RiskEngine).
+inline bool add_underlying_member(FixedArray<std::uint8_t>& of,
+                                  FixedArray<InstrumentId>& members,
+                                  std::array<std::uint32_t, kMaxUnderlyings + 1>& begin,
+                                  std::size_t count,
+                                  InstrumentId id,
+                                  std::size_t u) noexcept {
+  if (u >= count || id.value >= of.size() || of[id.value] != 0) return false;
+  const std::uint32_t total = begin[count];
+  if (total >= members.size()) return false;
+  const std::uint32_t at = begin[u + 1];
+  for (std::uint32_t k = total; k > at; --k) members[k] = members[k - 1];
+  members[at] = id;
+  for (std::size_t w = u + 1; w <= count; ++w) ++begin[w];
+  of[id.value] = static_cast<std::uint8_t>(u + 1);
+  return true;
+}
+
 struct UnderlyingPlan {
   std::uint8_t count = 0;  // configured underlyings
   std::array<UnderlyingName, kMaxUnderlyings> names{};
@@ -101,6 +120,16 @@ struct UnderlyingPlan {
   }
   // The index of the underlying `name` (case-insensitive), or -1.
   [[nodiscard]] int find(std::string_view name) const noexcept;
+  // The underlying an instrument listed while the session runs counts towards: the one named by
+  // its base, unless it does not count (an option); -1: none.
+  [[nodiscard]] int underlying_for(const Instrument& inst) const noexcept {
+    return counts_toward_underlying(inst) ? find(inst.base.view()) : -1;
+  }
+  // `id` counts towards underlying `u` from now on (an instrument listed while the session runs).
+  // False: no room, or it counts already.
+  bool add(InstrumentId id, std::size_t u) noexcept {
+    return add_underlying_member(of, members, begin, count, id, u);
+  }
 };
 
 // Builds the plan for `table`. Every configured underlying needs an instrument of the table whose

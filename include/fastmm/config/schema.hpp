@@ -439,6 +439,13 @@ inline constexpr KeySpec kConfigSchema[] = {
      false,
      "orders the engine holds open at once, 64 to 1048576; an order past them is refused "
      "(PoolExhausted) (default 4096)"},
+    {"engine",
+     "max_instruments",
+     KeyType::Int,
+     false,
+     "instruments the session holds, those listed while it runs (fastmm-ctl universe add) "
+     "included, up to 65536; the configured ones count, and 0 leaves room for none more "
+     "(default 0)"},
     // [venues.<name>]
     {"venues.*",
      "kind",

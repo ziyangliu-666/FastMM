@@ -351,7 +351,11 @@ enum class EventType : std::uint8_t {
   // A venue's trading rules or trading status of one instrument changed while the session ran
   // (InstrumentRulesMsg): tick, lot, the order limits, trading or not.
   InstrumentRules = 33,
-  Count = 34,
+  // An instrument joins the table while the session runs (InstrumentListMsg): the venue read its
+  // rules after an operator asked for it (fastmm-ctl universe add), and the engine gives it the
+  // next id. The engine journals its own copy with the id (kSynthetic).
+  InstrumentList = 34,
+  Count = 35,
 };
 [[nodiscard]] constexpr std::string_view to_string(EventType t) noexcept {
   switch (t) {
@@ -423,6 +427,8 @@ enum class EventType : std::uint8_t {
       return "OwnLevels";
     case EventType::InstrumentRules:
       return "InstrumentRules";
+    case EventType::InstrumentList:
+      return "InstrumentList";
     case EventType::Count:
       return "Count";
   }
@@ -444,6 +450,52 @@ enum class TradingStatus : std::uint8_t {
       return "halted";
     case TradingStatus::Closed:
       return "closed";
+  }
+  return "?";
+}
+
+// What the engine does with an instrument of its table (InstrumentListMsg,
+// ControlCommand::SetTier):
+//   Known    in the table: its rules and status, no market data, no orders
+//   Watched  its top of book and trades (BookTicker, Trade), no orders
+//   Quoted   its whole book (BookDelta), orders
+// An instrument of the configuration is Quoted. One with orders working or a position has its whole
+// book whatever its tier, so its risk is measured; a tier below Quoted takes no new orders and
+// pulls its quotes, while cancels and a flatten still go.
+enum class Tier : std::uint8_t { Known = 0, Watched = 1, Quoted = 2 };
+[[nodiscard]] constexpr std::string_view to_string(Tier t) noexcept {
+  switch (t) {
+    case Tier::Known:
+      return "known";
+    case Tier::Watched:
+      return "watched";
+    case Tier::Quoted:
+      return "quoted";
+  }
+  return "?";
+}
+// "known", "watched" or "quoted"; false leaves `out` untouched.
+[[nodiscard]] constexpr bool parse_tier(std::string_view text, Tier& out) noexcept {
+  for (const Tier t : {Tier::Known, Tier::Watched, Tier::Quoted}) {
+    if (text == to_string(t)) {
+      out = t;
+      return true;
+    }
+  }
+  return false;
+}
+
+// Which of an instrument's market data a venue carries (ControlCommand::MdDemand): none, its top of
+// book and trades, or its whole book as well.
+enum class MdLevel : std::uint8_t { None = 0, Top = 1, Full = 2 };
+[[nodiscard]] constexpr std::string_view to_string(MdLevel l) noexcept {
+  switch (l) {
+    case MdLevel::None:
+      return "none";
+    case MdLevel::Top:
+      return "top";
+    case MdLevel::Full:
+      return "full";
   }
   return "?";
 }
@@ -553,8 +605,21 @@ enum class ControlCommand : std::uint8_t {
   // engine needs the instrument's market data, 0: it does not). A connector that subscribes streams
   // on an open connection (Binance Spot and USD-M) unsubscribes the instrument's streams on 0 and
   // reports its book gone (ConnectionStateMsg::kMdReleased), and subscribes them again on 1, the
-  // book coming back by its snapshot. Others ignore it. The engine ignores it as an input.
+  // book coming back by its snapshot; on 2 it carries the top of book and trades only, the book
+  // reported gone (md_demand_arg). Others ignore it. The engine ignores it as an input.
   MdDemand = 20,
+  // Operator -> engine -> venue (ControlInstrumentMsg: hdr.venue, the venue's symbol, arg the Tier
+  // it starts at): add the symbol to the table. The engine forwards it to the venue on the outbound
+  // ring unless the table has it already or is full; a venue that lists instruments while it runs
+  // (VenueCaps::listing) reads the symbol's rules and answers with an InstrumentListMsg.
+  ListInstrument = 21,
+  // Engine -> venue, on the outbound ring (hdr.instrument, hdr.venue: the instrument's venue and
+  // each member of its pool): the instrument is in the shared table and the venue's symbol table
+  // under that id; the venue takes it in (order path, market data at the level MdDemand asks for).
+  // The engine ignores it as an input.
+  InstrumentListed = 22,
+  // Operator -> engine (hdr.instrument, arg: the Tier): the instrument's tier from now on.
+  SetTier = 23,
 };
 [[nodiscard]] constexpr std::string_view to_string(ControlCommand c) noexcept {
   switch (c) {
@@ -600,6 +665,12 @@ enum class ControlCommand : std::uint8_t {
       return "BaseFlow";
     case ControlCommand::MdDemand:
       return "MdDemand";
+    case ControlCommand::ListInstrument:
+      return "ListInstrument";
+    case ControlCommand::InstrumentListed:
+      return "InstrumentListed";
+    case ControlCommand::SetTier:
+      return "SetTier";
   }
   return "?";
 }

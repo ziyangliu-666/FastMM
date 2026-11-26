@@ -104,6 +104,11 @@ struct EngineConfig {
   // [engine] order_slots: the orders the OMS holds open at once (core/oms.hpp), and with them the
   // tables kept per open order.
   std::size_t order_slots = kDefaultOrderSlots;
+  // [engine] max_instruments: how many instruments the table may hold, the configured ones and
+  // those listed while the session runs (InstrumentListMsg). The engine keeps a book and the
+  // per-instrument state for each from the start; 0, or no more than the configured ones, lists
+  // none.
+  std::size_t max_instruments = 0;
   Duration md_release = seconds(60);
   // [engine] queue_conservatism (a backtest: [backtest] queue_conservatism), in bps of 1: how much
   // of a level's shrink ahead of our order the queue estimate (StrategyContext::queue_ahead)

@@ -173,6 +173,11 @@ struct EngineStats {
   // (ControlCommand::MdDemand).
   std::uint64_t md_releases = 0;
   std::uint64_t md_requests = 0;
+  // Instruments listed while the session ran (InstrumentListMsg), lists the engine refused (the
+  // table full, a currency it cannot account for) and tier changes (ControlCommand::SetTier).
+  std::uint64_t listings = 0;
+  std::uint64_t listings_refused = 0;
+  std::uint64_t tier_changes = 0;
   std::uint64_t home_changes = 0;      // pool homes changed (ControlCommand::PoolHome)
   std::uint64_t home_unavailable = 0;  // orders refused HomeUnavailable
   std::uint64_t home_spills = 0;       // adding orders spill = "busy" sent off their home
@@ -237,13 +242,13 @@ class Engine {
          MsgRing* journal_ring = nullptr,
          MsgRing* record_ring = nullptr)
       : cfg_(cfg),
-        instruments_(instruments),
+        instruments_(reserved(instruments, cfg.max_instruments)),
         clock_(clock),
         transport_(transport),
         feed_(feed),
         strategy_(strategy),
         ctx_(this),
-        own_books_(new Book[std::max<std::size_t>(instruments.size(), 1)]),
+        own_books_(new Book[std::max<std::size_t>(list_cap_, 1)]),
         books_(own_books_.get()),
         oms_(cfg.session_epoch, kMaxSeq, cfg.order_slots),
         risk_(cfg.risk, clock.now()),
@@ -269,7 +274,8 @@ class Engine {
       if (!venue_replace && qp.replace_all_venues) qp.supports_replace = false;
     }
     quotes_.set_params(qp);
-    for (const Instrument& inst : instruments_) not_trading_[inst.id.value] = !inst.trading();
+    for (const Instrument& inst : instruments_)
+      closed_[inst.id.value] = inst.trading() ? 0 : kClosedStatus;
     cluster_.configure(cfg_.fill_cluster);
     hazard_.configure(cfg_.hazard, inst_cap_);
     hazard_on_ = hazard_.enabled();
@@ -291,11 +297,12 @@ class Engine {
     }
     if (own_venues_ != 0) {
       own_ = std::make_unique<OwnQuantity>(false, seconds(5), oms_.order_slots());
-      own_shown_ = std::make_unique<OwnShown[]>(instruments_.size());
-      own_shown_ids_.reserve(instruments_.size());
+      own_shown_ = std::make_unique<OwnShown[]>(list_cap_);
+      own_shown_ids_.reserve(list_cap_);
     }
     risk_.set_underlying(cfg.underlying);
     balances_->build(instruments_, cfg.fees, cfg.balance, &cfg_.pools);
+    balances_->reserve(list_cap_, pools_on_);
     if (cfg.base_flows != BaseFlows::Off) build_flows();
     perp_.configure(cfg.perp);
     // Venues whose positions wait for their first reconciliation: only those an instrument trades,
@@ -492,7 +499,7 @@ class Engine {
     if (journal_.enabled()) {
       // A checkpoint's buffers, made once so that writing one (the timer below, a take-over)
       // does not allocate on the engine thread.
-      position_buf_ = std::make_unique<StatePosition[]>(instruments_.size() + 1);
+      position_buf_ = std::make_unique<StatePosition[]>(list_cap_ + 1);
       order_buf_ = std::make_unique<StateOrder[]>(oms_.order_slots());
       if (cfg_.checkpoint_interval.ns > 0)
         checkpoint_timer_ = timers_.add(now_, cfg_.checkpoint_interval, /*repeat=*/true);
@@ -500,7 +507,7 @@ class Engine {
     if (!flows_.empty()) flow_timer_ = timers_.add(now_, kFlowPeriod, /*repeat=*/true);
     if (cfg_.md_on_demand) {
       md_since_.fill(now_.ns);
-      md_timer_ = timers_.add(now_, kMdDemandPeriod, /*repeat=*/true);
+      arm_md_timer();
     }
     flush_out();
     unlatch_clock();
@@ -617,15 +624,31 @@ class Engine {
   void need_market_data(InstrumentId id, bool on) noexcept {
     if (id.value >= inst_cap_ || md_want_[id.value] == on) return;
     md_want_[id.value] = on;
-    if (on && cfg_.md_on_demand && instruments_.contains(id) && !md_held_[id.value]) {
+    if (!on || !cfg_.md_on_demand || !instruments_.contains(id)) return;
+    const MdLevel want = md_level_for(instruments_.get(id));
+    if (want > md_level_[id.value]) {
       md_since_[id.value] = now_.ns;
-      md_demand(id, true);
+      md_demand(id, want);
     }
   }
-  // Whether the engine has the instrument's market data asked for (true without md_on_demand).
+  // Whether the engine has the instrument's market data asked for (true without md_on_demand, but
+  // for a tier that takes none).
   [[nodiscard]] bool market_data_held(InstrumentId id) const noexcept {
-    return id.value < inst_cap_ && md_held_[id.value];
+    return id.value < inst_cap_ && md_level_[id.value] != MdLevel::None;
   }
+  // What of the instrument's market data the engine has asked for.
+  [[nodiscard]] MdLevel market_data_level(InstrumentId id) const noexcept {
+    return id.value < inst_cap_ ? md_level_[id.value] : MdLevel::None;
+  }
+
+  // ---- instruments listed while the session runs ([engine] max_instruments) ---------------------
+  // The instrument's tier (Known for an id not in the table).
+  [[nodiscard]] Tier tier(InstrumentId id) const noexcept {
+    return instruments_.contains(id) ? tier_[id.value] : Tier::Known;
+  }
+  // How many instruments the table may hold, the configured ones and those listed while the
+  // session runs.
+  [[nodiscard]] std::size_t max_listed() const noexcept { return list_cap_; }
   [[nodiscard]] const Position& position(InstrumentId id) const noexcept {
     return positions_.get(id);
   }
@@ -690,7 +713,7 @@ class Engine {
   [[nodiscard]] bool quoting_enabled(InstrumentId id) const noexcept {
     if (!quoting_enabled() || !instruments_.contains(id)) return false;
     const Instrument& inst = instruments_.get(id);
-    return inst_pulled_[id.value] == 0 && !not_trading_[id.value] && !venue_is_pulled(inst.venue) &&
+    return inst_pulled_[id.value] == 0 && closed_[id.value] == 0 && !venue_is_pulled(inst.venue) &&
            !risk_.venue_killed(inst.venue) && !health_.gated(inst.venue, now());
   }
   // The [[windows]] open now, bit per window in the configuration's order, and the next instant
@@ -1213,7 +1236,7 @@ class Engine {
     if (FASTMM_UNLIKELY(!instruments_.contains(id))) return false;
     note_asked(id, q);
     if (!quoting_enabled()) return false;
-    if (FASTMM_UNLIKELY(inst_pulled_[id.value] != 0 || not_trading_[id.value])) return false;
+    if (FASTMM_UNLIKELY(inst_pulled_[id.value] != 0 || closed_[id.value] != 0)) return false;
     const Instrument& inst = instruments_.get(id);
     if (FASTMM_UNLIKELY(risk_.venue_killed(inst.venue) || venue_is_pulled(inst.venue) ||
                         health_.gated(inst.venue, now())))
@@ -1512,6 +1535,9 @@ class Engine {
         break;
       case EventType::InstrumentRules:
         on_instrument_rules(msg_cast<InstrumentRulesMsg>(h));
+        break;
+      case EventType::InstrumentList:
+        on_instrument_list(*h);
         break;
       case EventType::Timer: {
         const auto& t = msg_cast<TimerMsg>(h);
@@ -1959,9 +1985,10 @@ class Engine {
       inst.min_notional = m.min_notional;
     if ((c & InstrumentRulesMsg::kMaxNotional) != 0 && !m.max_notional.is_negative())
       inst.max_notional = m.max_notional;
-    const bool was_trading = !not_trading_[id.value];
+    const bool was_trading = (closed_[id.value] & kClosedStatus) == 0;
     if ((c & InstrumentRulesMsg::kStatus) != 0) inst.status = m.status;
-    not_trading_[id.value] = !inst.trading();
+    closed_[id.value] = static_cast<std::uint8_t>((closed_[id.value] & ~kClosedStatus) |
+                                                  (inst.trading() ? 0 : kClosedStatus));
     ++stats_.rules_changes;
     FASTMM_LOG_WARN("{}: the venue's rules changed: tick {} lot {} min_qty {} min_notional {} {}",
                     inst.symbol.view(),
@@ -1981,6 +2008,206 @@ class Engine {
       }
     }
     if constexpr (has_hook(Hook::InstrumentRules)) strategy_.on_instrument_rules(ctx_, id, m);
+    flush_out();
+  }
+
+  // ---- the instrument table while the session runs -------------------------------------------
+  // fastmm-ctl universe add (ControlCommand::ListInstrument): the request goes on to the venue,
+  // which reads the symbol's rules and answers with an InstrumentListMsg. A symbol in the table
+  // already takes the tier asked for; one past the table's room is refused here.
+  FASTMM_NOINLINE void on_list_request(const ControlInstrumentMsg& req) noexcept {
+    // A new message, not the input's header (its journal flags and stamps): a replay sends the
+    // same bytes. A pool member's request is its primary's: the instruments are the primary's.
+    ControlInstrumentMsg m{};
+    init_header(m, EventType::Control, InstrumentId{}, cfg_.pools.primary(req.hdr.venue));
+    m.hdr.recv_ts = now_;
+    m.command = ControlCommand::ListInstrument;
+    m.arg = req.arg;
+    m.symbol = req.symbol;
+    const Tier tier =
+        m.arg <= static_cast<std::uint64_t>(Tier::Quoted) ? static_cast<Tier>(m.arg) : Tier::Quoted;
+    if (const Instrument* have = instruments_.find(m.hdr.venue, m.symbol.view())) {
+      FASTMM_LOG_INFO("{}:{} is in the table already (id {})",
+                      venue_name(m.hdr.venue),
+                      m.symbol.view(),
+                      have->id.value);
+      set_tier(have->id, tier);
+      return;
+    }
+    if (!listing_room()) {
+      ++stats_.listings_refused;
+      FASTMM_LOG_WARN(
+          "cannot list {}:{}: the table holds {} of {} instruments ([engine] "
+          "max_instruments)",
+          venue_name(m.hdr.venue),
+          m.symbol.view(),
+          instruments_.size(),
+          list_cap_);
+      return;
+    }
+    FASTMM_LOG_INFO(
+        "{}:{} asked for: the venue reads its rules", venue_name(m.hdr.venue), m.symbol.view());
+    queue_out(m.hdr);
+    flush_out();
+  }
+  [[nodiscard]] bool listing_room() const noexcept {
+    return own_books_ != nullptr && instruments_.size() < list_cap_;
+  }
+
+  // An InstrumentListMsg. The venue's (no id) takes the next id unless the table has the symbol;
+  // the engine's own record (kSynthetic, with the id) is taken only by a reader that has not listed
+  // it: a later part of a journal whose header table was written before it.
+  FASTMM_NOINLINE void on_instrument_list(const EventHeader& h) noexcept {
+    if (h.len < sizeof(InstrumentListMsg)) return;
+    InstrumentListMsg m;
+    std::memcpy(static_cast<void*>(&m), &h, sizeof m);  // the record may not be 64-byte aligned
+    const bool record = (m.hdr.flags & EventHeader::kSynthetic) != 0;
+    if (const Instrument* have = instruments_.find(m.inst.venue, m.inst.symbol.view())) {
+      if (!record)
+        FASTMM_LOG_INFO("{}:{} is in the table already (id {})",
+                        venue_name(m.inst.venue),
+                        m.inst.symbol.view(),
+                        have->id.value);
+      return;
+    }
+    if (record && m.hdr.instrument.value != instruments_.size()) return;
+    const std::string_view why = listing_refusal(m.inst);
+    if (!why.empty()) {
+      ++stats_.listings_refused;
+      FASTMM_LOG_WARN("cannot list {}:{}: {}", venue_name(m.inst.venue), m.inst.symbol.view(), why);
+      return;
+    }
+    list_instrument(m.inst, m.tier, !record);
+  }
+  // Why the engine cannot take `inst` into its table (empty: it can).
+  [[nodiscard]] std::string_view listing_refusal(const Instrument& inst) const noexcept {
+    if (!listing_room()) return "the table is full ([engine] max_instruments)";
+    if (inst.venue.value >= kMaxVenues) return "no such venue";
+    if (!inst.tick.is_positive() || !inst.lot.is_positive()) return "no tick or lot";
+    if (cfg_.fx.active()) {
+      if (cfg_.fx.index_of(inst.settlement_ccy()) < 0)
+        return "[accounting] does not convert its settlement currency";
+    } else if (const SettlementMix mix = instruments_.settlement_mix();
+               mix.first != nullptr && inst.enabled() &&
+               !InstrumentTable::settle_alike(inst, *mix.first)) {
+      return "it settles in another currency than the table and [accounting] converts none";
+    }
+    return {};
+  }
+  // `inst` joins the table at the next id with the state a configured instrument starts with, and
+  // the strategy's on_instrument runs. `session`: listed in this session, as opposed to taken from
+  // the engine's own record: the engine journals its record, tells the venue and its pool and asks
+  // for the tier's market data. Nothing here allocates: the table, the books and the per-instrument
+  // state have room for list_cap_ instruments from the start.
+  void list_instrument(const Instrument& listed, Tier tier, bool session) noexcept {
+    const auto added = instruments_.add(listed);
+    if (!added) return;
+    const InstrumentId id = *added;
+    const Instrument& inst = instruments_.get(id);
+    const std::size_t i = id.value;
+    quotes_.set_replace(id, transport_.supports_replace(inst.venue));
+    tier_[i] = tier;
+    closed_[i] = static_cast<std::uint8_t>((inst.trading() ? 0 : kClosedStatus) |
+                                           (tier == Tier::Quoted ? 0 : kClosedTier));
+    if (tier != Tier::Quoted) arm_md_timer();
+    if (!cfg_.fees.has_override(id)) {
+      if (const FeeRates* r = cfg_.fees.venue_schedule(inst.venue))
+        cfg_.fees.set_instrument(id, *r);
+    }
+    balances_->add(inst, cfg_.fees, cfg_.balance, &cfg_.pools);
+    if (cfg_.fx.active()) {
+      const auto c = static_cast<std::uint8_t>(cfg_.fx.index_of(inst.settlement_ccy()));
+      if (i < cfg_.fx.ccy.size()) cfg_.fx.ccy[i] = c;
+      positions_.set_currency(id, c);
+      risk_.set_currency(id, c);
+    }
+    if (const int u = cfg_.underlying.underlying_for(inst); u >= 0) {
+      cfg_.underlying.add(id, static_cast<std::size_t>(u));
+      risk_.add_underlying_member(id, static_cast<std::size_t>(u));
+    }
+    if (homes_on_ && cfg_.pools.pooled(inst.venue)) {
+      const bool swept_sells = !cfg_.homes.of(inst.venue).homes() &&
+                               inst.venue.value < kMaxVenues && lanes_[inst.venue.value];
+      home_load_[i] = swept_sells ? (inst.is_derivative() ? 0 : kLoadSell) : (kLoadBuy | kLoadSell);
+    }
+    md_want_[i] = true;
+    md_since_[i] = now_.ns;
+    interest_changed(id);
+    ++stats_.listings;
+    if (!session) {
+      md_level_[i] = md_level_for(inst);
+      if constexpr (has_hook(Hook::Listing)) {
+        strategy_.on_instrument(
+            ctx_, id, InstrumentEvent{InstrumentEvent::Kind::Listed, tier, tier});
+      }
+      return;
+    }
+    // The venues' tables first (LiveTransport): the venue finds the symbol under this id once the
+    // message below reaches it.
+    if constexpr (requires { transport_.publish_instrument(inst); })
+      transport_.publish_instrument(inst);
+    if (journal_.enabled()) {
+      InstrumentListMsg rec{};
+      init_header(rec, EventType::InstrumentList, id, inst.venue);
+      rec.hdr.flags |= EventHeader::kSynthetic;
+      rec.hdr.recv_ts = now_;
+      rec.inst = inst;
+      rec.tier = tier;
+      if (!journal_.record(rec.hdr)) ++stats_.journal_overflows;
+    }
+    for (const VenueId v : cfg_.pools.members(inst.venue)) {
+      ControlMsg c{};
+      init_header(c, EventType::Control, id, v);
+      c.hdr.recv_ts = now_;
+      c.command = ControlCommand::InstrumentListed;
+      c.arg = static_cast<std::uint64_t>(tier);
+      queue_out(c.hdr);
+    }
+    // The venue takes a listed instrument in with no market data.
+    md_level_[i] = MdLevel::None;
+    if (const MdLevel want = md_level_for(inst); want != MdLevel::None) md_demand(id, want);
+    FASTMM_LOG_INFO("{}:{} listed as id {} ({}): tick {} lot {} min_qty {} min_notional {} {}",
+                    venue_name(inst.venue),
+                    inst.symbol.view(),
+                    i,
+                    to_string(tier),
+                    inst.tick,
+                    inst.lot,
+                    inst.min_qty,
+                    inst.min_notional,
+                    to_string(inst.status));
+    if constexpr (has_hook(Hook::Listing)) {
+      strategy_.on_instrument(ctx_, id, InstrumentEvent{InstrumentEvent::Kind::Listed, tier, tier});
+    }
+    flush_out();
+  }
+
+  // ControlCommand::SetTier. Below Quoted the instrument's quotes are pulled and new orders
+  // refused (a flatten still goes); its market data follows the tier (md_level_for).
+  void set_tier(InstrumentId id, Tier to) noexcept {
+    if (!instruments_.contains(id) || tier_[id.value] == to) return;
+    const Tier from = tier_[id.value];
+    const std::size_t i = id.value;
+    tier_[i] = to;
+    closed_[i] = static_cast<std::uint8_t>((closed_[i] & ~kClosedTier) |
+                                           (to == Tier::Quoted ? 0 : kClosedTier));
+    ++stats_.tier_changes;
+    if (to != Tier::Quoted) arm_md_timer();
+    const Instrument& inst = instruments_.get(id);
+    FASTMM_LOG_INFO("{}:{} tier {} -> {}",
+                    venue_name(inst.venue),
+                    inst.symbol.view(),
+                    to_string(from),
+                    to_string(to));
+    if (from == Tier::Quoted) pull_quotes(id);
+    if (const MdLevel want = md_level_for(inst); want != md_level_[i]) {
+      md_since_[i] = now_.ns;
+      md_demand(id, want);
+    }
+    if constexpr (has_hook(Hook::Listing)) {
+      strategy_.on_instrument(
+          ctx_, id, InstrumentEvent{InstrumentEvent::Kind::TierChanged, to, from});
+    }
     flush_out();
   }
 
@@ -2113,7 +2340,8 @@ class Engine {
     if (!quoting_enabled()) return QuoteBlock::QuotingOff;
     // A venue kill pulls the venue's quotes too; the kill is the cause to report.
     if (risk_.venue_killed(inst.venue)) return QuoteBlock::VenueKilled;
-    if (not_trading_[id.value]) return QuoteBlock::NotTrading;
+    if ((closed_[id.value] & kClosedStatus) != 0) return QuoteBlock::NotTrading;
+    if ((closed_[id.value] & kClosedTier) != 0) return QuoteBlock::Tier;
     if ((inst_pulled_[id.value] & kPulledByOperator) != 0 || quotes_.pulled(id) ||
         venue_is_pulled(inst.venue))
       return QuoteBlock::Pulled;
@@ -3352,10 +3580,19 @@ class Engine {
       case ControlCommand::PoolSweep:
         on_pool_sweep(c);
         break;
-      // BaseFlow: the engine's own record (flow_tick), a replay finds the flow again; MdDemand:
-      // engine output (md_demand).
+      // BaseFlow: the engine's own record (flow_tick), a replay finds the flow again; MdDemand and
+      // InstrumentListed: engine output (md_demand, list_instrument).
       case ControlCommand::BaseFlow:
       case ControlCommand::MdDemand:
+      case ControlCommand::InstrumentListed:
+        break;
+      case ControlCommand::ListInstrument:
+        if (c.hdr.len >= sizeof(ControlInstrumentMsg))
+          on_list_request(msg_cast<ControlInstrumentMsg>(&c.hdr));
+        break;
+      case ControlCommand::SetTier:
+        if (c.arg <= static_cast<std::uint64_t>(Tier::Quoted))
+          set_tier(c.hdr.instrument, static_cast<Tier>(c.arg));
         break;
       case ControlCommand::ResetLossBudget:
         reset_loss_budget();
@@ -4480,9 +4717,13 @@ class Engine {
   Result<ClientOrderId, RejectReason> submit_new(const NewOrderRequest& req,
                                                  bool flatten = false,
                                                  const Purchase* buy = nullptr) noexcept {
+    // A tier that takes no orders still lets a flatten slice through.
     if (FASTMM_UNLIKELY(!instruments_.contains(req.instrument) ||
-                        not_trading_[req.instrument.value]))
-      return fail(RejectReason::InstrumentDisabled);
+                        closed_[req.instrument.value] != 0)) {
+      if (!instruments_.contains(req.instrument) ||
+          (closed_[req.instrument.value] & kClosedStatus) != 0 || !flatten)
+        return fail(RejectReason::InstrumentDisabled);
+    }
     if (FASTMM_UNLIKELY(awaiting_ != 0)) return fail(RejectReason::NotReconciled);
     const Instrument& inst = instruments_.get(req.instrument);
     const Timestamp now = now_;
@@ -5615,7 +5856,8 @@ class Engine {
   Result<void, RejectReason> submit_cancel(Handle<Order> h) noexcept {
     // The venue refuses a cancel on an instrument it does not trade; the order stays as the engine
     // knows it until the reconciliation that follows the instrument's return.
-    if (FASTMM_UNLIKELY(oms_.is_live(h) && not_trading_[oms_.get(h).instrument.value]))
+    if (FASTMM_UNLIKELY(oms_.is_live(h) &&
+                        (closed_[oms_.get(h).instrument.value] & kClosedStatus) != 0))
       return fail(RejectReason::InstrumentDisabled);
     auto r = oms_.request_cancel(h, now_);
     if (!r) return r;
@@ -5636,7 +5878,7 @@ class Engine {
     if (!oms_.is_live(h)) return fail(RejectReason::UnknownOrder);
     const Order& o = oms_.get(h);
     if (!o.is_working()) return fail(RejectReason::InvalidState);
-    if (FASTMM_UNLIKELY(not_trading_[o.instrument.value]))
+    if (FASTMM_UNLIKELY(closed_[o.instrument.value] != 0))
       return fail(RejectReason::InstrumentDisabled);
     if (!transport_.supports_replace(o.venue)) return fail(RejectReason::VenueReject);
     const Instrument& inst = instruments_.get(o.instrument);
@@ -5931,7 +6173,8 @@ class Engine {
     // cancel_unknown = "own" an order whose id is not ours (a manual order, another program's)
     // stays. An instrument the venue does not trade now waits for the reconciliation that follows
     // its return, which reports the order again.
-    if (instruments_.contains(h.instrument) && not_trading_[h.instrument.value]) return;
+    if (instruments_.contains(h.instrument) && (closed_[h.instrument.value] & kClosedStatus) != 0)
+      return;
     OutCancelMsg m{};
     init_header(m, EventType::OutCancel, h.instrument, h.venue);
     m.hdr.recv_ts = now_;
@@ -5973,33 +6216,59 @@ class Engine {
     const bool settled = reconciling_ == 0 && awaiting_ == 0;
     for (const Instrument& inst : instruments_) {
       const std::size_t i = inst.id.value;
-      if (md_needed(inst)) {
+      const MdLevel want = md_level_for(inst);
+      if (want >= md_level_[i]) {
         md_since_[i] = now_.ns;
-        if (!md_held_[i]) md_demand(inst.id, true);
-      } else if (md_held_[i] && settled && now_.ns - md_since_[i] >= cfg_.md_release.ns) {
-        md_demand(inst.id, false);
+        if (want > md_level_[i]) md_demand(inst.id, want);
+      } else if (settled && now_.ns - md_since_[i] >= cfg_.md_release.ns) {
+        md_demand(inst.id, want);
       }
     }
     flush_out();
   }
-  // Tells the instrument's venue (its market-data venue: a pool's primary) whether its data is
+  // The look at each instrument's market data, every kMdDemandPeriod: from the start with
+  // md_on_demand, else from the first tier below Quoted (an order or a position on such an
+  // instrument takes its whole book, and gives it back once they are gone).
+  void arm_md_timer() noexcept {
+    if (!md_timer_.valid()) md_timer_ = timers_.add(now_, kMdDemandPeriod, /*repeat=*/true);
+  }
+  // What of an instrument's market data the engine wants: what its tier takes (Tier), the whole
+  // book while it has working orders or a position, and with md_on_demand nothing while it is not
+  // needed (md_needed).
+  [[nodiscard]] MdLevel md_level_for(const Instrument& inst) const noexcept {
+    const std::size_t i = inst.id.value;
+    MdLevel l = tier_[i] == Tier::Quoted    ? MdLevel::Full
+                : tier_[i] == Tier::Watched ? MdLevel::Top
+                                            : MdLevel::None;
+    if (l != MdLevel::Full &&
+        (oms_.open_count(inst.id) != 0 || !positions_.get(inst.id).qty.is_zero()))
+      l = MdLevel::Full;
+    if (cfg_.md_on_demand && l != MdLevel::None && !md_needed(inst)) l = MdLevel::None;
+    return l;
+  }
+  // Tells the instrument's venue (its market-data venue: a pool's primary) what of its data is
   // needed. The venue answers a release with a Disconnected state for the instrument
-  // (ConnectionStateMsg::kMdReleased), a request with a snapshot.
-  void md_demand(InstrumentId id, bool on) noexcept {
+  // (ConnectionStateMsg::kMdReleased), and the top of book alone the same way; the whole book
+  // with a snapshot.
+  void md_demand(InstrumentId id, MdLevel level) noexcept {
     const Instrument& inst = instruments_.get(id);
-    md_held_[id.value] = on;
+    md_level_[id.value] = level;
     ControlMsg m{};
     init_header(m, EventType::Control, id, inst.venue);
     m.hdr.recv_ts = now_;
     m.command = ControlCommand::MdDemand;
-    m.arg = on ? 1 : 0;
+    m.arg = md_demand_arg(level);
     queue_out(m.hdr);
-    if (on) {
-      ++stats_.md_requests;
-    } else {
+    if (level == MdLevel::None) {
       ++stats_.md_releases;
+    } else {
+      ++stats_.md_requests;
     }
-    FASTMM_LOG_INFO("{}: market data {}", inst.symbol.view(), on ? "needed again" : "released");
+    FASTMM_LOG_INFO("{}: market data {}",
+                    inst.symbol.view(),
+                    level == MdLevel::None  ? "released"
+                    : level == MdLevel::Top ? "top of book and trades"
+                                            : "needed again");
   }
 
   // The venue keeps refusing to cancel an order the engine thinks is working: ask the connector
@@ -6636,6 +6905,16 @@ class Engine {
   InstrumentTable instruments_;
   // The instruments the engine's tables have room for: ids [0, inst_cap_) (core/capacity.hpp).
   const std::size_t inst_cap_ = std::max(max_instruments(), instruments_.size());
+  // The instruments the table may hold, those listed while the session runs included ([engine]
+  // max_instruments): a book and the state of each are kept from the start.
+  const std::size_t list_cap_ = std::clamp(cfg_.max_instruments, instruments_.size(), inst_cap_);
+  // A copy of `t` with room for list_cap_ instruments, made before anything points into it: the
+  // instruments listed while the session runs go in without allocating or moving the others.
+  static InstrumentTable reserved(const InstrumentTable& t, std::size_t max) {
+    InstrumentTable copy(t);
+    copy.reserve(std::clamp(max, t.size(), std::max(max_instruments(), t.size())));
+    return copy;
+  }
   Clock& clock_;
   Transport& transport_;
   Feed& feed_;
@@ -6806,8 +7085,12 @@ class Engine {
   static constexpr std::uint8_t kPulledByOperator = 1;
   static constexpr std::uint8_t kPulledByWindow = 2;
   FixedArray<std::uint8_t> inst_pulled_{inst_cap_};
-  // The venue does not trade the instrument (Instrument::status): nothing is sent for it.
-  FixedArray<bool> not_trading_{inst_cap_};
+  // What closes an instrument to orders. kClosedStatus: the venue does not trade it
+  // (Instrument::status), nothing is sent for it; kClosedTier: its tier takes no orders (Tier), its
+  // quotes are pulled and new orders refused, but cancels and a flatten go.
+  static constexpr std::uint8_t kClosedStatus = 1;
+  static constexpr std::uint8_t kClosedTier = 2;
+  FixedArray<std::uint8_t> closed_{inst_cap_};
   // The flatten slice each instrument has in flight (invalid: none).
   FixedArray<ClientOrderId> flatten_order_{inst_cap_};
   std::uint32_t venue_pulled_ = 0;
@@ -6925,7 +7208,9 @@ class Engine {
   // asked for, and when each instrument was last needed (engine clock, ns).
   TimerId md_timer_{};
   FixedArray<bool> md_want_{inst_cap_, true};
-  FixedArray<bool> md_held_{inst_cap_, true};
+  FixedArray<MdLevel> md_level_{inst_cap_, MdLevel::Full};  // what the venue was last asked for
+  // Each instrument's tier (Tier): Quoted for the configured ones.
+  FixedArray<Tier> tier_{inst_cap_, Tier::Quoted};
   FixedArray<std::int64_t> md_since_{inst_cap_};
   // Intents and notices for the transfer worker (core/transfer_worker.hpp).
   std::unique_ptr<SpscRing<LaneIntent, kLaneRing>> lane_out_;
