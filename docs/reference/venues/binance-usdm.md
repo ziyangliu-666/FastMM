@@ -29,6 +29,8 @@ The routed `/public`, `/market` and `/private` paths replaced the plain `/ws` an
 
 With `[engine] md_on_demand` an instrument the engine releases is unsubscribed on md, trades and every copy, its mark price stream included, and subscribed again when it is needed ([Market data on demand](../../how-to/operations/running-in-production.md#market-data-on-demand)).
 
+`fastmm-ctl universe add <venue>:<SYMBOL>` lists a perpetual (TradFi ones included) from `GET /fapi/v1/exchangeInfo` (weight 1) and subscribes its streams on the open md and trades connections at its tier. It keeps the account's leverage and margin type for the symbol, and the funding interval is 8 hours until the next start reads `fundingInfo` ([Add an instrument](../../how-to/operations/operate-a-running-session.md#add-an-instrument)). md copies carry only the instruments the session started with.
+
 | Demo Trading | Host |
 |---|---|
 | REST | `https://demo-fapi.binance.com` |

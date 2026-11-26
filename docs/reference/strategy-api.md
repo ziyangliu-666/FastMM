@@ -89,6 +89,7 @@ void on_risk_reject(auto& /*ctx*/, const RiskReject& r) noexcept {
 | `on_risk_reject(ctx, r)` | the engine's own risk check refused a new order or replace, and nothing was sent ([on_risk_reject](#on_risk_reject)) |
 | `on_batch_end(ctx)` | once, after the events waiting when the strategy called `ctx.request_batch_end()` ([on_batch_end](#on_batch_end)) |
 | `on_instrument_rules(ctx, id, m)` | the venue changed the instrument's tick, lot, limits or trading status; `ctx.instrument(id)` already holds them and `m.changed` names the fields ([Trading rules](venues/trading-rules.md)) |
+| `on_instrument(ctx, id, e)` | an instrument joined the table while the session ran, or its tier changed ([Instruments listed while the session runs](#instruments-listed-while-the-session-runs)) |
 
 One input event runs through the hooks in this order:
 
@@ -127,6 +128,20 @@ Use it for work a burst would repeat per event. A strategy that requotes on each
 - The engine journals each call, so a replay calls it after the same event.
 - Orders sent from it carry the receive time (T0) of the event that asked last.
 - `[engine] feed_budget_per_ring` sets how many events the engine takes from one input ring before the next ring's turn; 1 interleaves an account's order events with market data.
+
+### Instruments listed while the session runs
+
+With `[engine] max_instruments` above the configured count, `fastmm-ctl universe add` lists a symbol at the next id ([Add an instrument](../how-to/operations/operate-a-running-session.md#add-an-instrument)). `ctx.instruments()` grows by one, `ctx.book(id)` and `ctx.position(id)` are there and empty, and `on_instrument(ctx, id, e)` runs with `e.kind == InstrumentEvent::Kind::Listed`. A strategy that keeps per-instrument state sizes it for `max_instruments` at `on_start`, or grows it here.
+
+`fastmm-ctl universe tier` runs it again with `Kind::TierChanged`, `e.tier` the new tier and `e.from` the old one.
+
+| Tier | Market data | `set_quotes` and `send` |
+|---|---|---|
+| `Tier::Quoted` | the whole book | as usual; every configured instrument starts here |
+| `Tier::Watched` | best bid and ask, trades | refused (quoting obstacle `tier`); cancels and a flatten go |
+| `Tier::Known` | none | refused the same way |
+
+The listing is in the journal, so a replay calls `on_instrument` at the same event.
 
 ### on_risk_reject
 
