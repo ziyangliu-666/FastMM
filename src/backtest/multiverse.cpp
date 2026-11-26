@@ -4,6 +4,7 @@
 
 #include "fastmm/backtest/registrations.hpp"
 #include "fastmm/backtest/synthetic_source.hpp"
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/log.hpp"
 #include "fastmm/core/msg_ring.hpp"
 #include "fastmm/sim/venue_order.hpp"
@@ -40,8 +41,8 @@ bool queue_model(sim::FillModel m) noexcept {
 
 // The venue an instrument's messages go through (SimTransport::link): its own, else the
 // configuration's default; an id past the table goes through the first venue simulated.
-std::array<std::uint8_t, kMaxInstruments> venue_of_instruments(const BacktestConfig& c) {
-  std::array<std::uint8_t, kMaxInstruments> out{};
+FixedArray<std::uint8_t> venue_of_instruments(const BacktestConfig& c) {
+  FixedArray<std::uint8_t> out(std::max(max_instruments(), c.instruments.size()));
   std::uint8_t first = static_cast<std::uint8_t>(kMaxVenues);
   for (const Instrument& i : c.instruments) {
     const VenueId v = i.venue.valid() ? i.venue : c.transport.venue;
@@ -563,7 +564,7 @@ struct FeedGroup {
     friend bool operator==(const VenueMd&, const VenueMd&) = default;
   };
   std::array<VenueMd, kMaxVenues> venues{};
-  std::array<std::uint8_t, kMaxInstruments> venue_of{};
+  FixedArray<std::uint8_t> venue_of;
   std::unique_ptr<MarketView> market;
   std::array<MdQueue, kMaxVenues> queues;
   std::array<Timestamp, kMaxVenues> last_arrival{};
@@ -591,7 +592,7 @@ struct FeedGroup {
   // arrival.
   std::uint8_t forward(const EventHeader& md, Timestamp recorded, Timestamp now, Timestamp& at) {
     const std::uint8_t v =
-        md.instrument.value < kMaxInstruments ? venue_of[md.instrument.value] : venue_of[0];
+        md.instrument.value < venue_of.size() ? venue_of[md.instrument.value] : venue_of[0];
     VenueMd& c = venues[v];
     Timestamp arrival = now + c.path.draw();
     if (c.recorded_arrival && recorded > now) arrival = arrival + (recorded - now);

@@ -103,7 +103,7 @@ void LighterVenue::set_market(InstrumentId id,
                               std::uint32_t market,
                               int size_decimals,
                               int price_decimals) {
-  if (id.value >= kMaxInstruments) return;
+  if (id.value >= markets_.size()) return;
   markets_[id.value] = MarketSpec{market,
                                   std::clamp(size_decimals, 0, kScaleDigits),
                                   std::clamp(price_decimals, 0, kScaleDigits),
@@ -288,7 +288,7 @@ void LighterVenue::subscribe(std::span<const InstrumentId> instruments) {
   for (InstrumentId id : instruments) {
     if (symbols_ == nullptr || symbols_->venue_of(id) != id_) continue;
     if (std::find(subscribed_.begin(), subscribed_.end(), id) != subscribed_.end()) continue;
-    if (id.value >= kMaxInstruments) continue;
+    if (id.value >= markets_.size()) continue;
     if (!markets_[id.value].known) {
       FASTMM_LOG_ERROR("{}: {} has no market index (no reference data): not subscribed",
                        cfg_.name,
@@ -1002,7 +1002,7 @@ void LighterVenue::stage(const OrderCommand& cmd) {
   SigBytes sig{};
   switch (cmd.kind) {
     case OrderCommandKind::New: {
-      if (cmd.instrument.value >= kMaxInstruments || !markets_[cmd.instrument.value].known)
+      if (cmd.instrument.value >= markets_.size() || !markets_[cmd.instrument.value].known)
         return refuse(cmd, RejectReason::InvalidLot, "no market for the instrument");
       const MarketSpec& m = markets_[cmd.instrument.value];
       const auto index = static_cast<std::int64_t>(cmd.cl_ord_id.value);
@@ -1101,7 +1101,7 @@ void LighterVenue::stage(const OrderCommand& cmd) {
     case OrderCommandKind::Cancel: {
       const Shadow* s = shadows_.find(cmd.cl_ord_id);
       const InstrumentId inst = s != nullptr ? s->instrument : cmd.instrument;
-      if (inst.value >= kMaxInstruments || !markets_[inst.value].known)
+      if (inst.value >= markets_.size() || !markets_[inst.value].known)
         return refuse(cmd, RejectReason::UnknownOrder, "cancel: no market for the instrument");
       CancelOrderTx tx;
       tx.market_index = static_cast<std::int16_t>(markets_[inst.value].market);

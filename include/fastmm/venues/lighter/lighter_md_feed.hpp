@@ -7,6 +7,7 @@
 // touch) and trade, each switchable. An update applies when its begin_nonce is the nonce the book
 // is at; anything else, a book that did not come within the snapshot timeout or a push that
 // overflowed the ring re-subscribes the market, which sends the book again.
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/time.hpp"
 #include "fastmm/venues/book_sync.hpp"
 #include "fastmm/venues/event_sink.hpp"
@@ -94,9 +95,8 @@ class LighterMdFeed {
 
   // `market` is the venue's market index, `symbol` its name for the log.
   bool add_instrument(InstrumentId id, std::uint32_t market, std::string symbol) {
-    if (!symbols_.contains(id) || id.value >= kMaxInstruments || index_[id.value] >= 0)
-      return false;
-    index_[id.value] = static_cast<std::int16_t>(syncs_.size());
+    if (!symbols_.contains(id) || id.value >= index_.size() || index_[id.value] >= 0) return false;
+    index_[id.value] = static_cast<std::int32_t>(syncs_.size());
     syncs_.push_back(
         std::make_unique<LighterBookSync>(id, venue_, sink_, requester_, min_interval_));
     names_.push_back(std::move(symbol));
@@ -118,7 +118,7 @@ class LighterMdFeed {
   // Unsubscribe and subscribe the market's book again: the venue sends it whole.
   [[nodiscard]] std::vector<std::string> resubscribe_payloads(InstrumentId id) const {
     std::vector<std::string> out;
-    if (id.value >= kMaxInstruments || index_[id.value] < 0 || !channels_.order_book) return out;
+    if (id.value >= index_.size() || index_[id.value] < 0 || !channels_.order_book) return out;
     const std::uint32_t m = market_ids_[static_cast<std::size_t>(index_[id.value])];
     out.push_back(subscription_frame(false, "order_book", m));
     out.push_back(subscription_frame(true, "order_book", m));
@@ -194,7 +194,7 @@ class LighterMdFeed {
   }
 
   [[nodiscard]] LighterBookSync* sync(InstrumentId id) noexcept {
-    if (!id.valid() || id.value >= kMaxInstruments || index_[id.value] < 0) return nullptr;
+    if (!id.valid() || id.value >= index_.size() || index_[id.value] < 0) return nullptr;
     return syncs_[static_cast<std::size_t>(index_[id.value])].get();
   }
   [[nodiscard]] std::uint32_t synced_count() const noexcept {
@@ -230,7 +230,7 @@ class LighterMdFeed {
   std::int64_t min_interval_;
   MarketMap markets_;
   LighterMdParser parser_;
-  std::array<std::int16_t, kMaxInstruments> index_{};
+  FixedArray<std::int32_t> index_{max_instruments()};
   std::vector<std::unique_ptr<LighterBookSync>> syncs_;
   std::vector<std::string> names_;
   std::vector<std::uint32_t> market_ids_;

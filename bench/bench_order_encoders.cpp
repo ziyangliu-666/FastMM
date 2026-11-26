@@ -9,7 +9,8 @@
 //   BM_Sign_HmacSha256                   the signature alone over the order.place payload
 // Bybit's trade stream is authenticated once per connection, so its frame carries no signature;
 // Deribit carries the access token.
-#include "fastmm/venues/binance/binance_auth.hpp"
+#include "fastmm//venues/binance/binance_auth.hpp"
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/venues/binance/binance_order_encoder.hpp"
 #include "fastmm/venues/binance_usdm/binance_usdm_order_encoder.hpp"
 #include "fastmm/venues/bybit/bybit_auth.hpp"
@@ -54,7 +55,7 @@ Instrument instrument(const char* symbol, std::uint8_t venue, const char* tick, 
 struct Universe {
   InstrumentTable instruments;
   SymbolTable symbols;
-  std::array<deribit::TickSchedule, kMaxInstruments> ticks{};
+  FixedArray<deribit::TickSchedule> ticks{max_instruments()};
   Universe() {
     static_cast<void>(instruments.add(instrument("BTCUSDT", 0, "0.01", "0.00001")));  // 0 Binance
     static_cast<void>(instruments.add(instrument("BTCUSDT", 1, "0.1", "0.000001")));  // 1 Bybit

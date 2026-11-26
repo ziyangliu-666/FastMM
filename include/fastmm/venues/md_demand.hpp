@@ -18,6 +18,7 @@
 // which names every instrument: on_open() takes them all as carried and the next frame unsubscribes
 // the released ones. Their messages in between are dropped by the feed (MdDemand::released).
 // Nothing here is on the hot path but released(), a relaxed load.
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/instrument.hpp"
 #include "fastmm/core/strong_id.hpp"
 
@@ -36,7 +37,7 @@ class MdDemand {
  public:
   // Writer (the venue's reactor thread). True when it changed.
   bool set_released(InstrumentId id, bool released) noexcept {
-    if (id.value >= kMaxInstruments ||
+    if (id.value >= released_.size() ||
         released_[id.value].load(std::memory_order_relaxed) == released)
       return false;
     released_[id.value].store(released, std::memory_order_relaxed);
@@ -47,7 +48,7 @@ class MdDemand {
   }
   // Any thread.
   [[nodiscard]] bool released(InstrumentId id) const noexcept {
-    return id.value < kMaxInstruments && released_[id.value].load(std::memory_order_relaxed);
+    return id.value < released_.size() && released_[id.value].load(std::memory_order_relaxed);
   }
   [[nodiscard]] std::uint32_t count() const noexcept {
     return count_.load(std::memory_order_relaxed);
@@ -58,7 +59,7 @@ class MdDemand {
   }
 
  private:
-  std::array<std::atomic<bool>, kMaxInstruments> released_{};
+  FixedArray<std::atomic<bool>> released_{max_instruments()};
   std::atomic<std::uint32_t> count_{0};
   std::atomic<std::uint64_t> generation_{0};
 };

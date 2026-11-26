@@ -37,6 +37,7 @@
 //   cs, ts                         -> hdr.venue_seq, hdr.exch_ts
 //
 // simdjson On-Demand lives in the .cpp. Frames need kJsonPadding readable bytes behind them.
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/messages.hpp"
 #include "fastmm/core/time.hpp"
 #include "fastmm/venues/feed.hpp"
@@ -122,9 +123,9 @@ class BybitMdParser {
   const SymbolTable& symbols_;
   VenueId venue_;
   MdParserStats stats_;
-  std::array<Top, kMaxInstruments> tops_{};
-  std::array<Perp, kMaxInstruments> perps_{};
-  std::array<Duration, kMaxInstruments> ref_interval_{};
+  FixedArray<Top> tops_{max_instruments()};
+  FixedArray<Perp> perps_{max_instruments()};
+  FixedArray<Duration> ref_interval_{max_instruments()};
 };
 
 }  // namespace fastmm::venues::bybit

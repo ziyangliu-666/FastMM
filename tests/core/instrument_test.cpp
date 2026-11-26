@@ -77,13 +77,18 @@ TEST_CASE("core.instrument_table: dense ids and symbol lookup") {
     ++n;
   }
   CHECK(n == 3);
-  for (int k = 0; k < 300; ++k) {
-    auto r = t.add(make(("S" + std::to_string(k)).c_str()));
-    if (t.size() == kMaxInstruments) {
-      CHECK((r.has_value() || r.error() == InstrumentError::TableFull));
-    }
-  }
-  CHECK(t.size() == kMaxInstruments);
+  const ScopedInstrumentCapacity restore(max_instruments());  // as it was, after this test
+  // No fixed cap: a table grows past the 256 instruments of earlier builds, and raises the
+  // process's capacity (core/capacity.hpp) with it.
+  for (int k = 0; k < 600; ++k) REQUIRE(t.add(make(("S" + std::to_string(k)).c_str())));
+  CHECK(t.size() == 603);
+  CHECK(max_instruments() >= 603);
+  CHECK(t.find(VenueId{0}, "S599")->id.value == 602);
+  // A table given a capacity refuses past it.
+  InstrumentTable small(2);
+  CHECK(small.add(make("A")));
+  CHECK(small.add(make("B")));
+  CHECK(small.add(make("C")).error() == InstrumentError::TableFull);
 }
 
 // PnL totals and [risk] max_loss are one currency-less Notional, so a table must not mix

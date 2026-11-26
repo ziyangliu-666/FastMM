@@ -42,6 +42,7 @@
 //     reads the same recorded messages.
 #include "fastmm/core/account_pool.hpp"
 #include "fastmm/core/book/l2_book.hpp"
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/containers/open_hash_map.hpp"
 #include "fastmm/core/instrument.hpp"
 #include "fastmm/core/messages.hpp"
@@ -762,7 +763,7 @@ class SimTransport final : public MatchingSink {
   // Venue of an instrument; an unknown one (a cancel of an order the venue never saw) goes
   // through the first venue.
   [[nodiscard]] Link& link(InstrumentId id) noexcept {
-    return id.value < kMaxInstruments ? *link_of_inst_[id.value] : at(0);
+    return id.value < link_of_inst_.size() ? *link_of_inst_[id.value] : at(0);
   }
   // The link an outbound message takes: the pool member its header names, else its instrument's.
   [[nodiscard]] Link& link_for(const EventHeader& m) noexcept {
@@ -839,7 +840,7 @@ class SimTransport final : public MatchingSink {
   std::size_t n_links_ = 0;
   // Instrument id -> its venue's link (the first venue's for an id no instrument has): one load
   // on every message, where an index into links_ took a multiply and two adds.
-  Link* link_of_inst_[kMaxInstruments] = {};
+  FixedArray<Link*> link_of_inst_{max_instruments()};
   bool replace_[kMaxVenues] = {};
   Scheduler sched_;
   // The recorded market (SimWorld): this transport's own, or a multiverse's.

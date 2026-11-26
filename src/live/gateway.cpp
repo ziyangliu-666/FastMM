@@ -5,6 +5,7 @@
 #include "fastmm/core/account_book.hpp"
 #include "fastmm/core/balance_book.hpp"
 #include "fastmm/core/book/book_snapshot.hpp"
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/containers/open_hash_map.hpp"
 #include "fastmm/core/containers/static_vector.hpp"
 #include "fastmm/core/engine_runner.hpp"
@@ -159,15 +160,15 @@ struct Account {
   std::int64_t stale_ns = 0;  // [risk] stale_md_ms: a mark older than this is not current; 0: off
   std::array<Rate, kMaxCurrencies> rates;
   std::array<std::array<Totals, kMaxCurrencies>, 8> venues;      // per venue, per currency
-  std::array<std::atomic<std::int64_t>, kMaxInstruments> qty{};  // raw Qty per instrument
+  FixedArray<std::atomic<std::int64_t>> qty{max_instruments()};  // raw Qty per instrument
   // [gateway.underlying]: the net position per base asset over every venue. Each network thread
   // publishes, for its own instruments of an underlying, the leaves of the orders working at the
   // venue per side (raw Qty) and the mid of a valid book with its steady time (raw Price; the
   // mark an inverse contract is converted at). Set before the network threads start.
   UnderlyingPlan und;
-  std::array<std::array<std::atomic<std::int64_t>, 2>, kMaxInstruments> open{};
-  std::array<std::atomic<std::int64_t>, kMaxInstruments> mark{};
-  std::array<std::atomic<std::int64_t>, kMaxInstruments> mark_ns{};
+  FixedArray<std::array<std::atomic<std::int64_t>, 2>> open{max_instruments()};
+  FixedArray<std::atomic<std::int64_t>> mark{max_instruments()};
+  FixedArray<std::atomic<std::int64_t>> mark_ns{max_instruments()};
 
   // [gateway.shared]: instruments several strategies trade at once. Each strategy has a slot, by
   // its [engine] name, for this gateway's life; an execution of a shared instrument counts towards
@@ -177,12 +178,12 @@ struct Account {
   // network threads start, except epoch_slot, which the main thread fills in before an attachment
   // whose epochs it names is routed.
   static constexpr std::size_t kMaxSlots = 64;
-  std::array<bool, kMaxInstruments> shared{};
-  std::array<std::uint8_t, kMaxInstruments> primary{};        // its primary's slot + 1, 0 for none
+  FixedArray<bool> shared{max_instruments()};
+  FixedArray<std::uint8_t> primary{max_instruments()};        // its primary's slot + 1, 0 for none
   std::array<std::atomic<std::uint8_t>, 65536> epoch_slot{};  // a session epoch's slot + 1
-  std::array<std::array<std::atomic<std::int64_t>, kMaxSlots>, kMaxInstruments> share{};  // raw Qty
-  std::array<std::atomic<std::int64_t>, kMaxInstruments> unattributed{};
-  std::array<std::atomic<std::int64_t>, kMaxInstruments> unexplained{};
+  FixedArray<std::array<std::atomic<std::int64_t>, kMaxSlots>> share{max_instruments()};  // raw Qty
+  FixedArray<std::atomic<std::int64_t>> unattributed{max_instruments()};
+  FixedArray<std::atomic<std::int64_t>> unexplained{max_instruments()};
 
   [[nodiscard]] bool exposure_limits() const noexcept { return max_gross > 0 || max_net > 0; }
   [[nodiscard]] std::size_t currencies() const noexcept { return fx.active() ? fx.count : 1; }
@@ -294,8 +295,8 @@ struct Route {
   // overlap before it are too.
   std::int64_t replay_from_ms = 0;
   const std::unordered_set<std::string>* known = nullptr;
-  std::uint8_t slot = 0;                // its [engine] name's slot (Account::share)
-  std::bitset<kMaxInstruments> claims;  // the instruments it trades
+  std::uint8_t slot = 0;                       // its [engine] name's slot (Account::share)
+  FixedArray<bool> claims{max_instruments()};  // the instruments it trades
   // Executions it was given from VenueRouter::parked (fill_key): a replay's copy of one is not
   // given again.
   std::unordered_set<std::string> unparked;
@@ -337,7 +338,7 @@ struct VenueRouter {
   VenueId vid{};
   const InstrumentTable* insts = nullptr;
   StaticVector<Route*, gw::kMaxAttachments> routes;
-  std::array<Route*, kMaxInstruments> owner{};
+  FixedArray<Route*> owner{max_instruments()};
 
   std::vector<ClientOrderId> hist = std::vector<ClientOrderId>(kHistory);
   std::uint64_t forwarded = 0;
@@ -369,8 +370,8 @@ struct VenueRouter {
   // an attaching or lagging one is given (push_books).
   std::unique_ptr<MsgRing> acct_md;
   bool acct_md_lost = false;  // it was full: the books start over from a resync
-  std::array<std::int64_t, kMaxInstruments> seed_from_ms{};
-  std::array<std::shared_ptr<const std::unordered_set<std::string>>, kMaxInstruments> seed_known{};
+  FixedArray<std::int64_t> seed_from_ms{max_instruments()};
+  FixedArray<std::shared_ptr<const std::unordered_set<std::string>>> seed_known{max_instruments()};
   bool killed = false;  // it acted on the account's trip
 
   // The account's balances on this venue (core/balance_book.hpp): the venue's reports moved by the
@@ -401,14 +402,14 @@ struct VenueRouter {
     std::int64_t from_ms = 0;
     std::shared_ptr<const std::unordered_set<std::string>> known;
   };
-  std::array<std::vector<ShareSeed>, kMaxInstruments> share_seeds;
-  std::array<std::int64_t, kMaxInstruments> explained{};
-  std::array<RestingOrders, kMaxInstruments> resting;
+  FixedArray<std::vector<ShareSeed>> share_seeds{max_instruments()};
+  FixedArray<std::int64_t> explained{max_instruments()};
+  FixedArray<RestingOrders> resting{max_instruments()};
   std::int64_t start_ms = 0;  // the gateway's start: older executions are nobody's business here
 
   // Owned instruments whose account position a first owner seeded. Before that the account books
   // none of their executions: they wait in `parked` for the seed.
-  std::bitset<kMaxInstruments> seeded;
+  FixedArray<bool> seeded{max_instruments()};
   // The orders of earlier sessions the attached strategies' stores listed, by instrument and the
   // venue's id of the order. An execution naming no client order id (a venue's trade history can
   // give the venue's id alone; Binance's does) that names one of them is that order's: after a
@@ -455,7 +456,7 @@ struct VenueRouter {
     return id.value < owner.size() ? owner[id.value] : nullptr;
   }
   [[nodiscard]] bool shared(InstrumentId id) const noexcept {
-    return id.value < kMaxInstruments && acct->shared[id.value];
+    return id.value < acct->shared.size() && acct->shared[id.value];
   }
 };
 
@@ -1087,7 +1088,7 @@ void deliver_fill(VenueRouter& v, const OrderFillMsg& raw, bool unparking) {
     if (!unparking) {
       if (v.shared(id)) {
         account_fill_shared(v, m, 0, false);
-      } else if (v.insts->contains(id) && id.value < kMaxInstruments && v.seeded[id.value]) {
+      } else if (v.insts->contains(id) && id.value < v.seeded.size() && v.seeded[id.value]) {
         account_fill(v, m);
       }
       if (std::any_of(v.parked.begin(), v.parked.end(), [&](const OrderFillMsg& p) {
@@ -1106,7 +1107,7 @@ void deliver_fill(VenueRouter& v, const OrderFillMsg& raw, bool unparking) {
   bool held = false;
   if (v.shared(id)) {
     r = route_shared_fill(v, m, replayed, held);
-  } else if (v.insts->contains(id) && id.value < kMaxInstruments && !v.seeded[id.value]) {
+  } else if (v.insts->contains(id) && id.value < v.seeded.size() && !v.seeded[id.value]) {
     // Nobody has seeded the account's position yet: it is booked, and routed, once the first
     // owner's store has (unparked at that attach).
   } else {
@@ -1388,7 +1389,7 @@ RejectReason check_order(VenueRouter& v,
                          Qty replaced_leaves,
                          std::int64_t replaced_hold,
                          std::int64_t* notional) {
-  if (inst.value >= kMaxInstruments || !r.claims[inst.value] || !v.insts->contains(inst))
+  if (inst.value >= r.claims.size() || !r.claims[inst.value] || !v.insts->contains(inst))
     return RejectReason::GatewayNotOwner;
   if (FASTMM_UNLIKELY(v.acct->tripped.load(std::memory_order_relaxed)))
     return RejectReason::GatewayAccountKilled;
@@ -2001,7 +2002,7 @@ class Gateway {
       ::close(fd);
       return;
     }
-    std::vector<std::byte> buf(gw::kMaxRequest);
+    std::vector<std::byte> buf(gw::max_request());
     const ssize_t n = ::recv(fd, buf.data(), buf.size(), 0);
     gw::AttachRequest req{};
     if (n < static_cast<ssize_t>(sizeof req)) {
@@ -2022,8 +2023,8 @@ class Gateway {
       ::close(fd);
       return;
     }
-    if (req.known_count > gw::kMaxKnownExecIds || req.claim_count > kMaxInstruments ||
-        req.position_count > kMaxInstruments || req.resume_count > kMaxVenuesConfig ||
+    if (req.known_count > gw::kMaxKnownExecIds || req.claim_count > max_instruments() ||
+        req.position_count > max_instruments() || req.resume_count > kMaxVenuesConfig ||
         req.epoch_count > gw::kMaxPastEpochs || req.order_count > gw::kMaxPastOrders ||
         static_cast<std::size_t>(n) != sizeof req + req.known_count * sizeof(gw::ExecId) +
                                            req.claim_count * sizeof(gw::InstrumentClaim) +
@@ -3057,7 +3058,7 @@ class Gateway {
       r.waker = strategy_blocks ? a.engine_waker.get() : nullptr;
       r.known = a.known[i].get();
       r.slot = *slot;
-      for (const InstrumentId inst : a.owned) r.claims.set(inst.value);
+      for (const InstrumentId inst : a.owned) r.claims[inst.value] = true;
     }
     a.slot = *slot;
     for (const InstrumentId inst : a.owned) {
@@ -3128,7 +3129,7 @@ class Gateway {
         set_account_position(v, inst, q, px);
         v.seed_from_ms[inst.value] = r.replay_from_ms;
         v.seed_known[inst.value] = a.known[i];
-        v.seeded.set(inst.value);
+        v.seeded[inst.value] = true;
       }
       // Its earlier sessions' orders by the venue's id, then whatever was kept for it: executions
       // a replay found before it attached, of its orders or of the instruments it now owns.
@@ -3265,14 +3266,14 @@ class Gateway {
   int net_page_fd_;
   std::vector<std::unique_ptr<VenueRouter>> routers_;
   std::vector<std::unique_ptr<Attachment>> atts_;
-  std::array<const Attachment*, kMaxInstruments> owner_{};
-  std::array<bool, kMaxInstruments> seeded_{};  // the account's position has started
+  FixedArray<const Attachment*> owner_{max_instruments()};
+  FixedArray<bool> seeded_{max_instruments()};  // the account's position has started
   // [engine] names by slot (Account::share), and per shared instrument the slots whose store has
   // joined the account's position.
   std::vector<std::string> slot_names_;
-  std::array<std::bitset<Account::kMaxSlots>, kMaxInstruments> share_seeded_{};
-  std::array<std::int64_t, kMaxInstruments> unexplained_logged_{};
-  std::array<std::string, kMaxInstruments> shared_logged_;
+  FixedArray<std::bitset<Account::kMaxSlots>> share_seeded_{max_instruments()};
+  FixedArray<std::int64_t> unexplained_logged_{max_instruments()};
+  FixedArray<std::string> shared_logged_{max_instruments()};
   std::array<Logged, 8> logged_{};
   std::uint32_t next_id_ = 0;
   Account& acct_;
@@ -3287,7 +3288,7 @@ class Gateway {
   std::array<std::int64_t, 5> account_logged_{};
   std::array<std::int64_t, kMaxUnderlyings> und_logged_{};
   bool account_logged_tripped_ = false;
-  std::array<std::int64_t, kMaxInstruments> qty_logged_{};
+  FixedArray<std::int64_t> qty_logged_{max_instruments()};
 };
 
 }  // namespace

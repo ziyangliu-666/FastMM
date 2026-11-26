@@ -21,7 +21,7 @@ Result<UnderlyingPlan, std::string> build_underlying_plan(const InstrumentTable&
   if (!spec.configured()) return p;
   if (spec.max_net.size() > kMaxUnderlyings)
     return fail(fmt::format("[{}.underlying]: at most {} underlyings", section, kMaxUnderlyings));
-  std::uint16_t n = 0;
+  std::uint32_t n = 0;
   for (const auto& [name, text] : spec.max_net) {
     if (name.empty() || name.size() > UnderlyingName::kCapacity)
       return fail(fmt::format("[{}.underlying.{}]: the name must be 1 to {} characters",

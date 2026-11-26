@@ -39,6 +39,7 @@
 // little: the old home stops adding, and its part drains (or the sweep carries it in one
 // transfer), so the planner follows the load as it shifts, the open's within a minute.
 #include "fastmm/core/account_pool.hpp"
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/fixed_point.hpp"
 #include "fastmm/core/instrument.hpp"
 #include "fastmm/core/strong_id.hpp"
@@ -159,7 +160,7 @@ struct PoolPlacement {
 
 struct PoolHomesPlan {
   std::array<PoolPlacement, PoolPlan::kVenues> pool{};  // by the primary's venue id
-  std::array<VenueId, kMaxInstruments> pin{};           // invalid: not pinned
+  FixedArray<VenueId> pin{max_instruments()};           // invalid: not pinned
   // Each pool's transfer lane and sweep (core/transfer_lane.hpp), by the primary's venue id.
   std::array<LaneConfig, PoolPlan::kVenues> lane{};
 
@@ -183,13 +184,12 @@ struct PoolHomesPlan {
 // What the planner reads of a running engine (Engine::pool_load; any thread). The instruments of
 // one pool in id order.
 struct PoolLoad {
-  static constexpr std::size_t kMax = kMaxInstruments;
   std::uint32_t count = 0;
-  std::array<InstrumentId, kMax> instrument{};
+  FixedArray<InstrumentId> instrument{max_instruments()};
   // New orders and replaces since the start, of the sides the instrument's home carries.
-  std::array<std::uint64_t, kMax> orders{};
-  std::array<VenueId, kMax> home{};  // invalid: none yet
-  std::array<bool, kMax> pinned{};   // a pin or an operator's move: not moved
+  FixedArray<std::uint64_t> orders{max_instruments()};
+  FixedArray<VenueId> home{max_instruments()};  // invalid: none yet
+  FixedArray<bool> pinned{max_instruments()};   // a pin or an operator's move: not moved
   PoolMembers members;
   // Each account's 10 s order limit as its connector published it (0: not known), and whether
   // it is usable (order link live, kill switch not engaged), by index in `members`.
@@ -269,16 +269,16 @@ class HomePlanner {
 
   VenueId primary_;
   PoolPlacement cfg_;
-  std::array<VenueId, kMaxInstruments> pin_{};
+  FixedArray<VenueId> pin_{max_instruments()};
   std::size_t capacity_ = 0;  // windows kept
   std::size_t filled_ = 0;
   std::size_t head_ = 0;  // the next window's index in the ring
   // counts_[slot * capacity_ + w]: an instrument's orders in window w; slots by instrument id.
   std::vector<std::uint32_t> counts_;
-  std::array<std::uint16_t, kMaxInstruments> slot_{};
+  FixedArray<std::uint32_t> slot_{max_instruments()};
   std::vector<InstrumentId> slots_;
-  std::array<std::uint64_t, kMaxInstruments> last_{};  // the cumulative orders at the last sample
-  std::array<bool, kMaxInstruments> seen_{};
+  FixedArray<std::uint64_t> last_{max_instruments()};  // the cumulative orders at the last sample
+  FixedArray<bool> seen_{max_instruments()};
   std::int64_t next_sample_ns_ = 0;
   std::int64_t next_plan_ns_ = 0;
   bool started_ = false;

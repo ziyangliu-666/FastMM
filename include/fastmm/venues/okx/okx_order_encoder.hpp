@@ -33,6 +33,7 @@
 //   GET  /api/v5/account/bills | bills-archive?instType=SWAP&type=8&begin=..[&after=..]&limit=100
 //   GET  /api/v5/account/positions?instType=SWAP (no SPOT: a spot holding is a balance)
 //   GET  /api/v5/account/config
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/instrument.hpp"
 #include "fastmm/core/messages.hpp"
 #include "fastmm/venues/feed.hpp"
@@ -185,8 +186,8 @@ class OkxOrderEncoder {
 
   const SymbolTable& symbols_;
   TdMode td_mode_;
-  std::array<std::int64_t, kMaxInstruments> codes_{};
-  std::array<bool, kMaxInstruments> spot_{};
+  FixedArray<std::int64_t> codes_{max_instruments()};
+  FixedArray<bool> spot_{max_instruments()};
 };
 
 // ---- responses -------------------------------------------------------------------------------

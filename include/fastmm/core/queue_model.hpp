@@ -311,7 +311,7 @@ class QueuePositionModel {
     o.instrument = inst;
     o.side = side;
     by_id_.insert(id, h);
-    by_inst_.set(InstBits::bucket(inst.value), h.idx);
+    by_inst_.set(by_inst_.bucket(inst.value), h.idx);
     return h;
   }
   [[nodiscard]] Handle32 find(ClientOrderId id) const noexcept {
@@ -323,7 +323,7 @@ class QueuePositionModel {
   [[nodiscard]] bool is_live(Handle32 h) const noexcept { return pool_.is_live(h); }
   void remove(Handle32 h) noexcept {
     const QueuedOrder& o = pool_.get(h);
-    by_inst_.clear(InstBits::bucket(o.instrument.value), h.idx);
+    by_inst_.clear(by_inst_.bucket(o.instrument.value), h.idx);
     by_id_.erase(o.cl_ord_id);
     pool_.free(h);
   }
@@ -540,7 +540,7 @@ class QueuePositionModel {
   }
   template <class Self, class F>
   static void visit(Self& self, InstrumentId inst, F& f) noexcept {
-    self.by_inst_.for_each(InstBits::bucket(inst.value), [&](std::uint32_t idx) {
+    self.by_inst_.for_each(self.by_inst_.bucket(inst.value), [&](std::uint32_t idx) {
       auto& o = self.pool_.get(Handle32{idx});
       if (o.instrument == inst) f(Handle32{idx}, o);
     });
@@ -548,8 +548,8 @@ class QueuePositionModel {
 
   std::int64_t conservatism_bps_;
   std::unique_ptr<Handle32[]> print_order_;  // on_trade's orders in price priority
-  using InstBits = BucketBits<kMaxQueuedOrders, 256>;
-  InstBits by_inst_;  // the orders of each instrument (of instruments equal mod 256)
+  BucketBits by_inst_{kMaxQueuedOrders,
+                      256};  // the orders of each instrument (of instruments equal mod 256)
   Pool<QueuedOrder, kMaxQueuedOrders> pool_;
   OpenHashMap<ClientOrderId, Handle32, kMaxQueuedOrders * 2> by_id_;
 };

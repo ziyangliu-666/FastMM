@@ -33,6 +33,7 @@
 // instrument, a price compare per level on its side, and a trade one step per order plus a sort
 // of those on its maker side.
 #include "fastmm/core/book/l2_book.hpp"
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/fixed_point.hpp"
 #include "fastmm/core/instrument.hpp"
 #include "fastmm/core/messages.hpp"
@@ -53,10 +54,13 @@ class QueueTracker {
  public:
   static constexpr std::uint32_t kNone = 0xFFFF'FFFFU;
 
-  explicit QueueTracker(std::int64_t conservatism_bps = 10'000)
+  // `slots`: the engine's order slots ([engine] order_slots); an order is tracked by its slot.
+  explicit QueueTracker(std::int64_t conservatism_bps = 10'000,
+                        std::size_t slots = kDefaultOrderSlots)
       : bps_(conservatism_bps < 0        ? 0
              : conservatism_bps > 10'000 ? 10'000
-                                         : conservatism_bps) {
+                                         : conservatism_bps),
+        slots_n_(slots) {
     head_.fill(kNone);
   }
 
@@ -64,11 +68,11 @@ class QueueTracker {
   [[nodiscard]] bool enabled() const noexcept { return enabled_; }
   void enable() {
     if (enabled_) return;
-    slots_ = std::make_unique<Slot[]>(kMaxOpenOrders);
-    touch_ = std::make_unique<QueueTouch[]>(kMaxInstruments);
-    tape_ = std::make_unique<TradeTape[]>(kMaxInstruments);
-    print_order_ = std::make_unique<std::uint32_t[]>(kMaxOpenOrders);
-    owed_ = std::make_unique<Owed[]>(kMaxInstruments);
+    slots_ = std::make_unique<Slot[]>(slots_n_);
+    touch_ = std::make_unique<QueueTouch[]>(head_.size());
+    tape_ = std::make_unique<TradeTape[]>(head_.size());
+    print_order_ = std::make_unique<std::uint32_t[]>(slots_n_);
+    owed_ = std::make_unique<Owed[]>(head_.size());
     enabled_ = true;
   }
   [[nodiscard]] bool any(InstrumentId id) const noexcept { return head_[id.value] != kNone; }
@@ -251,8 +255,9 @@ class QueueTracker {
   }
 
   std::int64_t bps_;
+  std::size_t slots_n_;
   bool enabled_ = false;
-  std::array<std::uint32_t, kMaxInstruments> head_{};
+  FixedArray<std::uint32_t> head_{max_instruments()};
   std::unique_ptr<Slot[]> slots_;
   std::unique_ptr<QueueTouch[]> touch_;  // the latest BookTicker per instrument, as published
   std::unique_ptr<TradeTape[]> tape_;    // trades newer than the depth book, per instrument

@@ -10,6 +10,7 @@
 // stops being live at its terminal state), so a quoting session pays a few integer operations per
 // order event and nothing per market-data event. `live` counts orders resting at the venue, which
 // is what the programmes count: an order pending cancellation is still on the book.
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/enums.hpp"
 #include "fastmm/core/instrument.hpp"
 #include "fastmm/core/time.hpp"
@@ -36,7 +37,7 @@ class QuotePresence {
  public:
   // An order of `side` started (delta +1) or stopped (delta -1) resting at the venue.
   void on_live_change(InstrumentId inst, Side side, int delta, Timestamp now) noexcept {
-    if (inst.value >= kMaxInstruments) return;
+    if (inst.value >= entries_.size()) return;
     Entry& e = entries_[inst.value];
     advance(e, now);
     std::uint32_t& live = side == Side::Buy ? e.s.live_bid : e.s.live_ask;
@@ -55,7 +56,7 @@ class QuotePresence {
   }
 
   [[nodiscard]] const QuotePresenceStats& stats(InstrumentId inst) const noexcept {
-    return entries_[inst.value < kMaxInstruments ? inst.value : 0].s;
+    return entries_[inst.value < entries_.size() ? inst.value : 0].s;
   }
 
   // Session totals: the sum over instruments that have quoted at least once.
@@ -96,7 +97,7 @@ class QuotePresence {
     }
   }
 
-  Entry entries_[kMaxInstruments];
+  FixedArray<Entry> entries_{max_instruments()};
 };
 
 }  // namespace fastmm

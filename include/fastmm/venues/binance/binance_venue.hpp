@@ -43,6 +43,7 @@
 // the outbound ring releases an instrument (UNSUBSCRIBE of its streams on the open market-data
 // connection and on every md copy, its book reported gone) or asks for it again (SUBSCRIBE, and
 // the book sync starts over with a snapshot). The connections stay up.
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/containers/open_hash_map.hpp"
 #include "fastmm/core/containers/recent_map.hpp"
 #include "fastmm/core/log.hpp"
@@ -423,7 +424,7 @@ class BinanceVenue final : public Venue, private ReconcileHooks {
   // After -1121 on the batched read, the instruments still to read one by one (the last first),
   // and those the venue no longer lists: closed, and left out of the batch from then on.
   std::vector<InstrumentId> rules_probe_;
-  std::array<bool, kMaxInstruments> delisted_{};
+  FixedArray<bool> delisted_{max_instruments()};
 
   int depth_limit_ = 1000;  // the snapshot depth in use (cfg_.depth_limit or auto_depth_limit)
   // Venue order id -> the client order id this session gave it, so an execution the trade history

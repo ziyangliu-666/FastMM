@@ -8,7 +8,7 @@
 namespace fastmm {
 
 namespace {
-constexpr std::uint16_t kNoSlot = 0xFFFF;
+constexpr std::uint32_t kNoSlot = 0xFFFF'FFFF;
 }  // namespace
 
 HomePlanner::HomePlanner(VenueId primary, const PoolPlacement& cfg, std::span<const VenueId> pins)
@@ -50,7 +50,7 @@ void HomePlanner::sample(const PoolLoad& load) {
     for (std::size_t j = 0; j < load.count && slots_.size() < kNoSlot; ++j) {
       const InstrumentId id = load.instrument[j];
       if (id.value >= slot_.size() || slot_[id.value] != kNoSlot) continue;
-      slot_[id.value] = static_cast<std::uint16_t>(slots_.size());
+      slot_[id.value] = static_cast<std::uint32_t>(slots_.size());
       slots_.push_back(id);
     }
     counts_.assign(slots_.size() * capacity_, 0);

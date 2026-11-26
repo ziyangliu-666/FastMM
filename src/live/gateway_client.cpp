@@ -154,9 +154,9 @@ std::unique_ptr<GatewayClient> GatewayClient::attach(const std::string& path,
   if (known > gw::kMaxKnownExecIds)
     return fail("the store lists " + std::to_string(known) + " trade ids to skip, more than the " +
                 std::to_string(gw::kMaxKnownExecIds) + " an attach carries");
-  if (req.instruments.size() > kMaxInstruments) return fail("too many instruments to claim");
+  if (req.instruments.size() > kInstrumentLimit) return fail("too many instruments to claim");
   const std::size_t claims = req.instruments.size();
-  if (req.positions.size() > kMaxInstruments) return fail("too many positions to report");
+  if (req.positions.size() > kInstrumentLimit) return fail("too many positions to report");
   const std::size_t positions = req.positions.size();
   const std::size_t resumes = req.resume.size();
   if (req.past_epochs.size() > gw::kMaxPastEpochs) return fail("too many past epochs to claim");
@@ -238,7 +238,9 @@ std::unique_ptr<GatewayClient> GatewayClient::attach(const std::string& path,
   const int pr = ::poll(&pfd, 1, kReplyTimeoutMs);
   if (pr == 0) return fail("the gateway did not answer the attach request");
   if (pr < 0) return fail(std::string("poll: ") + std::strerror(errno));
-  std::vector<std::byte> in(gw::kMaxDatagram);
+  // The gateway's table may be larger than this process's: room for the largest one.
+  std::vector<std::byte> in(sizeof(gw::AttachReply) + 8 * sizeof(gw::VenueInfo) +
+                            kInstrumentLimit * sizeof(Instrument));
   int fds[10];
   std::size_t nfds = 0;
   const ssize_t n = gw::recv_with_fds(c->fd_, in.data(), in.size(), fds, 10, &nfds);
@@ -275,7 +277,7 @@ std::unique_ptr<GatewayClient> GatewayClient::attach(const std::string& path,
   if (static_cast<std::size_t>(n) != need || rep.hdr.bytes != need)
     return fail("attach reply of " + std::to_string(n) + " bytes, expected " +
                 std::to_string(need));
-  if (rep.venue_count > 8 || rep.instrument_count > kMaxInstruments)
+  if (rep.venue_count > 8 || rep.instrument_count > kInstrumentLimit)
     return fail("attach reply names too many venues or instruments");
   if (c->page_ == nullptr || c->wake_count_ != rep.venue_count)
     return fail("the attach reply carries " + std::to_string(nfds) + " descriptor(s), expected " +

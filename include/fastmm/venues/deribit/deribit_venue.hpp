@@ -36,6 +36,7 @@
 // CreditBucket (matching_engine_rate / _burst, Tier 4 defaults) is empty; cancels are always
 // sent. A 10028 too_many_requests drains the bucket (the venue also drops the session).
 #include "fastmm/config/config.hpp"
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/containers/open_hash_map.hpp"
 #include "fastmm/core/seqlock.hpp"
 #include "fastmm/net/connection.hpp"
@@ -145,7 +146,7 @@ class DeribitVenue final : public Venue, private ReconcileHooks {
   // Orders the connector still keeps a shadow for (tests: a lost terminal event leaks one).
   [[nodiscard]] std::size_t shadow_count() const noexcept { return shadows_.size(); }
   [[nodiscard]] const TickSchedule& tick_schedule(InstrumentId id) const noexcept {
-    return ticks_[id.value < kMaxInstruments ? id.value : 0];
+    return ticks_[id.value < ticks_.size() ? id.value : 0];
   }
   [[nodiscard]] std::vector<std::string> private_channels() const;
   [[nodiscard]] std::int64_t clock_offset_ms() const noexcept { return clock_offset_ms_.load(); }
@@ -232,7 +233,7 @@ class DeribitVenue final : public Venue, private ReconcileHooks {
   MsgRing* outbound_ = nullptr;
   net::Reactor* reactor_ = nullptr;
 
-  std::array<TickSchedule, kMaxInstruments> ticks_{};
+  FixedArray<TickSchedule> ticks_{max_instruments()};
   std::unique_ptr<DeribitMdFeed> md_feed_;
   std::unique_ptr<DeribitPrivateParser> private_parser_;
   std::unique_ptr<DeribitOrderEncoder> encoder_;
@@ -262,8 +263,8 @@ class DeribitVenue final : public Venue, private ReconcileHooks {
   std::uint64_t snapshot_generation_ = 0;
   std::size_t snapshot_pending_ = 0;
   bool snapshot_failed_ = false;
-  std::array<Qty, kMaxInstruments> snapshot_qty_{};
-  std::array<Price, kMaxInstruments> snapshot_avg_{};
+  FixedArray<Qty> snapshot_qty_{max_instruments()};
+  FixedArray<Price> snapshot_avg_{max_instruments()};
   // The balance fetch in flight (get_account_summaries sent, not answered).
   std::uint64_t balance_generation_ = 0;
   bool balance_pending_ = false;

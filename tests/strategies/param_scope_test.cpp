@@ -59,7 +59,7 @@ TEST_CASE("strategies.scope: PerInstrument keeps a set per instrument, Shared on
   CHECK(s.params(InstrumentId{1}).levels == 3);
   CHECK(s.params(InstrumentId{2}).levels == 2);
   // An id past the table reads the shared set.
-  CHECK(s.params(InstrumentId{kMaxInstruments}).levels == 2);
+  CHECK(s.params(InstrumentId{static_cast<std::uint32_t>(max_instruments())}).levels == 2);
 
   Shared one;
   REQUIRE_FALSE(one.configure({}).has_value());

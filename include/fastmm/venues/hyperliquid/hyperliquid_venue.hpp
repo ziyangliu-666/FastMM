@@ -53,6 +53,7 @@
 // block time of their "open" on the stream minus the send time are summarised in the log once a
 // minute (latency_log_s).
 #include "fastmm/config/config.hpp"
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/containers/open_hash_map.hpp"
 #include "fastmm/core/seqlock.hpp"
 #include "fastmm/net/connection.hpp"
@@ -168,13 +169,13 @@ class HyperliquidVenue final : public Venue, private ReconcileHooks {
   [[nodiscard]] const HlMdFeed* md_feed() const noexcept { return md_feed_.get(); }
   // The asset id and szDecimals load_reference_data() found for an instrument.
   [[nodiscard]] std::uint32_t asset_of(InstrumentId id) const noexcept {
-    return id.value < kMaxInstruments ? assets_[id.value].asset : 0;
+    return id.value < assets_.size() ? assets_[id.value].asset : 0;
   }
   [[nodiscard]] int sz_decimals_of(InstrumentId id) const noexcept {
-    return id.value < kMaxInstruments ? assets_[id.value].sz_decimals : 0;
+    return id.value < assets_.size() ? assets_[id.value].sz_decimals : 0;
   }
   [[nodiscard]] std::string_view coin_of(InstrumentId id) const noexcept {
-    return id.value < kMaxInstruments ? std::string_view(coins_[id.value]) : std::string_view{};
+    return id.value < assets_.size() ? std::string_view(coins_[id.value]) : std::string_view{};
   }
 
   // For tests and the probe tool: the asset table without the network.
@@ -321,8 +322,8 @@ class HyperliquidVenue final : public Venue, private ReconcileHooks {
     int sz_decimals = 0;
     bool known = false;
   };
-  std::array<AssetSpec, kMaxInstruments> assets_{};
-  std::array<std::string, kMaxInstruments> coins_{};
+  FixedArray<AssetSpec> assets_{max_instruments()};
+  FixedArray<std::string> coins_{max_instruments()};
   std::vector<std::string> dexes_;  // the dexes of the subscribed instruments ("" = main)
 
   std::unique_ptr<HlMdFeed> md_feed_;

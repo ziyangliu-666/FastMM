@@ -8,7 +8,8 @@
 #include "../venues/venue_test_util.hpp"
 #include "alloc_counter.hpp"
 
-#include "fastmm/venues/alpaca/alpaca_md.hpp"
+#include "fastmm//venues/alpaca/alpaca_md.hpp"
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/venues/alpaca/alpaca_rest.hpp"
 #include "fastmm/venues/binance/binance_auth.hpp"
 #include "fastmm/venues/binance/binance_md_parser.hpp"
@@ -96,7 +97,7 @@ void check_decoder_noalloc(Parser& parser, const std::vector<PaddedJson>& in) {
 struct DeribitUniverse {
   InstrumentTable instruments;
   SymbolTable symbols;
-  std::array<deribit::TickSchedule, kMaxInstruments> ticks{};
+  FixedArray<deribit::TickSchedule> ticks{max_instruments()};
   DeribitUniverse() {
     Instrument call = make_instrument("BTC-15SEP26-77000-C", 2, "BTC", "BTC");
     call.asset_class = AssetClass::Option;

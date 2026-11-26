@@ -33,7 +33,7 @@ void BybitMdParser::reset_tickers() noexcept {
 }
 
 void BybitMdParser::set_funding_interval(InstrumentId inst, Duration interval) noexcept {
-  if (inst.value < kMaxInstruments) ref_interval_[inst.value] = interval;
+  if (inst.value < ref_interval_.size()) ref_interval_[inst.value] = interval;
 }
 
 namespace {

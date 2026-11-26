@@ -17,6 +17,7 @@
 // something changed), never more than 3.4 s apart.
 // A book gap re-subscribes only that book channel: public/unsubscribe then public/subscribe, after
 // which the venue sends a new snapshot.
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/log.hpp"
 #include "fastmm/core/time.hpp"
 #include "fastmm/venues/deribit/deribit_book_sync.hpp"
@@ -79,9 +80,8 @@ class DeribitMdFeed {
   }
 
   bool add_instrument(InstrumentId id) {
-    if (!symbols_.contains(id) || id.value >= kMaxInstruments || index_[id.value] >= 0)
-      return false;
-    index_[id.value] = static_cast<std::int16_t>(syncs_.size());
+    if (!symbols_.contains(id) || id.value >= index_.size() || index_[id.value] >= 0) return false;
+    index_[id.value] = static_cast<std::int32_t>(syncs_.size());
     syncs_.push_back(
         std::make_unique<DeribitBookSync>(id, venue_, sink_, requester_, min_interval_));
     syncs_.back()->set_log_names(log_name_, symbols_.venue_symbol(id));
@@ -188,7 +188,7 @@ class DeribitMdFeed {
   [[nodiscard]] const MdDecodeResult& last() const noexcept { return last_; }
 
   [[nodiscard]] DeribitBookSync* sync(InstrumentId id) noexcept {
-    if (id.value >= kMaxInstruments || index_[id.value] < 0) return nullptr;
+    if (id.value >= index_.size() || index_[id.value] < 0) return nullptr;
     return syncs_[static_cast<std::size_t>(index_[id.value])].get();
   }
   [[nodiscard]] std::uint32_t synced_count() const noexcept {
@@ -257,7 +257,7 @@ class DeribitMdFeed {
   MdIntervals intervals_;
   std::int64_t min_interval_;
   DeribitMdParser parser_;
-  std::array<std::int16_t, kMaxInstruments> index_{};
+  FixedArray<std::int32_t> index_{max_instruments()};
   std::vector<std::unique_ptr<DeribitBookSync>> syncs_;
   std::vector<InstrumentId> ids_;
   std::vector<std::string> payloads_;

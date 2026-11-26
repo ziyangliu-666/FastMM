@@ -30,6 +30,7 @@
 //
 // Hot path: z is a counter, h a table of 101 entries, the price a few multiply-adds. The yield
 // estimates decay and the day prices are fitted once a minute (tick()). No allocation.
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/enums.hpp"
 #include "fastmm/core/instrument.hpp"
 #include "fastmm/core/order.hpp"
@@ -316,7 +317,7 @@ class CapacityPrice {
     }
     all_.note_sent();
     on_request(primary, now_ns);
-    if (id.value < kMaxInstruments && notional > 0.0) {
+    if (id.value < refused_.size() && notional > 0.0) {
       Yield& c = cell(id, side, notional);
       c.placed += notional;
       c.n += 1.0;
@@ -351,7 +352,7 @@ class CapacityPrice {
         credited_ = true;
       }
     }
-    if (id.value < kMaxInstruments && order_notional > 0.0 && fill_notional > 0.0) {
+    if (id.value < refused_.size() && order_notional > 0.0 && fill_notional > 0.0) {
       cell(id, side, order_notional).filled += fill_notional;
       class_[static_cast<std::size_t>(class_of(order_notional))].filled += fill_notional;
       total_.filled += fill_notional;
@@ -392,7 +393,7 @@ class CapacityPrice {
 
   // The learned value of a quote of `notional` on (id, side), quote currency.
   [[nodiscard]] double learned_value(InstrumentId id, Side side, double notional) const noexcept {
-    if (!(notional > 0.0) || id.value >= kMaxInstruments) return 0.0;
+    if (!(notional > 0.0) || id.value >= refused_.size()) return 0.0;
     const int c = class_of(notional);
     const double global = shrink(total_, kPriorYield);
     const double cls = shrink(class_[static_cast<std::size_t>(c)], global);
@@ -415,7 +416,7 @@ class CapacityPrice {
               std::int64_t now_ns = 0) noexcept {
     if (value != value) value = std::numeric_limits<double>::infinity();  // unpriced
     const bool pass = !(value < price);
-    if (!pass && enforced && id.value < kMaxInstruments) {
+    if (!pass && enforced && id.value < refused_.size()) {
       std::int64_t& last = refused_[id.value][static_cast<std::size_t>(side)];
       const std::int64_t w = (now_ns / window_ns_) + 1;
       if (last == w) return false;
@@ -562,11 +563,12 @@ class CapacityPrice {
   std::array<AccountState, kMaxVenues> acct_{};
   std::array<Window, kMaxVenues> weight_{};  // by pool primary
   CapacityDayPrice all_{};
-  Yield cells_[kMaxInstruments][2][kClasses] = {};
+  FixedArray<std::array<std::array<Yield, kClasses>, 2>> cells_{max_instruments()};
   std::array<Yield, kClasses> class_{};
   Yield total_{};
   CapacityMinute totals_{};
-  std::int64_t refused_[kMaxInstruments][2] = {};  // 1 + the window of the last refusal
+  FixedArray<std::array<std::int64_t, 2>> refused_{
+      max_instruments()};  // 1 + the window of the last refusal
   std::int64_t recheck_ns_ = 0;
   bool credited_ = false;
   std::int64_t tick_ns_ = 0;
