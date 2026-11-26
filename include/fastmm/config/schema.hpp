@@ -440,6 +440,13 @@ inline constexpr KeySpec kConfigSchema[] = {
      "orders the engine holds open at once, 64 to 1048576; an order past them is refused "
      "(PoolExhausted) (default 4096)"},
     {"engine",
+     "expiry_pull_s",
+     KeyType::Int,
+     false,
+     "how long before an instrument's expiry the engine retires it: reduce-only, the orders that "
+     "add cancelled, its tier known once nothing is left; past the expiry it is gone, s of "
+     "engine time (default 0: off)"},
+    {"engine",
      "max_instruments",
      KeyType::Int,
      false,

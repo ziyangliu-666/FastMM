@@ -178,6 +178,12 @@ struct EngineStats {
   std::uint64_t listings = 0;
   std::uint64_t listings_refused = 0;
   std::uint64_t tier_changes = 0;
+  // Retires begun (StrategyContext::retire, fastmm-ctl universe retire, an expiry) and done,
+  // instruments pulled for their expiry ([engine] expiry_pull_s) and gone past it.
+  std::uint64_t retires = 0;
+  std::uint64_t retired = 0;
+  std::uint64_t expiries = 0;
+  std::uint64_t instruments_gone = 0;
   std::uint64_t home_changes = 0;      // pool homes changed (ControlCommand::PoolHome)
   std::uint64_t home_unavailable = 0;  // orders refused HomeUnavailable
   std::uint64_t home_spills = 0;       // adding orders spill = "busy" sent off their home
@@ -232,6 +238,10 @@ class Engine {
   // [engine] md_on_demand: which instruments' market data is needed, every kMdDemandPeriod.
   static constexpr std::uint8_t kMdDemandTimer = 10;
   static constexpr Duration kMdDemandPeriod = seconds(1);
+  // The instruments' expiries and retires (life_tick): at the next expiry edge, and every
+  // kRetirePeriod while a retire runs.
+  static constexpr std::uint8_t kLifeTimer = 11;
+  static constexpr Duration kRetirePeriod = milliseconds(250);
 
   Engine(const EngineConfig& cfg,
          const InstrumentTable& instruments,
@@ -509,6 +519,14 @@ class Engine {
       md_since_.fill(now_.ns);
       arm_md_timer();
     }
+    if (cfg_.expiry_pull.ns > 0) {
+      for (const Instrument& inst : instruments_) {
+        if (inst.expiry_ns > 0) {
+          arm_life_timer(now_);
+          break;
+        }
+      }
+    }
     flush_out();
     unlatch_clock();
     hide_own_all();
@@ -649,6 +667,19 @@ class Engine {
   // How many instruments the table may hold, the configured ones and those listed while the
   // session runs.
   [[nodiscard]] std::size_t max_listed() const noexcept { return list_cap_; }
+  // StrategyContext::admit and retire (admit_instrument, retire_instrument).
+  bool admit(InstrumentId id, Tier to) noexcept { return admit_instrument(id, to, false); }
+  bool retire(InstrumentId id) noexcept { return retire_instrument(id); }
+  [[nodiscard]] bool retiring(InstrumentId id) const noexcept {
+    return instruments_.contains(id) && (life_[id.value] & kLifeRetiring) != 0;
+  }
+  [[nodiscard]] bool gone(InstrumentId id) const noexcept {
+    return instruments_.contains(id) && (life_[id.value] & kLifeGone) != 0;
+  }
+  // The instrument's group in [risk.underlying], -1 for none.
+  [[nodiscard]] int underlying_of(InstrumentId id) const noexcept {
+    return instruments_.contains(id) ? cfg_.underlying.underlying_of(id) : -1;
+  }
   [[nodiscard]] const Position& position(InstrumentId id) const noexcept {
     return positions_.get(id);
   }
@@ -1610,6 +1641,8 @@ class Engine {
       flow_tick();  // replay of the base flows' look
     } else if (t.engine == kMdDemandTimer) {
       md_demand_tick();  // replay of the market-data demand's look
+    } else if (t.engine == kLifeTimer) {
+      life_tick();  // replay of the instruments' life
     } else if (t.engine != 0) {
       check_param_age();  // replay of the engine's max_param_age timer
     } else {
@@ -2008,6 +2041,12 @@ class Engine {
       }
     }
     if constexpr (has_hook(Hook::InstrumentRules)) strategy_.on_instrument_rules(ctx_, id, m);
+    if (was_trading != inst.trading()) {
+      notify_instrument(
+          id,
+          inst.trading() ? InstrumentEvent::Kind::Resumed : InstrumentEvent::Kind::Halted,
+          tier_[id.value]);
+    }
     flush_out();
   }
 
@@ -2031,7 +2070,7 @@ class Engine {
                       venue_name(m.hdr.venue),
                       m.symbol.view(),
                       have->id.value);
-      set_tier(have->id, tier);
+      static_cast<void>(admit_instrument(have->id, tier, /*notify=*/true));
       return;
     }
     if (!listing_room()) {
@@ -2132,6 +2171,7 @@ class Engine {
     }
     md_want_[i] = true;
     md_since_[i] = now_.ns;
+    if (cfg_.expiry_pull.ns > 0 && inst.expiry_ns > 0) arm_life_timer(now_);
     interest_changed(id);
     ++stats_.listings;
     if (!session) {
@@ -2182,9 +2222,10 @@ class Engine {
     flush_out();
   }
 
-  // ControlCommand::SetTier. Below Quoted the instrument's quotes are pulled and new orders
-  // refused (a flatten still goes); its market data follows the tier (md_level_for).
-  void set_tier(InstrumentId id, Tier to) noexcept {
+  // The instrument's tier from now on. Below Quoted its quotes are pulled and new orders refused (a
+  // flatten still goes); its market data follows the tier (md_level_for). `notify`: the strategy
+  // hears of it (on_instrument TierChanged); its own ctx.admit does not.
+  void set_tier(InstrumentId id, Tier to, bool notify = true) noexcept {
     if (!instruments_.contains(id) || tier_[id.value] == to) return;
     const Tier from = tier_[id.value];
     const std::size_t i = id.value;
@@ -2204,10 +2245,169 @@ class Engine {
       md_since_[i] = now_.ns;
       md_demand(id, want);
     }
+    if (notify) notify_instrument(id, InstrumentEvent::Kind::TierChanged, from);
+    flush_out();
+  }
+
+  // ---- admit, retire and expiry (StrategyContext::admit, retire; [engine] expiry_pull_s) --------
+  // The instrument takes `to` as its tier (set_tier); a retire in progress ends there, its
+  // reduce-only lifted. False for an id not in the table, and for one expiring or gone.
+  bool admit_instrument(InstrumentId id, Tier to, bool notify) noexcept {
+    if (!instruments_.contains(id)) return false;
+    const std::size_t i = id.value;
+    if ((life_[i] & (kLifeExpiring | kLifeGone)) != 0) {
+      FASTMM_LOG_WARN("{}: not admitted ({}): it is {}",
+                      instruments_.get(id).symbol.view(),
+                      to_string(to),
+                      (life_[i] & kLifeGone) != 0 ? "gone" : "expiring");
+      return false;
+    }
+    if ((life_[i] & kLifeRetiring) != 0) {
+      life_[i] &= static_cast<std::uint8_t>(~kLifeRetiring);
+      --retiring_;
+      closed_[i] = static_cast<std::uint8_t>((closed_[i] & ~kClosedTier) |
+                                             (tier_[i] == Tier::Quoted ? 0 : kClosedTier));
+      refresh_reduce_only();
+      FASTMM_LOG_INFO("{}: retire called off", instruments_.get(id).symbol.view());
+    }
+    set_tier(id, to, notify);
+    return true;
+  }
+  // Retires the instrument: reduce-only holds it and its working orders that add to the position
+  // go (both sides when flat). Orders that reduce the position still go whatever its tier, so the
+  // strategy (or fastmm-ctl flatten) works it off. Once it has no position left to trade (none, or
+  // less than the venue's minimum) and no order open, its tier is Known and on_instrument(Retired)
+  // runs; past its expiry, on_instrument(Gone) follows. False for an id not in the table or gone.
+  bool retire_instrument(InstrumentId id) noexcept {
+    if (!instruments_.contains(id)) return false;
+    const std::size_t i = id.value;
+    if ((life_[i] & kLifeGone) != 0) return false;
+    if ((life_[i] & kLifeRetiring) != 0) return true;
+    const Instrument& inst = instruments_.get(id);
+    life_[i] |= kLifeRetiring;
+    ++retiring_;
+    ++stats_.retires;
+    closed_[i] &= static_cast<std::uint8_t>(~kClosedTier);
+    refresh_reduce_only();
+    FASTMM_LOG_INFO("{}:{} retiring ({}): reduce-only, position {}",
+                    venue_name(inst.venue),
+                    inst.symbol.view(),
+                    to_string(tier_[i]),
+                    positions_.get(id).qty);
+    cancel_adding(id);
+    // The look that ends it runs after this event, so the strategy hears of it from a hook of its
+    // own (on_timer's place), never from inside the call that asked.
+    arm_life_timer(now_);
+    return true;
+  }
+  // Cancels the instrument's working orders that take its position away from zero (both sides
+  // when flat); one already cancelling is left.
+  void cancel_adding(InstrumentId id) noexcept {
+    enter_api();
+    HandleLists::List handles = handle_lists_.take();
+    oms_.for_each_open_order(id, [&](Handle<Order> h, const Order& o) {
+      if (o.is_working() && adds(id, o.side)) static_cast<void>(handles.push_back(h));
+    });
+    for (Handle<Order> h : handles) static_cast<void>(submit_cancel(h));
+    flush_out();
+  }
+  // Nothing of the instrument left to trade: no order open, and no position or less than the
+  // venue's minimum (no order could move it).
+  [[nodiscard]] bool retire_done(const Instrument& inst) const noexcept {
+    if (oms_.open_count(inst.id) != 0) return false;
+    const Qty q = positions_.get(inst.id).qty.abs();
+    return q.is_zero() || !inst.valid_qty(inst.round_qty(q));
+  }
+  void finish_retire(InstrumentId id) noexcept {
+    const std::size_t i = id.value;
+    const Instrument& inst = instruments_.get(id);
+    life_[i] &= static_cast<std::uint8_t>(~kLifeRetiring);
+    --retiring_;
+    ++stats_.retired;
+    const Tier from = tier_[i];
+    tier_[i] = Tier::Known;
+    closed_[i] |= kClosedTier;
+    refresh_reduce_only();
+    if (from != Tier::Known) ++stats_.tier_changes;
+    arm_md_timer();
+    if (const MdLevel want = md_level_for(inst); want != md_level_[i]) {
+      md_since_[i] = now_.ns;
+      md_demand(id, want);
+    }
+    FASTMM_LOG_INFO("{}:{} retired: {} -> known, position {}",
+                    venue_name(inst.venue),
+                    inst.symbol.view(),
+                    to_string(from),
+                    positions_.get(id).qty);
+    notify_instrument(id, InstrumentEvent::Kind::Retired, from);
+    if ((life_[i] & (kLifeExpired | kLifeRetiring)) == kLifeExpired) mark_gone(id);
+  }
+  void mark_gone(InstrumentId id) noexcept {
+    life_[id.value] |= kLifeGone;
+    ++stats_.instruments_gone;
+    FASTMM_LOG_INFO("{}: gone (past its expiry)", instruments_.get(id).symbol.view());
+    notify_instrument(id, InstrumentEvent::Kind::Gone, tier_[id.value]);
+  }
+  void notify_instrument(InstrumentId id, InstrumentEvent::Kind kind, Tier from) noexcept {
     if constexpr (has_hook(Hook::Listing)) {
       strategy_.on_instrument(
-          ctx_, id, InstrumentEvent{InstrumentEvent::Kind::TierChanged, to, from});
+          ctx_, id, InstrumentEvent{kind, tier_[id.value], from, instruments_.get(id).status});
     }
+  }
+  // The life timer: once at `at`, or sooner where it is set already. One timer serves the expiries
+  // and the retires (life_tick).
+  void arm_life_timer(Timestamp at) noexcept {
+    if (life_timer_.valid() && life_at_ <= at) return;
+    if (life_timer_.valid()) static_cast<void>(timers_.cancel(life_timer_));
+    life_at_ = at;
+    // An invalid id (timer pool full) leaves the look to the next arm.
+    life_timer_ = timers_.add(now_, Duration{std::max<std::int64_t>(at.ns - now_.ns, 0)}, false);
+  }
+  // The instruments' life, at the life timer: expiries pulled and passed ([engine] expiry_pull_s),
+  // retires done. Re-arms for the next expiry edge, and every kRetirePeriod while a retire runs.
+  void life_tick() noexcept {
+    life_timer_ = TimerId{};  // a one-shot timer is freed once it has fired
+    life_at_ = Timestamp::max();
+    const std::int64_t pull = cfg_.expiry_pull.ns;
+    std::int64_t next = std::numeric_limits<std::int64_t>::max();
+    for (const Instrument& inst : instruments_) {
+      const std::size_t i = inst.id.value;
+      if (i >= inst_cap_ || (life_[i] & kLifeGone) != 0) continue;
+      if (pull > 0 && inst.expiry_ns > 0) {
+        const std::int64_t pull_at = inst.expiry_ns - pull;
+        if ((life_[i] & kLifeExpiring) == 0) {
+          if (now_.ns >= pull_at) {
+            life_[i] |= kLifeExpiring;
+            ++stats_.expiries;
+            FASTMM_LOG_INFO("{}: expires in {} s: retiring it",
+                            inst.symbol.view(),
+                            (inst.expiry_ns - now_.ns) / 1'000'000'000);
+            notify_instrument(inst.id, InstrumentEvent::Kind::Expiring, tier_[i]);
+            static_cast<void>(retire_instrument(inst.id));
+          } else {
+            next = std::min(next, pull_at);
+          }
+        }
+        if ((life_[i] & kLifeExpired) == 0) {
+          if (now_.ns >= inst.expiry_ns) {
+            life_[i] |= kLifeExpired;
+          } else {
+            next = std::min(next, inst.expiry_ns);
+          }
+        }
+      }
+      if ((life_[i] & kLifeRetiring) != 0) {
+        if (retire_done(inst)) {
+          finish_retire(inst.id);
+        } else {
+          cancel_adding(inst.id);  // an order that reduced may add now the position is gone
+        }
+      } else if ((life_[i] & (kLifeExpired | kLifeGone)) == kLifeExpired) {
+        mark_gone(inst.id);
+      }
+    }
+    if (retiring_ > 0) next = std::min(next, now_.ns + kRetirePeriod.ns);
+    if (next != std::numeric_limits<std::int64_t>::max()) arm_life_timer(Timestamp{next});
     flush_out();
   }
 
@@ -3592,7 +3792,11 @@ class Engine {
         break;
       case ControlCommand::SetTier:
         if (c.arg <= static_cast<std::uint64_t>(Tier::Quoted))
-          set_tier(c.hdr.instrument, static_cast<Tier>(c.arg));
+          static_cast<void>(
+              admit_instrument(c.hdr.instrument, static_cast<Tier>(c.arg), /*notify=*/true));
+        break;
+      case ControlCommand::Retire:
+        static_cast<void>(retire_instrument(c.hdr.instrument));
         break;
       case ControlCommand::ResetLossBudget:
         reset_loss_budget();
@@ -3888,7 +4092,8 @@ class Engine {
     for (const Instrument& inst : instruments_) {
       if (inst.id.value >= inst_cap_) continue;
       const bool held = ro_session_ || (ro_venues_ & venue_mask(inst.venue)) != 0 ||
-                        ro_inst_[inst.id.value] || win_ro_[inst.id.value];
+                        ro_inst_[inst.id.value] || win_ro_[inst.id.value] ||
+                        (life_[inst.id.value] & kLifeRetiring) != 0;
       reduce_only_[inst.id.value] = held;
       ro_count_ += held ? 1U : 0U;
     }
@@ -4319,8 +4524,9 @@ class Engine {
     const bool flow_timer = flow_timer_.valid() && id == flow_timer_;
     const bool window_timer = window_timer_.valid() && id == window_timer_;
     const bool md_timer = md_timer_.valid() && id == md_timer_;
+    const bool life_timer = life_timer_.valid() && id == life_timer_;
     const bool engine_timer = ack_timer || flatten_timer || state_timer || checkpoint_timer ||
-                              sweep_timer || flow_timer || window_timer || md_timer ||
+                              sweep_timer || flow_timer || window_timer || md_timer || life_timer ||
                               (param_timer_.valid() && id == param_timer_);
     // Journal a synthetic TimerMsg so replay reproduces the strategy's timer calls.
     if (journal_.enabled()) {
@@ -4335,6 +4541,7 @@ class Engine {
                  : flow_timer       ? kFlowTimer
                  : window_timer     ? kWindowTimer
                  : md_timer         ? kMdDemandTimer
+                 : life_timer       ? kLifeTimer
                  : engine_timer     ? 1
                                     : 0;
       t.user_data = user_data;
@@ -4373,6 +4580,8 @@ class Engine {
       flow_tick();
     } else if (md_timer) {
       md_demand_tick();
+    } else if (life_timer) {
+      life_tick();
     } else if (engine_timer) {
       param_timer_ = TimerId{};  // a one-shot timer is freed once it has fired
       flush_out();
@@ -7211,6 +7420,17 @@ class Engine {
   FixedArray<MdLevel> md_level_{inst_cap_, MdLevel::Full};  // what the venue was last asked for
   // Each instrument's tier (Tier): Quoted for the configured ones.
   FixedArray<Tier> tier_{inst_cap_, Tier::Quoted};
+  // Where each instrument is in its life (admit, retire, life_tick). kLifeRetiring: a retire runs;
+  // kLifeExpiring: [engine] expiry_pull_s before its expiry has come; kLifeExpired: its expiry has;
+  // kLifeGone: past its expiry and retired.
+  static constexpr std::uint8_t kLifeRetiring = 1;
+  static constexpr std::uint8_t kLifeExpiring = 2;
+  static constexpr std::uint8_t kLifeExpired = 4;
+  static constexpr std::uint8_t kLifeGone = 8;
+  FixedArray<std::uint8_t> life_{inst_cap_};
+  std::uint32_t retiring_ = 0;  // instruments with kLifeRetiring
+  TimerId life_timer_{};
+  Timestamp life_at_ = Timestamp::max();  // when life_timer_ fires
   FixedArray<std::int64_t> md_since_{inst_cap_};
   // Intents and notices for the transfer worker (core/transfer_worker.hpp).
   std::unique_ptr<SpscRing<LaneIntent, kLaneRing>> lane_out_;
