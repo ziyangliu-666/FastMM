@@ -71,8 +71,8 @@ The engine reserves all its memory before the first event and touches each slot 
 
 | Reserved | Capacity |
 |---|---|
-| open orders | 4,096 |
-| instruments: books, positions, risk state | 256 |
+| open orders | 4,096, `[engine] order_slots` |
+| instruments: books, positions, risk state | the instrument table, at least 256 |
 | orders sent per event | 32 |
 | market-data ring per venue | 4 MiB, `[engine] md_ring_bytes` |
 | order-event ring per venue | 1 MiB, `[engine] order_ring_bytes` |
