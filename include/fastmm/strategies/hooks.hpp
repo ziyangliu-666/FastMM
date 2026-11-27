@@ -85,16 +85,52 @@ struct RiskReject {
   Timestamp time;
 };
 
-// What changed about an instrument of the table (on_instrument).
+// What changed about an instrument of the table (on_instrument). `tier` is its tier after the event
+// and `from` before it; `status` its trading status.
 //   Listed       it joined the table while the session ran (fastmm-ctl universe add); `tier` is
 //                the tier it starts at. ctx.instrument(id) has its rules.
-//   TierChanged  its tier is `tier` now, `from` before (fastmm-ctl universe tier)
+//   TierChanged  an operator changed its tier (fastmm-ctl universe tier). The strategy's own
+//                ctx.admit is not reported back.
+//   Halted       the venue stopped trading it (TradingStatus Halted or Closed); nothing is sent for
+//                it until Resumed
+//   Resumed      the venue trades it again
+//   Expiring     [engine] expiry_pull_s before its expiry: the engine retires it (ctx.retire)
+//   Retired      a retire is done: no position left to trade and no order open; its tier is Known
+//   Gone         past its expiry and retired: it keeps its id, and ctx.admit refuses it
 struct InstrumentEvent {
-  enum class Kind : std::uint8_t { Listed = 0, TierChanged = 1 };
+  enum class Kind : std::uint8_t {
+    Listed = 0,
+    TierChanged = 1,
+    Halted = 2,
+    Resumed = 3,
+    Expiring = 4,
+    Retired = 5,
+    Gone = 6,
+  };
   Kind kind = Kind::Listed;
   Tier tier = Tier::Quoted;
   Tier from = Tier::Known;
+  TradingStatus status = TradingStatus::Trading;
 };
+[[nodiscard]] constexpr std::string_view to_string(InstrumentEvent::Kind k) noexcept {
+  switch (k) {
+    case InstrumentEvent::Kind::Listed:
+      return "listed";
+    case InstrumentEvent::Kind::TierChanged:
+      return "tier";
+    case InstrumentEvent::Kind::Halted:
+      return "halted";
+    case InstrumentEvent::Kind::Resumed:
+      return "resumed";
+    case InstrumentEvent::Kind::Expiring:
+      return "expiring";
+    case InstrumentEvent::Kind::Retired:
+      return "retired";
+    case InstrumentEvent::Kind::Gone:
+      return "gone";
+  }
+  return "?";
+}
 
 // The hook table. X(Enum, name, word, (parameters), (arguments), "expected signature"). The
 // parameters name the engine's call; `Ctx` and `Book` are the engine's context and book types.

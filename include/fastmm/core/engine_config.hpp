@@ -109,6 +109,10 @@ struct EngineConfig {
   // per-instrument state for each from the start; 0, or no more than the configured ones, lists
   // none.
   std::size_t max_instruments = 0;
+  // [engine] expiry_pull_s: how long before an instrument's expiry (Instrument::expiry_ns) the
+  // engine retires it (InstrumentEvent::Expiring); once past its expiry and retired it is Gone.
+  // 0: expiries are left to the strategy.
+  Duration expiry_pull{};
   Duration md_release = seconds(60);
   // [engine] queue_conservatism (a backtest: [backtest] queue_conservatism), in bps of 1: how much
   // of a level's shrink ahead of our order the queue estimate (StrategyContext::queue_ahead)

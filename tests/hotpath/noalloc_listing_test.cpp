@@ -127,3 +127,49 @@ TEST_CASE("hotpath.noalloc: listing an instrument and changing its tier") {
   CHECK(engine->stats().listings == 2);
   CHECK(engine->stats().orders_sent >= 2);
 }
+
+TEST_CASE("hotpath.noalloc: retiring an instrument and admitting it again") {
+  InstrumentTable table;
+  REQUIRE(table.add(spot("BTCUSDT")));
+  REQUIRE(table.add(spot("ETHUSDT")));
+  EngineConfig cfg;
+  cfg.fees = FeeTable::from_bps(0, 0);
+  cfg.risk.max_open_orders = 100;
+  cfg.max_instruments = 4;
+  SimClock clock{Timestamp{seconds(1'700'000'000).ns}};
+  Sink transport;
+  InlineFeed feed{1 << 20};
+  Quoter strategy;
+  using E = Engine<Quoter, SimClock, Sink, InlineFeed>;
+  auto engine = std::make_unique<E>(cfg, table, clock, transport, feed, strategy);
+  engine->warm_up();
+  engine->start();
+  const auto drain = [&] {
+    while (engine->step() > 0) {
+    }
+  };
+  const auto retire_and_admit = [&](InstrumentId id) {
+    auto& ctx = engine->context();
+    CHECK(ctx.retire(id));
+    clock.advance(milliseconds(300));
+    drain();
+    CHECK(ctx.tier(id) == Tier::Known);
+    CHECK(ctx.admit(id, Tier::Quoted));
+    ControlMsg m{};
+    init_header(m, EventType::Control, id, VenueId{0});
+    m.command = ControlCommand::Retire;
+    m.hdr.recv_ts = clock.now();
+    REQUIRE(feed.push(m.hdr));
+    drain();
+    clock.advance(milliseconds(300));
+    drain();
+    CHECK(ctx.tier(id) == Tier::Known);
+  };
+  retire_and_admit(InstrumentId{0});  // warm
+  {
+    NoAllocScope guard;
+    retire_and_admit(InstrumentId{1});
+    CHECK(guard.allocations_so_far() == 0);
+  }
+  CHECK(engine->stats().retired == 4);
+}

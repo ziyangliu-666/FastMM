@@ -618,8 +618,11 @@ enum class ControlCommand : std::uint8_t {
   // under that id; the venue takes it in (order path, market data at the level MdDemand asks for).
   // The engine ignores it as an input.
   InstrumentListed = 22,
-  // Operator -> engine (hdr.instrument, arg: the Tier): the instrument's tier from now on.
+  // Operator -> engine (hdr.instrument, arg: the Tier): the instrument's tier from now on, as
+  // StrategyContext::admit (a retire in progress ends; an instrument expiring or gone refuses).
   SetTier = 23,
+  // Operator -> engine (hdr.instrument): retire the instrument, as StrategyContext::retire.
+  Retire = 24,
 };
 [[nodiscard]] constexpr std::string_view to_string(ControlCommand c) noexcept {
   switch (c) {
@@ -671,6 +674,8 @@ enum class ControlCommand : std::uint8_t {
       return "InstrumentListed";
     case ControlCommand::SetTier:
       return "SetTier";
+    case ControlCommand::Retire:
+      return "Retire";
   }
   return "?";
 }

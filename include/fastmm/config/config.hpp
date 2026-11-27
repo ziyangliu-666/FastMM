@@ -166,6 +166,9 @@ struct EngineSection {
   // Instruments the session holds, those listed while it runs included (EngineConfig::
   // max_instruments); 0: the configured ones.
   std::int64_t max_instruments = 0;
+  // Seconds before an instrument's expiry that the engine retires it (EngineConfig::expiry_pull);
+  // 0: off.
+  std::int64_t expiry_pull_s = 0;
 };
 
 struct FeesSection {

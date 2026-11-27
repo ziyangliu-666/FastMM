@@ -107,7 +107,7 @@ CONTROL_COMMANDS = ("Stop", "PullQuotes", "ResumeQuotes", "TripKill", "ResetKill
                     "FlushStats", "RecalibrateTsc", "TripVenueKill", "Flatten", "SetLimits",
                     "Reconcile", "SetUnderlyingLimit", "TakeOver", "Transfer", "ResetLossBudget",
                     "ReduceOnly", "PoolHome", "PoolSweep", "BaseFlow", "MdDemand",
-                    "ListInstrument", "InstrumentListed", "SetTier")
+                    "ListInstrument", "InstrumentListed", "SetTier", "Retire")
 TIERS = ("known", "watched", "quoted")
 MD_LEVELS = {0: "none", 1: "full", 2: "top"}  # ControlCommand::MdDemand's arg
 # HomeSource (include/fastmm/core/pool_homes.hpp).
@@ -119,7 +119,7 @@ TREASURY_EVENTS = ("planned", "sent", "done", "failed", "timed_out", "reserve", 
 SWEEP_ARGS = ("off", "on", "pause", "now")
 TRANSFER_STATES = ("pending", "done", "failed", "not_found", "unknown")
 ENGINE_TIMERS = {1: "max_param_age", 2: "ack sweep", 3: "flatten", 7: "pool sweep", 8: "base flows",
-                 9: "windows", 10: "md demand"}
+                 9: "windows", 10: "md demand", 11: "instrument life"}
 
 
 def fill_fields(body: bytes) -> dict:
