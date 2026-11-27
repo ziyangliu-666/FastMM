@@ -54,6 +54,9 @@ class PaperVenue final : public venues::Venue {
     return inner_->load_reference_data(instruments);
   }
   bool refresh_rules() override { return inner_->refresh_rules(); }
+  void set_universe(std::vector<UniverseRule> rules) override {
+    inner_->set_universe(std::move(rules));
+  }
   Result<std::vector<venues::VenueFee>, std::string> account_fees(
       const InstrumentTable& instruments) override {
     return inner_->account_fees(instruments);

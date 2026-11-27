@@ -92,8 +92,9 @@ void PaperVenue::handle(const EventHeader& h) {
     reconcile_snapshot();
     return;
   }
-  // The market data is the connector's: it follows the engine's demand as it would live.
-  if (venues::is_md_demand(h)) {
+  // The market data and the instrument list are the connector's: it follows the engine's demand
+  // and lists instruments as it would live.
+  if (venues::is_md_demand(h) || venues::is_list_request(h) || venues::is_instrument_listed(h)) {
     const EventHeader* const one = &h;
     inner_->send_now(std::span<const EventHeader* const>(&one, 1));
     return;

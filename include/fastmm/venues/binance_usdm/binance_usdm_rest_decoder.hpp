@@ -48,6 +48,29 @@ struct ExchangeInfo {
   std::vector<SymbolInfo> symbols;
 };
 
+// A perpetual (TradFi ones included) of exchangeInfo, as a session lists it on `venue` (no id);
+// false for a symbol of another contract type, or without a tick or step.
+[[nodiscard]] inline bool listed_instrument(VenueId venue, const SymbolInfo& f, Instrument& inst) {
+  if (!f.tick.is_positive() || !f.step.is_positive() ||
+      (f.contract_type != "PERPETUAL" && f.contract_type != "TRADIFI_PERPETUAL") ||
+      f.symbol.size() > Symbol::kCapacity)
+    return false;
+  inst = Instrument{};
+  inst.venue = venue;
+  inst.asset_class = AssetClass::Perpetual;
+  inst.flags = Instrument::kEnabled | Instrument::kReduceOnlySupported;
+  static_cast<void>(inst.symbol.assign(f.symbol));
+  static_cast<void>(inst.base.assign(f.base_asset));
+  static_cast<void>(inst.quote.assign(f.quote_asset));
+  inst.tick = f.tick;
+  inst.lot = f.step;
+  inst.min_qty = f.min_qty.is_positive() ? f.min_qty : f.step;
+  inst.max_qty = f.max_qty;
+  inst.min_notional = f.min_notional;
+  inst.status = binance::trading_status(f.status);
+  return true;
+}
+
 // Decodes only the symbols in `wanted` (case-insensitive); all of them when `wanted` is empty.
 std::string decode_exchange_info(std::string_view json,
                                  ExchangeInfo& out,

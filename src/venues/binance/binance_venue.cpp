@@ -135,6 +135,7 @@ VenueCaps BinanceVenue::caps() const noexcept {
   c.user_stream = cfg_.user_stream != UserStreamMode::None;
   c.internal_transfer = !cfg_.dry_run && cfg_.transfer.usable();
   c.listing = true;
+  c.discovery = true;
   return c;
 }
 
@@ -895,22 +896,87 @@ void BinanceVenue::on_list_reply(const net::HttpResponse& r,
                     f == nullptr ? "the venue does not list it" : "no tick or step size");
     return;
   }
-  Instrument inst{};
-  inst.venue = md_venue_;
-  inst.asset_class = AssetClass::Spot;
-  inst.flags = Instrument::kEnabled;
-  static_cast<void>(inst.symbol.assign(f->symbol));
-  static_cast<void>(inst.base.assign(f->base_asset));
-  static_cast<void>(inst.quote.assign(f->quote_asset));
-  inst.tick = f->tick;
-  inst.lot = f->step;
-  inst.min_qty = f->min_qty.is_positive() ? f->min_qty : f->step;
-  inst.max_qty = f->max_qty;
-  inst.min_notional = f->min_notional;
-  inst.max_notional = f->max_notional;
-  inst.status = trading_status(f->status);
+  const Instrument inst = listed_instrument(md_venue_, *f);
   if (!emit_instrument_list(*order_sink_, md_venue_, inst, tier))
     FASTMM_LOG_WARN("{}: cannot list {}: the event ring is full", cfg_.name, symbol.view());
+}
+
+void BinanceVenue::set_universe(std::vector<UniverseRule> rules) {
+  discovery_.configure(std::move(rules));
+}
+
+// GET /api/v3/exchangeInfo?showPermissionSets=false&symbolStatus=TRADING (weight 20): every symbol
+// the venue trades, without the permission sets that make up most of the whole list. Within the
+// rate limiter's bulk share, on the REST connection; the primary of a pool reads for it.
+void BinanceVenue::discover() {
+  constexpr std::uint32_t kExchangeInfoWeight = 20;
+  if (pool_member() || rest_ == nullptr || rest_hard_stopped_ || order_sink_ == nullptr) return;
+  const std::int64_t now = now_ns();
+  if (!rate_.can_send(kExchangeInfoWeight, now, false, RateLimiter::kBulkShare)) return;
+  discovery_.started(now);
+  std::weak_ptr<int> alive = alive_;
+  const std::string target =
+      discovery_status_filter_
+          ? "/api/v3/exchangeInfo?showPermissionSets=false&symbolStatus=TRADING"
+          : "/api/v3/exchangeInfo?showPermissionSets=false";
+  const bool queued =
+      rest_->request("GET", target, {}, {}, [this, alive](const net::HttpResponse& r) {
+        if (alive.expired()) return;
+        discovery_.finished();
+        if (r.error == net::NetError::Canceled) return;
+        ++stats_.rest_requests;
+        note_rate_headers(r);
+        on_discovery_reply(r);
+      });
+  if (!queued) {
+    discovery_.finished();
+    return;
+  }
+  rate_.on_bulk_sent(kExchangeInfoWeight, now);
+}
+
+void BinanceVenue::on_discovery_reply(const net::HttpResponse& r) {
+  if (!r.ok()) {
+    ++stats_.rest_errors;
+    int code = 0;
+    std::string msg;
+    static_cast<void>(decode_rest_error(r.body, code, msg));
+    // A venue that does not know symbolStatus (an older test network, a simulator) is read without.
+    if (discovery_status_filter_ && r.status == 400) {
+      discovery_status_filter_ = false;
+      FASTMM_LOG_WARN("{}: exchangeInfo refused symbolStatus ({} {}); reading the whole list",
+                      cfg_.name,
+                      code,
+                      msg);
+      return;
+    }
+    FASTMM_LOG_WARN("{}: [[universe]]: exchangeInfo failed: status={} code={} {}",
+                    cfg_.name,
+                    r.status,
+                    code,
+                    msg);
+    return;
+  }
+  ExchangeInfo info;
+  if (const std::string err = decode_exchange_info(r.body, info); !err.empty()) {
+    ++stats_.rest_errors;
+    FASTMM_LOG_WARN("{}: [[universe]]: {}", cfg_.name, err);
+    return;
+  }
+  const std::int64_t wall = wall_now().ns;
+  std::size_t offered = 0;
+  for (const SymbolFilters& f : info.symbols) {
+    // A symbol that does not trade yet is offered once it does.
+    if (trading_status(f.status) != TradingStatus::Trading || !f.tick.is_positive() ||
+        !f.step.is_positive() || f.symbol.size() > Symbol::kCapacity)
+      continue;
+    if (discovery_.offer(*order_sink_, *symbols_, listed_instrument(md_venue_, f), wall)) ++offered;
+  }
+  if (offered > 0)
+    FASTMM_LOG_INFO("{}: [[universe]]: {} new symbol(s) of {} handed to the engine",
+                    cfg_.name,
+                    offered,
+                    info.symbols.size());
 }
 
 // The engine listed `id` (it is in the session's tables now): its streams join the market-data
@@ -2409,6 +2475,7 @@ void BinanceVenue::on_timer(std::int64_t now) {
   if (clock_resync_wanted_ || now - clock_sync_ns_ >= kClockResyncNs) request_server_time();
   // After a -1121, the one-symbol reads go on as the rate limiter allows.
   if (!rules_probe_.empty() || rules_.due(now)) static_cast<void>(refresh_rules());
+  if (!pool_member() && discovery_.read_due(now)) discover();
   reconcile_.on_timer(now);
   // The execution replay: a retry 5 s after an incomplete one (the next reconnect may be hours
   // away), and one a minute while all is well, which keeps the watermark within what the OMS can

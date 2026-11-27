@@ -1374,3 +1374,80 @@ TEST_CASE("deribit.venue: a failed balance fetch does not hold up the order snap
   CHECK(rows[0]->asset.view() == "BTC");
   CHECK(rows[0]->flags == (BalanceMsg::kSnapshot | BalanceMsg::kSnapshotEnd));
 }
+
+TEST_CASE("deribit.venue: [[universe]] lists the options a rule matches and subscribes them") {
+  Harness h;
+  InstrumentTable instruments = make_instruments();
+  instruments.reserve(8);
+  RecordingSink md(8U << 20);
+  RecordingSink orders(1U << 20, SinkPolicy::Spin);
+  MsgRing outbound(1U << 16);
+  net::Reactor reactor;
+  SymbolTable symbols;
+  DeribitVenueConfig cfg = make_deribit_config(h.section(), true);
+  DeribitVenue venue(kVenue, cfg);
+  CHECK(venue.caps().discovery);
+  CHECK(venue.caps().listing);
+  // Calls expiring within 30 days: of the fixture's, BTC-25DEC26-78000-C (BTC-15SEP26-77000-C is
+  // in the table, and past its expiry by the wall clock).
+  UniverseRule rule;
+  rule.venue = "deribit";
+  rule.match = "BTC-*-C";
+  rule.asset_class = AssetClass::Option;
+  rule.tier = Tier::Watched;
+  rule.refresh_s = 3600;
+  rule.expiry_within_ns = std::int64_t{30} * 86'400 * 1'000'000'000;
+  const std::int64_t dec25 = std::int64_t{1798185600000} * 1'000'000;
+  const bool in_window = dec25 > wall_now().ns && dec25 - wall_now().ns <= rule.expiry_within_ns;
+  if (!in_window) rule.expiry_within_ns = 0;  // the wall clock is past the fixture's dates
+  venue.set_universe({rule});
+  REQUIRE(venue.load_reference_data(instruments));
+  REQUIRE(symbols.build(instruments));
+  venue.attach(symbols, instruments, md.sink, orders.sink, &outbound);
+  const InstrumentId ids[] = {kCall, kPerp};
+  venue.subscribe(ids);
+  venue.connect(reactor);
+  std::vector<InstrumentListMsg> listed;
+  REQUIRE(pump_until(reactor, [&] {
+    for (const auto& m : orders.drain()) {
+      if (RecordingSink::type_of(m) != EventType::InstrumentList) continue;
+      InstrumentListMsg l{};
+      std::memcpy(static_cast<void*>(&l), m.data(), sizeof l);
+      listed.push_back(l);
+    }
+    return venue.discovery().reads() == 1 && !venue.discovery().in_flight() &&
+           venue.md_feed()->synced_count() == 2;
+  }));
+  // Only options were asked for: one read, BTC option.
+  const auto queries = h.srv.frames("instruments");
+  CHECK(std::count(queries.begin(), queries.end(), "currency=BTC&kind=option&expired=false") == 2);
+  REQUIRE(listed.size() == 1);
+  CHECK(listed[0].inst.symbol == "BTC-25DEC26-78000-C");
+  CHECK(listed[0].inst.asset_class == AssetClass::Option);
+  CHECK(listed[0].inst.strike == Price::from_int(78000));
+  CHECK(listed[0].tier == Tier::Watched);
+  CHECK(listed[0].cause == InstrumentListMsg::kDiscovered);
+
+  // The engine took it as id 2: its channels join the open market-data connection.
+  Instrument inst = listed[0].inst;
+  inst.id = InstrumentId{2};
+  REQUIRE(instruments.publish(inst));
+  REQUIRE(symbols.add(InstrumentId{2}, kVenue, "BTC-25DEC26-78000-C"));
+  ControlMsg c{};
+  init_header(c, EventType::Control, InstrumentId{2}, kVenue);
+  c.command = ControlCommand::InstrumentListed;
+  REQUIRE(outbound.try_push(&c, c.hdr.len));
+  venue.on_wake();
+  REQUIRE(pump_until(reactor, [&] {
+    for (const auto& f : h.srv.frames(kMdPath)) {
+      if (f.find("public/subscribe") != std::string::npos &&
+          f.find("BTC-25DEC26-78000-C") != std::string::npos)
+        return true;
+    }
+    return false;
+  }));
+  CHECK(venue.tick_schedule(InstrumentId{2}).tick_for(Price::from_decimal("0.01").value()) ==
+        Price::from_decimal("0.0005").value());
+  venue.disconnect();
+  reactor.run_once(0);
+}

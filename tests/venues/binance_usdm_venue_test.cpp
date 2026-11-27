@@ -2158,3 +2158,46 @@ TEST_CASE("binance_usdm.venue: a fill audit reads userTrades and books nothing")
   static_cast<void>(f.pump([] { return false; }, 100));
   CHECK(f.oc.count(EventType::OrderFill) == fills);
 }
+
+TEST_CASE("binance_usdm.venue: [[universe]] hands the engine the perpetuals the table lacks") {
+  Harness h;
+  InstrumentTable instruments;
+  REQUIRE(instruments.add(make_instrument("BTCUSDT", 0, "BTC", "USDT")));
+  RecordingSink md(8U << 20);
+  RecordingSink orders(1U << 20, SinkPolicy::Spin);
+  MsgRing outbound(1U << 16);
+  net::Reactor reactor;
+  SymbolTable symbols;
+  BinanceUsdmVenue venue(VenueId{0}, h.config(true));
+  CHECK(venue.caps().discovery);
+  UniverseRule rule;
+  rule.venue = "binance_usdm";
+  rule.asset_class = AssetClass::Perpetual;
+  rule.tier = Tier::Quoted;
+  rule.refresh_s = 3600;
+  venue.set_universe({rule});
+  REQUIRE(venue.load_reference_data(instruments));
+  REQUIRE(symbols.build(instruments));
+  venue.attach(symbols, instruments, md.sink, orders.sink, &outbound);
+  const InstrumentId ids[] = {InstrumentId{0}};
+  venue.subscribe(ids);
+  venue.connect(reactor);
+  std::vector<InstrumentListMsg> listed;
+  REQUIRE(pump_until(reactor, [&] {
+    for (const auto& m : orders.drain()) {
+      if (RecordingSink::type_of(m) != EventType::InstrumentList) continue;
+      InstrumentListMsg l{};
+      std::memcpy(static_cast<void*>(&l), m.data(), sizeof l);
+      listed.push_back(l);
+    }
+    return venue.discovery().reads() == 1 && !venue.discovery().in_flight();
+  }));
+  REQUIRE(listed.size() == 1);  // BTCUSDT is in the table
+  CHECK(listed[0].inst.symbol == "ETHUSDT");
+  CHECK(listed[0].inst.asset_class == AssetClass::Perpetual);
+  CHECK(listed[0].tier == Tier::Quoted);
+  CHECK(listed[0].cause == InstrumentListMsg::kDiscovered);
+  venue.disconnect();
+  reactor.run_once(0);
+  h.srv.stop();
+}
