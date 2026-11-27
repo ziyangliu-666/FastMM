@@ -603,6 +603,8 @@ commands (one per datagram; the reply starts with ok or error)
   universe tier SYM T                      the instrument's tier: known (no market data, no
                                            orders), watched (top of book and trades, no new
                                            orders) or quoted
+  universe retire SYM                      reduce-only, the orders that add cancelled; the
+                                           tier is known once no position or order is left
   universe list                            the instrument table, one per line
   status                                   one line per topic
   help                                     this text

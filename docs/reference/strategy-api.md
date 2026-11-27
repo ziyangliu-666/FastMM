@@ -89,7 +89,7 @@ void on_risk_reject(auto& /*ctx*/, const RiskReject& r) noexcept {
 | `on_risk_reject(ctx, r)` | the engine's own risk check refused a new order or replace, and nothing was sent ([on_risk_reject](#on_risk_reject)) |
 | `on_batch_end(ctx)` | once, after the events waiting when the strategy called `ctx.request_batch_end()` ([on_batch_end](#on_batch_end)) |
 | `on_instrument_rules(ctx, id, m)` | the venue changed the instrument's tick, lot, limits or trading status; `ctx.instrument(id)` already holds them and `m.changed` names the fields ([Trading rules](venues/trading-rules.md)) |
-| `on_instrument(ctx, id, e)` | an instrument joined the table while the session ran, or its tier changed ([Instruments listed while the session runs](#instruments-listed-while-the-session-runs)) |
+| `on_instrument(ctx, id, e)` | an instrument joined the table while the session ran, its tier changed, the venue halted or resumed it, it is expiring, its retire is done, or it is gone ([Instruments listed while the session runs](#instruments-listed-while-the-session-runs)) |
 
 One input event runs through the hooks in this order:
 
@@ -142,6 +142,30 @@ With `[engine] max_instruments` above the configured count, `fastmm-ctl universe
 | `Tier::Known` | none | refused the same way |
 
 The listing is in the journal, so a replay calls `on_instrument` at the same event.
+
+#### Admit and retire
+
+The strategy moves its own instruments between tiers. `ctx.max_instruments()` is the table's room; size per-instrument arrays for it in `on_start`.
+
+| Call | Does |
+|---|---|
+| `ctx.tier(id)` | the instrument's `Tier` |
+| `ctx.admit(id, tier)` | moves it to `tier`, as `universe tier` does. A retire in progress ends. False for an id not in the table and for one expiring or gone |
+| `ctx.retire(id)` | reduce-only holds it, and its working orders that add to the position are cancelled (both sides when flat). Orders that reduce the position still go, whatever the tier. False for an id not in the table or gone |
+| `ctx.retiring(id)`, `ctx.gone(id)` | a retire runs; the instrument is past its expiry and retired |
+| `ctx.underlying(id)` | its `[risk.underlying]` group, -1 for none |
+
+A retire ends once the instrument has no order open and no position left to trade (none, or less than the venue's minimum). Its tier is then `Known` and `on_instrument` runs with `Kind::Retired`, `e.from` the tier it had. The engine looks every 250 ms and after the event that asked, so `Retired` always arrives in a hook of its own, never inside the `retire` call. An order resting when the position reaches zero adds from then on and is cancelled at the next look. The engine does not trade the position away itself: the strategy quotes the side that reduces (`ctx.reduce_only(id)` is true), or the operator runs `fastmm-ctl flatten --instrument SYM`.
+
+The strategy's own `admit` does not call `on_instrument`; an operator's `universe tier` does. `fastmm-ctl universe retire SYM` is `ctx.retire`.
+
+`on_instrument` also reports the venue's trading status: `Kind::Halted` when the venue stops trading the instrument (`TradingStatus::Halted` or `Closed`, `e.status` says which) and `Kind::Resumed` when it trades again, after `on_instrument_rules`. A halt does not retire anything: `Closed` also means closed for the day.
+
+#### Expiry
+
+`[engine] expiry_pull_s` retires an instrument with an `expiry_ns` that many seconds before it expires. `on_instrument` runs with `Kind::Expiring` and the retire starts; from then on `admit` refuses it. Once it is past its expiry and its retire is done, `Kind::Gone` follows. A position held through the expiry keeps the retire open until the venue settles it. The id stays in the table, so the journal's records keep pointing at it. With 0, the default, expiries are left to the strategy.
+
+The admits, retires and expiries are journaled with the events and timers that cause them, so a replay goes through the same steps.
 
 ### on_risk_reject
 

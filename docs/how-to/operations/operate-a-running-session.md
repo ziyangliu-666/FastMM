@@ -44,6 +44,7 @@ Replies start with `ok` or `error`, and `fastmm-ctl` exits 0 or 1, except for `s
 | `pool home SYM ACCOUNT` | Moves the instrument's home in its account pool to that account ([Keep each position on one account](home-placement.md)). |
 | `universe add VENUE:SYM [--tier T]` | Lists a symbol the session was not started with ([below](#add-an-instrument)). |
 | `universe tier SYM T` | Sets an instrument's tier: `known`, `watched` or `quoted` ([below](#tiers)). |
+| `universe retire SYM` | Retires an instrument: reduce-only until no position or order is left, then `known` ([below](#retire-an-instrument)). |
 | `universe list` | The instrument table: id, venue and symbol, trading status, tick, lot, minimums. |
 | `param <name>=<value> ... [--instrument SYM] [--source WHO]` | New strategy parameters ([below](#confirm-a-parameter-change)). |
 | `params [--instrument SYM]` | The parameters' values and the update counters. |
@@ -245,12 +246,18 @@ The journal records the listing, so a replay lists the same instrument at the sa
 
 Moving an instrument below `quoted` pulls its quotes. While it has working orders or a position it keeps the whole book. On Binance a lower tier unsubscribes the depth stream, or every stream, on the open connection, as [market data on demand](running-in-production.md#market-data-on-demand) does; with `md_on_demand` an instrument nobody needs gets no data whatever its tier.
 
+## Retire an instrument
+
+`universe retire binance:SOLUSDT` takes an instrument out of trading without dropping its position on the floor. Reduce-only holds it and its orders that add to the position are cancelled; the strategy keeps quoting the side that reduces. Once it has no position left to trade and no order open, its tier is `known` and its market data goes. `universe tier SYM quoted` calls a retire off. To trade the position away rather than wait for the strategy, run `flatten --instrument SYM` after it.
+
+The strategy does the same with `ctx.retire` and `ctx.admit` ([Admit and retire](../../reference/strategy-api.md#admit-and-retire)). With `[engine] expiry_pull_s` the engine retires an instrument with an expiry that long before it expires, and refuses to admit it again; past its expiry it is gone.
+
 ## Behind a gateway
 
 A strategy attached to `fastmm-gateway` has its own socket and takes every command above. The gateway's socket, `fastmm-ctl --gateway <name>`, takes `pull`, `resume`, `kill` and `clear-kill` for every attached strategy or the account ([Run behind a gateway](run-behind-a-gateway.md#control)).
 
 ## What needs a restart
 
-The control socket changes strategy parameters, risk limits and quoting state, in scopes of session, venue or instrument, and lists instruments up to `max_instruments`. Removing an instrument, venues, threads, ring sizes and the strategy itself need a restart. Single orders cannot be placed or cancelled from it, and `flatten` trades a position away without undoing its PnL.
+The control socket changes strategy parameters, risk limits and quoting state, in scopes of session, venue or instrument, and lists and retires instruments up to `max_instruments`. Removing an instrument from the table, venues, threads, ring sizes and the strategy itself need a restart. Single orders cannot be placed or cancelled from it, and `flatten` trades a position away without undoing its PnL.
 
 Next: [Kill switch and shutdown](kill-switch-and-shutdown.md).

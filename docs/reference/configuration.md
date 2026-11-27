@@ -87,6 +87,7 @@ Every FastMM program reads one TOML file passed with `--config <file.toml>`. Exa
 | `md_on_demand` | boolean |  | market data only for the instruments the engine needs: those the strategy wants (ctx.need_market_data), with a position or working orders, or pricing the FX conversion; the venue unsubscribes the others' streams on the open connection and subscribes them again when needed (Binance Spot and USD-M; other venues keep every stream) (default false) |
 | `md_release_s` | integer |  | md_on_demand: how long an instrument goes unneeded before its market data is released, s of engine time (default 60) |
 | `order_slots` | integer |  | orders the engine holds open at once, 64 to 1048576; an order past them is refused (PoolExhausted) (default 4096) |
+| `expiry_pull_s` | integer |  | how long before an instrument's expiry the engine retires it: reduce-only, the orders that add cancelled, its tier known once nothing is left; past the expiry it is gone, s of engine time (default 0: off) |
 | `max_instruments` | integer |  | instruments the session holds, those listed while it runs (fastmm-ctl universe add) included, up to 65536; the configured ones count, and 0 leaves room for none more (default 0) |
 <!-- END config-keys -->
 
