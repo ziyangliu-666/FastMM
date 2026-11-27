@@ -538,7 +538,7 @@ void py_on_instrument(PyRun& r,
   py::object kind;
   py::object tier;
   try {
-    kind = py::str(e.kind == InstrumentEvent::Kind::Listed ? "listed" : "tier");
+    kind = py::str(std::string(to_string(e.kind)));
     tier = py::str(std::string(to_string(e.tier)));
   } catch (...) {
     r.fail_current("on_instrument");
@@ -1518,6 +1518,53 @@ void bind_strategy_api(py::module_& m) {
           py::arg("inst"),
           "Reduce-only mode holds the instrument: an order that would take its position further "
           "from zero is refused (fastmm-ctl reduce-only, [risk] reduce_only).")
+      .def_property_readonly(
+          "max_instruments",
+          [](const ContextHandle& c) { return c.engine().context().max_instruments(); },
+          "How many instruments the table may hold, those listed while the session runs "
+          "included ([engine] max_instruments).")
+      .def(
+          "tier",
+          [](const ContextHandle& c, py::handle inst) {
+            return std::string(to_string(c.engine().context().tier(c.run->resolve(inst))));
+          },
+          py::arg("inst"),
+          "The instrument's tier: \"known\", \"watched\" or \"quoted\".")
+      .def(
+          "admit",
+          [](const ContextHandle& c, py::handle inst, std::string_view tier) {
+            Tier t{};
+            if (!parse_tier(tier, t))
+              throw py::value_error("tier must be \"known\", \"watched\" or \"quoted\"");
+            return c.engine().context().admit(c.run->resolve(inst), t);
+          },
+          py::arg("inst"),
+          py::arg("tier") = "quoted",
+          "Moves the instrument to the tier (below quoted its quotes are pulled and new orders "
+          "refused); a retire in progress ends. False for one expiring or gone.")
+      .def(
+          "retire",
+          [](const ContextHandle& c, py::handle inst) {
+            return c.engine().context().retire(c.run->resolve(inst));
+          },
+          py::arg("inst"),
+          "Retires the instrument: reduce-only, its orders that add cancelled; once nothing is "
+          "left to trade it is known and on_instrument runs with \"retired\". False for one "
+          "gone.")
+      .def(
+          "retiring",
+          [](const ContextHandle& c, py::handle inst) {
+            return c.engine().context().retiring(c.run->resolve(inst));
+          },
+          py::arg("inst"),
+          "A retire runs on the instrument: reduce-only holds it until nothing is left to trade.")
+      .def(
+          "gone",
+          [](const ContextHandle& c, py::handle inst) {
+            return c.engine().context().gone(c.run->resolve(inst));
+          },
+          py::arg("inst"),
+          "Past its expiry and retired ([engine] expiry_pull_s): admit refuses it.")
       .def(
           "pool",
           [](const ContextHandle& c, std::uint32_t venue) {
