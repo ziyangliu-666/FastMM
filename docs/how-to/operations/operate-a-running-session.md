@@ -42,6 +42,9 @@ Replies start with `ok` or `error`, and `fastmm-ctl` exits 0 or 1, except for `s
 | `flatten [--instrument SYM] [--max-slippage-bps N]` | The engine works the position off itself, also while the kill switch is set ([below](#flatten)). |
 | `reduce-only on\|off [--instrument SYM \| --venue NAME]` | Refuses every order that would take a position further from zero, in the whole session or one scope ([below](#reduce-only-mode)). |
 | `pool home SYM ACCOUNT` | Moves the instrument's home in its account pool to that account ([Keep each position on one account](home-placement.md)). |
+| `universe add VENUE:SYM [--tier T]` | Lists a symbol the session was not started with ([below](#add-an-instrument)). |
+| `universe tier SYM T` | Sets an instrument's tier: `known`, `watched` or `quoted` ([below](#tiers)). |
+| `universe list` | The instrument table: id, venue and symbol, trading status, tick, lot, minimums. |
 | `param <name>=<value> ... [--instrument SYM] [--source WHO]` | New strategy parameters ([below](#confirm-a-parameter-change)). |
 | `params [--instrument SYM]` | The parameters' values and the update counters. |
 | `limits <key>=<value> ... [--force]` | New risk limits ([below](#change-a-limit)). |
@@ -215,12 +218,39 @@ Each switch is journaled, so `fastmm-replay` reproduces it, and a backtest over 
 
 If the path cannot be opened, the log keeps going to the old file, stderr says so, and `log-reopen` replies with an error.
 
+## Add an instrument
+
+`universe add binance:SOLUSDT` lists a symbol while the session runs. The venue reads its rules (`exchangeInfo`), the engine gives it the next id, and the venue subscribes its streams on the open market-data connection; the other instruments' books are not touched. The strategy hears of it in `on_instrument` ([Strategy API](../../reference/strategy-api.md#instruments-listed-while-the-session-runs)).
+
+The session needs room for it from the start:
+
+```toml
+[engine]
+max_instruments = 64   # the configured instruments count; 0 lists nothing more
+```
+
+Each slot costs about 9 KB of book and state on the engine thread, allocated at start, so a listing allocates nothing there. Ids are never reused: an instrument stays in the table until the session ends. `universe add` on a symbol the table has already sets its tier.
+
+Binance Spot and Binance USD-M list symbols; other connectors refuse it, and so does a session attached to `fastmm-gateway`. A USD-M symbol is listed with the account's current leverage and margin type and an 8-hour funding interval until the next start reads `fundingInfo`. Fees are the venue's `[venues.<name>.fees]`.
+
+The journal records the listing, so a replay lists the same instrument at the same id. A journal part opened after it has the instrument in its header table ([Journal format](../../reference/journal-format.md)).
+
+### Tiers
+
+| Tier | Market data | Orders |
+|---|---|---|
+| `quoted` | the whole book, trades | yes (the default, and every configured instrument's tier at the start) |
+| `watched` | best bid and ask, trades | no new orders; cancels and `flatten` go |
+| `known` | none | no new orders; cancels and `flatten` go |
+
+Moving an instrument below `quoted` pulls its quotes. While it has working orders or a position it keeps the whole book. On Binance a lower tier unsubscribes the depth stream, or every stream, on the open connection, as [market data on demand](running-in-production.md#market-data-on-demand) does; with `md_on_demand` an instrument nobody needs gets no data whatever its tier.
+
 ## Behind a gateway
 
 A strategy attached to `fastmm-gateway` has its own socket and takes every command above. The gateway's socket, `fastmm-ctl --gateway <name>`, takes `pull`, `resume`, `kill` and `clear-kill` for every attached strategy or the account ([Run behind a gateway](run-behind-a-gateway.md#control)).
 
 ## What needs a restart
 
-The control socket changes strategy parameters, risk limits and quoting state, in scopes of session, venue or instrument. Instruments, venues, threads, ring sizes and the strategy itself need a restart. Single orders cannot be placed or cancelled from it, and `flatten` trades a position away without undoing its PnL.
+The control socket changes strategy parameters, risk limits and quoting state, in scopes of session, venue or instrument, and lists instruments up to `max_instruments`. Removing an instrument, venues, threads, ring sizes and the strategy itself need a restart. Single orders cannot be placed or cancelled from it, and `flatten` trades a position away without undoing its PnL.
 
 Next: [Kill switch and shutdown](kill-switch-and-shutdown.md).

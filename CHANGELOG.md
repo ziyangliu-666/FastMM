@@ -5,7 +5,7 @@ All notable changes are recorded here (Keep a Changelog format).
 ## [Unreleased]
 
 ### Breaking changes
-- core: the journal format is version 6 (the instrument table records the trading status); 0.14 does not read it.
+- core: the journal format is version 7 (the trading status in the instrument table, `InstrumentList` records); 0.14 does not read it.
 - apps: the status file is version 30; run `fastmm-top` from the same build as `fastmm-live`.
 - python: the hot hook ABI is version 4; hooks cached for version 3 are compiled again.
 - store: schema 16, migrated in place after a copy to `<path>.v15.bak`; its old fills have NULL decision columns.
@@ -47,6 +47,17 @@ All notable changes are recorded here (Keep a Changelog format).
 - venues: Binance Spot and USD-M unsubscribe and subscribe an instrument's streams on open connections and md copies.
 - live: the venue status line reports the market-data bytes received, and each md copy its own.
 - tools: `journal_dump.py` names `MdDemand` and the engine's window and md demand timers.
+- core: `[engine] max_instruments` makes room for instruments listed while the session runs.
+- core: an `InstrumentList` event lists an instrument at the next id, its book and state set up without allocating.
+- core: instruments have a tier: `known` (no data, no orders), `watched` (top of book, no new orders), `quoted`.
+- core: `on_instrument(ctx, id, e)` runs when an instrument is listed or its tier changes.
+- core: `MdDemand` asks for the whole book, the top of book and trades, or nothing.
+- core: a journal part opened after a listing has the instrument in its header table.
+- python: `on_instrument(self, ctx, inst, kind, tier)`; `ctx.instruments`, books and positions grow with a listing.
+- tools: `journal_dump.py` prints `InstrumentList` records and the listing and tier commands.
+- venues: Binance Spot and USD-M read a symbol's rules for `universe add` and subscribe its streams on the open connections.
+- venues: Binance Spot and USD-M keep the bookTicker and trades of an instrument at the top-of-book level.
+- live: `fastmm-ctl universe add VENUE:SYM [--tier T]`, `universe tier SYM T` and `universe list`.
 
 ### Changed
 - core: the instrument tables are sized at start-up from the instrument table, no longer capped at 256.

@@ -72,6 +72,7 @@ Hook names and argument order match the [C++ hooks](strategy-api.md#hooks). Defi
 | `on_perp_state(self, ctx, inst, msg)` | a derivative's mark, index or funding arrived; `ctx.mark` and `ctx.funding` already hold it |
 | `on_risk_reject(self, ctx, reject)` | the engine's risk check refused a `send`, `replace` or quote, reported after the calling hook returns ([on_risk_reject](strategy-api.md#on_risk_reject)) |
 | `on_instrument_rules(self, ctx, inst)` | the venue changed the instrument's tick, lot, limits or trading status; `inst` holds the new ones and `inst.trading` the status ([Trading rules](venues/trading-rules.md)) |
+| `on_instrument(self, ctx, inst, kind, tier)` | `kind` `"listed"`: `inst` joined the table while the session ran, and `ctx.instruments` has it; `"tier"`: its tier changed. `tier` is `"known"`, `"watched"` or `"quoted"` ([Instruments listed while the session runs](strategy-api.md#instruments-listed-while-the-session-runs)) |
 
 `inst` is an `Instrument`; `book`, `msg`, `trade`, `fill` and `update` are [views](#views-and-values).
 
