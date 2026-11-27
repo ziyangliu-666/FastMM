@@ -492,3 +492,42 @@ TEST_CASE("integration.control: reduce-only carries on or off and its scope to t
   CHECK(f.run("reduce-only on").starts_with("error the control ring is full"));
   CHECK(control_usage().find("reduce-only on|off") != std::string_view::npos);
 }
+
+TEST_CASE("integration.control: universe add, tier and list") {
+  Fake f;
+  // Without a listing hook (attached to a gateway) nothing is listed.
+  CHECK(f.run("universe add binance:SOLUSDT").starts_with("error"));
+  std::string refusal;
+  f.plane.listing = [&](VenueId) { return refusal; };
+  const std::vector<std::string> names{"binance", "bybit"};
+  f.plane.venue_names = &names;
+
+  CHECK(f.run("universe add binance:SOLUSDT --tier watched").starts_with("ok"));
+  const auto& m = *reinterpret_cast<const ControlInstrumentMsg*>(f.sent.back().data());
+  CHECK(m.hdr.len == sizeof(ControlInstrumentMsg));
+  CHECK(m.command == ControlCommand::ListInstrument);
+  CHECK(m.hdr.venue == VenueId{0});
+  CHECK(m.symbol == "SOLUSDT");
+  CHECK(m.arg == static_cast<std::uint64_t>(Tier::Watched));
+  CHECK(f.run("universe add bybit:SOLUSDT").starts_with("ok"));
+  CHECK(f.last().arg == static_cast<std::uint64_t>(Tier::Quoted));
+
+  CHECK(f.run("universe add SOLUSDT").starts_with("error"));  // no venue
+  CHECK(f.run("universe add nope:SOLUSDT").starts_with("error"));
+  CHECK(f.run("universe add binance:SOLUSDT --tier hot").starts_with("error"));
+  refusal = "the table is full";
+  CHECK(f.run("universe add binance:SOLUSDT").find("the table is full") != std::string::npos);
+  CHECK(f.sent.size() == 2);
+
+  CHECK(f.run("universe tier ETHUSDT known").starts_with("ok"));
+  CHECK(f.last().command == ControlCommand::SetTier);
+  CHECK(f.last().hdr.instrument == InstrumentId{1});
+  CHECK(f.last().arg == static_cast<std::uint64_t>(Tier::Known));
+  CHECK(f.run("universe tier ETHUSDT loud").starts_with("error"));
+  CHECK(f.run("universe tier NOPE quoted").starts_with("error"));
+
+  const std::string list = f.run("universe list");
+  CHECK(list.starts_with("ok 2 instruments"));
+  CHECK(list.find("0 binance:BTCUSDT trading tick=0.01 lot=0.001") != std::string::npos);
+  CHECK(list.find("1 bybit:ETHUSDT") != std::string::npos);
+}
