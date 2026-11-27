@@ -70,6 +70,8 @@ constexpr std::string_view kUsage =
     "  universe tier SYM T                      the instrument's tier: known (no market data, no\n"
     "                                           orders), watched (top of book and trades, no new\n"
     "                                           orders) or quoted\n"
+    "  universe retire SYM                      reduce-only, the orders that add cancelled; the\n"
+    "                                           tier is known once no position or order is left\n"
     "  universe list                            the instrument table, one per line\n"
     "  status                                   one line per topic\n"
     "  help                                     this text\n";
@@ -540,9 +542,11 @@ std::string control_command(std::string_view request, ControlPlane& plane) {
     return ok("limits queued (" + std::to_string(scope.values.size()) + " key(s))");
   }
   if (verb == "universe") {
-    if (args.empty() || (args[0] != "add" && args[0] != "tier" && args[0] != "list"))
+    if (args.empty() ||
+        (args[0] != "add" && args[0] != "tier" && args[0] != "retire" && args[0] != "list"))
       return error(
-          "usage: universe add VENUE:SYM [--tier T] | universe tier SYM T | universe list");
+          "usage: universe add VENUE:SYM [--tier T] | universe tier SYM T | universe retire SYM "
+          "| universe list");
     if (plane.instruments == nullptr) return error("this session has no instrument table");
     if (args[0] == "list") {
       std::string out = fmt::format("ok {} instruments\n", plane.instruments->size());
@@ -574,6 +578,13 @@ std::string control_command(std::string_view request, ControlPlane& plane) {
                             scope,
                             static_cast<std::uint64_t>(tier),
                             fmt::format("tier {}", to_string(tier)));
+    }
+    if (args[0] == "retire") {
+      if (args.size() != 2) return error("usage: universe retire SYM");
+      Scope scope;
+      std::string err;
+      if (!find_instrument(plane, args[1], scope.instrument, err)) return error(err);
+      return submit_control(plane, ControlCommand::Retire, scope, 0, "retire");
     }
     // add VENUE:SYM [--tier T]
     if (args.size() != 2 && args.size() != 4)

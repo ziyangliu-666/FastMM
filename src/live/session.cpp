@@ -1726,6 +1726,7 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
   deps.engine.md_release = seconds(cfg.engine.md_release_s);
   deps.engine.order_slots = static_cast<std::size_t>(cfg.engine.order_slots);
   deps.engine.max_instruments = static_cast<std::size_t>(cfg.engine.max_instruments);
+  deps.engine.expiry_pull = seconds(cfg.engine.expiry_pull_s);
   deps.engine.queue_conservatism_bps = std::llround(cfg.engine.queue_conservatism * 10'000.0);
   deps.engine.max_param_age = milliseconds(cfg.strategy.max_param_age_ms);
   deps.engine.markout_ms = cfg.engine.markout_ms;
