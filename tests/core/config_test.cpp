@@ -1323,3 +1323,83 @@ TEST_CASE("core.config: [capacity] venues prices a venue's pool and leaves the o
   CHECK(Config::parse(cfg.effective_toml()).capacity_config().accounts == 3U);
   CHECK_THROWS_AS(Config::parse(pool_toml("[capacity]\nvenues = [\"nowhere\"]\n")), ConfigError);
 }
+
+TEST_CASE("core.config: glob_match, as [[universe]] matches symbols") {
+  static_assert(glob_match("*", ""));
+  static_assert(glob_match("*USDT", "ethusdt"));
+  static_assert(glob_match("BTC-*-C", "BTC-25DEC26-78000-C"));
+  static_assert(!glob_match("BTC-*-C", "BTC-25DEC26-78000-P"));
+  static_assert(glob_match("?TCUSDT", "BTCUSDT"));
+  static_assert(!glob_match("?TCUSDT", "TCUSDT"));
+  static_assert(glob_match("a*b*c", "aXbYbZc"));
+  static_assert(!glob_match("a*b*c", "aXbYbZ"));
+  CHECK(glob_match("**", "x"));
+}
+
+TEST_CASE("core.config: [[universe]] rules") {
+  const Config cfg = Config::parse(std::string(kMinimal) + R"(
+[[universe]]
+venue = "sim"
+match = "*USDT"
+asset_class = "perpetual"
+base = "ETH"
+expiry_within_d = 30
+tier = "watched"
+refresh_s = 120
+
+[[universe]]
+venue = "sim"
+)");
+  REQUIRE(cfg.universe.size() == 2);
+  const UniverseRule& r = cfg.universe[0];
+  CHECK(r.venue == "sim");
+  CHECK(r.match == "*USDT");
+  CHECK(r.asset_class == AssetClass::Perpetual);
+  CHECK(r.base == "ETH");
+  CHECK(r.expiry_within_ns == std::int64_t{30} * 86'400'000'000'000);
+  CHECK(r.tier == Tier::Watched);
+  CHECK(r.refresh_s == 120);
+  const UniverseRule& d = cfg.universe[1];
+  CHECK(d.match == "*");
+  CHECK_FALSE(d.asset_class.has_value());
+  CHECK(d.tier == Tier::Known);
+  CHECK(d.refresh_s == UniverseRule::kDefaultRefreshS);
+
+  // The rule takes an instrument by symbol, class, base, quote and expiry.
+  Instrument i{};
+  i.symbol = "ETHUSDT";
+  i.base = "eth";
+  i.quote = "USDT";
+  i.asset_class = AssetClass::Perpetual;
+  CHECK_FALSE(r.matches(i, 0));  // no expiry inside the window
+  UniverseRule no_expiry = r;
+  no_expiry.expiry_within_ns = 0;
+  CHECK(no_expiry.matches(i, 0));
+  i.expiry_ns = 10 * 86'400'000'000'000LL;
+  CHECK(r.matches(i, 0));
+  CHECK_FALSE(r.matches(i, i.expiry_ns));  // expired
+  i.asset_class = AssetClass::Spot;
+  CHECK_FALSE(r.matches(i, 0));
+
+  // The effective configuration carries them.
+  const Config back = Config::parse(cfg.effective_toml());
+  REQUIRE(back.universe.size() == 2);
+  CHECK(back.universe[0].tier == Tier::Watched);
+  CHECK(back.universe[0].expiry_within_ns == r.expiry_within_ns);
+
+  const auto bad = [](const std::string& rule) {
+    return Config::parse(std::string(kMinimal) + "[[universe]]\n" + rule);
+  };
+  CHECK_THROWS_WITH_AS(bad("venue = \"nope\"\n"), doctest::Contains("unknown venue"), ConfigError);
+  CHECK_THROWS_WITH_AS(
+      bad("venue = \"sim\"\ntier = \"hot\"\n"), doctest::Contains("universe.tier"), ConfigError);
+  CHECK_THROWS_WITH_AS(bad("venue = \"sim\"\nrefresh_s = 1\n"),
+                       doctest::Contains("universe.refresh_s"),
+                       ConfigError);
+  CHECK_THROWS_WITH_AS(bad("venue = \"sim\"\nasset_class = \"bond\"\n"),
+                       doctest::Contains("universe.asset_class"),
+                       ConfigError);
+  CHECK_THROWS_WITH_AS(
+      bad("venue = \"sim\"\nmatch = \"\"\n"), doctest::Contains("universe.match"), ConfigError);
+  CHECK_THROWS(bad("venue = \"sim\"\ncolour = \"red\"\n"));
+}

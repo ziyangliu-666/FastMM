@@ -182,14 +182,17 @@ inline bool emit_md_released(EventSink& sink, VenueId venue, InstrumentId instru
   return sink.push(m.hdr);
 }
 
-// fastmm-ctl universe add: the venue read the rules of a symbol it was asked for. `inst` has no id;
-// the engine gives it one (InstrumentListMsg).
+// fastmm-ctl universe add: the venue read the rules of a symbol it was asked for; a [[universe]]
+// rule matched one on the venue's list (`cause` kDiscovered). `inst` has no id; the engine gives
+// it one (InstrumentListMsg).
 inline bool emit_instrument_list(EventSink& sink,
                                  VenueId venue,
                                  const Instrument& inst,
-                                 std::uint64_t tier) noexcept {
+                                 std::uint64_t tier,
+                                 std::uint8_t cause = InstrumentListMsg::kRequested) noexcept {
   InstrumentListMsg m{};
   init_header(m, EventType::InstrumentList, InstrumentId{}, venue);
+  m.cause = cause;
   m.inst = inst;
   m.inst.id = InstrumentId{};
   m.inst.venue = venue;

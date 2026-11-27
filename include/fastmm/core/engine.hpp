@@ -178,6 +178,10 @@ struct EngineStats {
   std::uint64_t listings = 0;
   std::uint64_t listings_refused = 0;
   std::uint64_t tier_changes = 0;
+  // Claims of an instrument the session was not enabled for (ControlCommand::Claim: a strategy
+  // attached to fastmm-gateway), and those the gateway refused.
+  std::uint64_t claims = 0;
+  std::uint64_t claims_refused = 0;
   // Retires begun (StrategyContext::retire, fastmm-ctl universe retire, an expiry) and done,
   // instruments pulled for their expiry ([engine] expiry_pull_s) and gone past it.
   std::uint64_t retires = 0;
@@ -2110,13 +2114,24 @@ class Engine {
       return;
     }
     if (record && m.hdr.instrument.value != instruments_.size()) return;
+    // A lister with a table of its own (a gateway, a simulator) named the id: that id or none, or
+    // the two tables part ways.
+    if (!record && m.hdr.instrument.valid() && m.hdr.instrument.value != instruments_.size()) {
+      ++stats_.listings_refused;
+      FASTMM_LOG_ERROR("cannot list {}:{}: its lister gave it id {}, the table's next is {}",
+                       venue_name(m.inst.venue),
+                       m.inst.symbol.view(),
+                       m.hdr.instrument.value,
+                       instruments_.size());
+      return;
+    }
     const std::string_view why = listing_refusal(m.inst);
     if (!why.empty()) {
       ++stats_.listings_refused;
       FASTMM_LOG_WARN("cannot list {}:{}: {}", venue_name(m.inst.venue), m.inst.symbol.view(), why);
       return;
     }
-    list_instrument(m.inst, m.tier, !record);
+    list_instrument(m.inst, m.tier, !record, m.cause);
   }
   // Why the engine cannot take `inst` into its table (empty: it can).
   [[nodiscard]] std::string_view listing_refusal(const Instrument& inst) const noexcept {
@@ -2138,13 +2153,20 @@ class Engine {
   // the engine's own record: the engine journals its record, tells the venue and its pool and asks
   // for the tier's market data. Nothing here allocates: the table, the books and the per-instrument
   // state have room for list_cap_ instruments from the start.
-  void list_instrument(const Instrument& listed, Tier tier, bool session) noexcept {
+  void list_instrument(const Instrument& listed,
+                       Tier tier,
+                       bool session,
+                       std::uint8_t cause = InstrumentListMsg::kRequested) noexcept {
     const auto added = instruments_.add(listed);
     if (!added) return;
     const InstrumentId id = *added;
     const Instrument& inst = instruments_.get(id);
     const std::size_t i = id.value;
     quotes_.set_replace(id, transport_.supports_replace(inst.venue));
+    // Quoted asked for an instrument the session is not enabled for (a gateway lists one no
+    // strategy owns yet): it is claimed, and watched until the claim is granted.
+    const bool claim = session && tier == Tier::Quoted && !inst.enabled();
+    if (claim) tier = Tier::Watched;
     tier_[i] = tier;
     closed_[i] = static_cast<std::uint8_t>((inst.trading() ? 0 : kClosedStatus) |
                                            (tier == Tier::Quoted ? 0 : kClosedTier));
@@ -2193,6 +2215,7 @@ class Engine {
       rec.hdr.recv_ts = now_;
       rec.inst = inst;
       rec.tier = tier;
+      rec.cause = cause;
       if (!journal_.record(rec.hdr)) ++stats_.journal_overflows;
     }
     for (const VenueId v : cfg_.pools.members(inst.venue)) {
@@ -2206,20 +2229,63 @@ class Engine {
     // The venue takes a listed instrument in with no market data.
     md_level_[i] = MdLevel::None;
     if (const MdLevel want = md_level_for(inst); want != MdLevel::None) md_demand(id, want);
-    FASTMM_LOG_INFO("{}:{} listed as id {} ({}): tick {} lot {} min_qty {} min_notional {} {}",
+    FASTMM_LOG_INFO("{}:{} listed as id {} ({}, {}): tick {} lot {} min_qty {} min_notional {} {}",
                     venue_name(inst.venue),
                     inst.symbol.view(),
                     i,
                     to_string(tier),
+                    cause == InstrumentListMsg::kDiscovered  ? "discovered"
+                    : cause == InstrumentListMsg::kFirstData ? "its data began"
+                                                             : "asked for",
                     inst.tick,
                     inst.lot,
                     inst.min_qty,
                     inst.min_notional,
                     to_string(inst.status));
+    if (claim) send_claim(id);
     if constexpr (has_hook(Hook::Listing)) {
       strategy_.on_instrument(ctx_, id, InstrumentEvent{InstrumentEvent::Kind::Listed, tier, tier});
     }
     flush_out();
+  }
+
+  // ControlCommand::Claim to the instrument's venue: a gateway grants or refuses it (on_claim); a
+  // connector ignores it. One at a time per instrument.
+  void send_claim(InstrumentId id) noexcept {
+    const std::size_t i = id.value;
+    if (claiming_[i]) return;
+    claiming_[i] = true;
+    ++stats_.claims;
+    const Instrument& inst = instruments_.get(id);
+    ControlMsg c{};
+    init_header(c, EventType::Control, id, inst.venue);
+    c.hdr.recv_ts = now_;
+    c.command = ControlCommand::Claim;
+    queue_out(c.hdr);
+    FASTMM_LOG_INFO("{}:{} claimed: it trades once its gateway grants it",
+                    venue_name(inst.venue),
+                    inst.symbol.view());
+  }
+  // The gateway's answer to a claim (arg 1: granted). Granted, the instrument is enabled, the pull
+  // the session put on another strategy's instrument is lifted and its tier is Quoted
+  // (on_instrument TierChanged); refused, it stays as it is.
+  void on_claim(const ControlMsg& c) noexcept {
+    const InstrumentId id = c.hdr.instrument;
+    if (!instruments_.contains(id) || !claiming_[id.value]) return;
+    const std::size_t i = id.value;
+    claiming_[i] = false;
+    Instrument& inst = instruments_.get(id);
+    if (c.arg == 0) {
+      ++stats_.claims_refused;
+      FASTMM_LOG_WARN("{}:{} not claimed: another strategy trades it",
+                      venue_name(inst.venue),
+                      inst.symbol.view());
+      return;
+    }
+    inst.flags = static_cast<std::uint8_t>(inst.flags | Instrument::kEnabled);
+    inst_pulled_[i] &= static_cast<std::uint8_t>(~kPulledByOperator);
+    FASTMM_LOG_INFO("{}:{} claim granted", venue_name(inst.venue), inst.symbol.view());
+    static_cast<void>(admit_instrument(id, Tier::Quoted, /*notify=*/true));
   }
 
   // The instrument's tier from now on. Below Quoted its quotes are pulled and new orders refused (a
@@ -2261,6 +2327,12 @@ class Engine {
                       to_string(to),
                       (life_[i] & kLifeGone) != 0 ? "gone" : "expiring");
       return false;
+    }
+    // Not enabled here: claimed, and watched meanwhile (on_claim admits it once granted).
+    if (to == Tier::Quoted && !instruments_.get(id).enabled()) {
+      send_claim(id);
+      flush_out();
+      to = tier_[i] == Tier::Quoted ? Tier::Quoted : Tier::Watched;
     }
     if ((life_[i] & kLifeRetiring) != 0) {
       life_[i] &= static_cast<std::uint8_t>(~kLifeRetiring);
@@ -3797,6 +3869,9 @@ class Engine {
         break;
       case ControlCommand::Retire:
         static_cast<void>(retire_instrument(c.hdr.instrument));
+        break;
+      case ControlCommand::Claim:
+        on_claim(c);
         break;
       case ControlCommand::ResetLossBudget:
         reset_loss_budget();
@@ -7428,7 +7503,8 @@ class Engine {
   static constexpr std::uint8_t kLifeExpired = 4;
   static constexpr std::uint8_t kLifeGone = 8;
   FixedArray<std::uint8_t> life_{inst_cap_};
-  std::uint32_t retiring_ = 0;  // instruments with kLifeRetiring
+  FixedArray<bool> claiming_{inst_cap_};  // a Claim is out (send_claim, on_claim)
+  std::uint32_t retiring_ = 0;            // instruments with kLifeRetiring
   TimerId life_timer_{};
   Timestamp life_at_ = Timestamp::max();  // when life_timer_ fires
   FixedArray<std::int64_t> md_since_{inst_cap_};

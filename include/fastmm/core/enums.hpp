@@ -623,6 +623,13 @@ enum class ControlCommand : std::uint8_t {
   SetTier = 23,
   // Operator -> engine (hdr.instrument): retire the instrument, as StrategyContext::retire.
   Retire = 24,
+  // Engine -> venue, on the outbound ring (hdr.instrument): the strategy wants to trade an
+  // instrument it is not enabled for (admit to Quoted, a listing at Quoted). fastmm-gateway owns
+  // the instruments of its attachments: it grants the claim unless another strategy trades the
+  // instrument ([gateway.shared] aside), and answers on the order ring with the same command, arg
+  // 1 granted, 0 refused; the engine then enables the instrument and gives it the tier asked for.
+  // A connector ignores it.
+  Claim = 25,
 };
 [[nodiscard]] constexpr std::string_view to_string(ControlCommand c) noexcept {
   switch (c) {
@@ -676,6 +683,8 @@ enum class ControlCommand : std::uint8_t {
       return "SetTier";
     case ControlCommand::Retire:
       return "Retire";
+    case ControlCommand::Claim:
+      return "Claim";
   }
   return "?";
 }
