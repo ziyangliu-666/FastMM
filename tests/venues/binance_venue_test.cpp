@@ -956,6 +956,64 @@ TEST_CASE("binance.venue: market data released and needed again on the open conn
   h.srv.stop();
 }
 
+TEST_CASE("binance.venue: [[universe]] hands the engine the matching symbols the table lacks") {
+  Harness h;
+  {
+    const std::size_t at = h.exchange_info.find(R"({"symbol":"BTCUSDT")");
+    const std::size_t end = h.exchange_info.rfind("]}");
+    REQUIRE(at != std::string::npos);
+    const std::string btc = h.exchange_info.substr(at, end - at);
+    for (const char* base : {"ETH", "SOL"}) {
+      std::string other = btc;
+      other.replace(other.find("BTCUSDT"), 7, std::string(base) + "USDT");
+      other.replace(
+          other.find(R"("baseAsset":"BTC")"), 17, R"("baseAsset":")" + std::string(base) + "\"");
+      h.exchange_info.insert(h.exchange_info.rfind("]}"), "," + other);
+    }
+  }
+  InstrumentTable instruments;
+  REQUIRE(instruments.add(make_instrument("BTCUSDT", 0, "BTC", "USDT")));
+  RecordingSink md(8U << 20);
+  RecordingSink orders(1U << 20, SinkPolicy::Spin);
+  MsgRing outbound(1U << 16);
+  net::Reactor reactor;
+  SymbolTable symbols;
+  BinanceVenue venue(VenueId{0}, h.config(true));
+  CHECK(venue.caps().discovery);
+  UniverseRule rule;
+  rule.venue = "binance";
+  rule.match = "*usdt";
+  rule.base = "ETH";
+  rule.tier = Tier::Watched;
+  rule.refresh_s = 3600;
+  venue.set_universe({rule, UniverseRule{.venue = "binance", .match = "BTC*"}});
+  REQUIRE(venue.load_reference_data(instruments));
+  REQUIRE(symbols.build(instruments));
+  venue.attach(symbols, instruments, md.sink, orders.sink, &outbound);
+  const InstrumentId ids[] = {InstrumentId{0}};
+  venue.subscribe(ids);
+  venue.connect(reactor);
+  // The first read is at once: ETHUSDT matches the first rule, BTCUSDT is in the table already
+  // and SOLUSDT matches neither.
+  std::vector<InstrumentListMsg> listed;
+  REQUIRE(pump_until(reactor, [&] {
+    for (const auto& m : orders.drain()) {
+      if (RecordingSink::type_of(m) != EventType::InstrumentList) continue;
+      InstrumentListMsg l{};
+      std::memcpy(static_cast<void*>(&l), m.data(), sizeof l);
+      listed.push_back(l);
+    }
+    return venue.discovery().reads() == 1 && !venue.discovery().in_flight();
+  }));
+  REQUIRE(listed.size() == 1);
+  CHECK(listed[0].inst.symbol == "ETHUSDT");
+  CHECK_FALSE(listed[0].hdr.instrument.valid());
+  CHECK(listed[0].tier == Tier::Watched);
+  CHECK(listed[0].cause == InstrumentListMsg::kDiscovered);
+  CHECK(listed[0].inst.tick.is_positive());
+  CHECK(venue.discovery().listed() == 1);
+}
+
 TEST_CASE("binance.venue: a symbol listed while the session runs joins the open connection") {
   Harness h;
   // ETHUSDT on the venue, as BTCUSDT.

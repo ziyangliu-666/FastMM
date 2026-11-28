@@ -14,6 +14,7 @@
 #include "fastmm/core/enums.hpp"
 #include "fastmm/core/fees.hpp"
 #include "fastmm/core/fixed_point.hpp"
+#include "fastmm/core/instrument.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -43,6 +44,25 @@ struct SymbolFilters {
   if (status == "TRADING") return TradingStatus::Trading;
   if (status == "END_OF_DAY") return TradingStatus::Closed;
   return TradingStatus::Halted;
+}
+
+// The instrument a symbol of exchangeInfo is on `venue`, as a session lists it (no id).
+[[nodiscard]] inline Instrument listed_instrument(VenueId venue, const SymbolFilters& f) noexcept {
+  Instrument inst{};
+  inst.venue = venue;
+  inst.asset_class = AssetClass::Spot;
+  inst.flags = Instrument::kEnabled;
+  static_cast<void>(inst.symbol.assign(f.symbol));
+  static_cast<void>(inst.base.assign(f.base_asset));
+  static_cast<void>(inst.quote.assign(f.quote_asset));
+  inst.tick = f.tick;
+  inst.lot = f.step;
+  inst.min_qty = f.min_qty.is_positive() ? f.min_qty : f.step;
+  inst.max_qty = f.max_qty;
+  inst.min_notional = f.min_notional;
+  inst.max_notional = f.max_notional;
+  inst.status = trading_status(f.status);
+  return inst;
 }
 
 struct RateLimitRule {

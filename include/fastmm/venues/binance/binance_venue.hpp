@@ -57,6 +57,7 @@
 #include "fastmm/venues/binance/binance_transfer.hpp"
 #include "fastmm/venues/binance/binance_user_parser.hpp"
 #include "fastmm/venues/connection_slot.hpp"
+#include "fastmm/venues/discovery.hpp"
 #include "fastmm/venues/execution_audit.hpp"
 #include "fastmm/venues/instrument_rules.hpp"
 #include "fastmm/venues/order_commands.hpp"
@@ -162,6 +163,7 @@ class BinanceVenue final : public Venue, private ReconcileHooks {
   [[nodiscard]] VenueCaps caps() const noexcept override;
   Result<void, std::string> load_reference_data(InstrumentTable& instruments) override;
   bool refresh_rules() override;
+  void set_universe(std::vector<UniverseRule> rules) override;
   Result<std::vector<VenueFee>, std::string> account_fees(
       const InstrumentTable& instruments) override;
   void attach(const SymbolTable& symbols,
@@ -210,6 +212,7 @@ class BinanceVenue final : public Venue, private ReconcileHooks {
   [[nodiscard]] std::uint64_t amends_sent() const noexcept { return amends_sent_; }
   // The trading rules as the connector last read them (refresh_rules).
   [[nodiscard]] const RulesWatch& rules() const noexcept { return rules_; }
+  [[nodiscard]] const Discovery& discovery() const noexcept { return discovery_; }
   // Venue time in ms (local wall clock + measured offset).
   [[nodiscard]] std::int64_t venue_time_ms() const noexcept;
 
@@ -271,6 +274,9 @@ class BinanceVenue final : public Venue, private ReconcileHooks {
   void on_list_request(const ControlInstrumentMsg& m);
   void on_list_reply(const net::HttpResponse& r, const Symbol& symbol, std::uint64_t tier);
   void on_instrument_listed(InstrumentId id);
+  // [[universe]]: the venue's whole list (GET /api/v3/exchangeInfo), the matching symbols offered.
+  void discover();
+  void on_discovery_reply(const net::HttpResponse& r);
   // The next SUBSCRIBE / UNSUBSCRIBE frame the market-data connection owes the demand, if due.
   void follow_md_demand();
   void drain_outbound();
@@ -430,6 +436,10 @@ class BinanceVenue final : public Venue, private ReconcileHooks {
   // and those the venue no longer lists: closed, and left out of the batch from then on.
   std::vector<InstrumentId> rules_probe_;
   FixedArray<bool> delisted_{max_instruments()};
+  // [[universe]]: the rules, and whether the venue took symbolStatus=TRADING on the whole-list read
+  // (a venue that refuses it is read without).
+  Discovery discovery_;
+  bool discovery_status_filter_ = true;
 
   int depth_limit_ = 1000;  // the snapshot depth in use (cfg_.depth_limit or auto_depth_limit)
   // Venue order id -> the client order id this session gave it, so an execution the trade history

@@ -153,6 +153,41 @@ int make_venue_slots(const Config& cfg,
       std::fprintf(stderr, "%s: %s\n", prog, e.what());
       return kExitConfig;
     }
+    // [[universe]]: the rules naming this venue (a pool's rules name its primary).
+    std::vector<UniverseRule> rules;
+    for (const UniverseRule& u : cfg.universe) {
+      if (u.venue == cfg.venues[i].name) rules.push_back(u);
+    }
+    if (!rules.empty()) {
+      if (!slot->venue->caps().discovery) {
+        std::fprintf(stderr,
+                     "%s: [[universe]] venue = \"%s\": kind \"%s\" does not list instruments "
+                     "while the session runs\n",
+                     prog,
+                     cfg.venues[i].name.c_str(),
+                     cfg.venues[i].kind.c_str());
+        return kExitConfig;
+      }
+      if (cfg.engine.max_instruments <= static_cast<std::int64_t>(cfg.instruments.size())) {
+        std::fprintf(stderr,
+                     "%s: [[universe]] lists instruments while the session runs: [engine] "
+                     "max_instruments (%lld) must leave room above the %zu configured\n",
+                     prog,
+                     static_cast<long long>(cfg.engine.max_instruments),
+                     cfg.instruments.size());
+        return kExitConfig;
+      }
+      FASTMM_LOG_INFO("{}: [[universe]]: {} rule(s), the instrument list read every {} s",
+                      cfg.venues[i].name,
+                      rules.size(),
+                      std::min_element(rules.begin(),
+                                       rules.end(),
+                                       [](const UniverseRule& a, const UniverseRule& b) {
+                                         return a.refresh_s < b.refresh_s;
+                                       })
+                          ->refresh_s);
+      slot->venue->set_universe(std::move(rules));
+    }
     if (auto r = slot->venue->load_reference_data(instruments); !r) {
       std::fprintf(stderr, "%s: %s\n", prog, r.error().c_str());
       return slot->venue->refused_account_settings() ? kExitConfig : kExitVenue;

@@ -46,6 +46,7 @@
 #include "fastmm/venues/deribit/deribit_md_feed.hpp"
 #include "fastmm/venues/deribit/deribit_order_encoder.hpp"
 #include "fastmm/venues/deribit/deribit_private_parser.hpp"
+#include "fastmm/venues/discovery.hpp"
 #include "fastmm/venues/order_commands.hpp"
 #include "fastmm/venues/raw_recorder.hpp"
 #include "fastmm/venues/reconcile_driver.hpp"
@@ -60,6 +61,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace fastmm::venues::deribit {
@@ -120,6 +122,7 @@ class DeribitVenue final : public Venue, private ReconcileHooks {
   [[nodiscard]] std::string_view name() const noexcept override { return cfg_.name; }
   [[nodiscard]] VenueCaps caps() const noexcept override;
   Result<void, std::string> load_reference_data(InstrumentTable& instruments) override;
+  void set_universe(std::vector<UniverseRule> rules) override;
   void attach(const SymbolTable& symbols,
               const InstrumentTable& instruments,
               EventSink& md_sink,
@@ -149,6 +152,7 @@ class DeribitVenue final : public Venue, private ReconcileHooks {
     return ticks_[id.value < ticks_.size() ? id.value : 0];
   }
   [[nodiscard]] std::vector<std::string> private_channels() const;
+  [[nodiscard]] const Discovery& discovery() const noexcept { return discovery_; }
   [[nodiscard]] std::int64_t clock_offset_ms() const noexcept { return clock_offset_ms_.load(); }
 
  private:
@@ -213,6 +217,21 @@ class DeribitVenue final : public Venue, private ReconcileHooks {
   void trip_venue_kill(KillReason reason);
   void apply_action(VenueAction action, int code, std::string_view msg);
   void request_resubscribe(InstrumentId id);
+  // Listing while the session runs (fastmm-ctl universe add, [[universe]]): public/get_instruments
+  // of a currency and kind, read on the REST connection; the engine's InstrumentListed takes an
+  // instrument in on the open connections.
+  void on_list_request(const ControlInstrumentMsg& m);
+  void read_instruments(std::string currency, std::string kind, Symbol wanted, std::uint64_t tier);
+  void on_instruments(const net::HttpResponse& r,
+                      std::string_view currency,
+                      std::string_view kind,
+                      const Symbol& wanted,
+                      std::uint64_t tier);
+  void on_instrument_listed(InstrumentId id);
+  void discover_next();
+  // The instrument `f` is, on this venue (no id), and its tick schedule; false when the venue does
+  // not trade it now or the connector cannot.
+  bool listed_instrument(const InstrumentInfo& f, Instrument& inst, TickSchedule& ticks) const;
   void cancel_all_async();
   void publish_status() noexcept;
   // An order the shadow table had no room for goes back as OrderTableFull.
@@ -252,6 +271,12 @@ class DeribitVenue final : public Venue, private ReconcileHooks {
   RawRecorder raw_private_;
 
   std::vector<InstrumentId> subscribed_;
+  // [[universe]]: the rules, the (currency, kind) reads of a discovery and the next to make, and
+  // the tick schedules of instruments handed to the engine and not yet listed, by symbol.
+  Discovery discovery_;
+  std::vector<std::pair<std::string, std::string>> discovery_reads_;
+  std::size_t discovery_next_ = 0;
+  std::unordered_map<std::string, TickSchedule> pending_ticks_;
   std::string access_token_;
   std::string refresh_token_;
   std::int64_t refresh_at_ns_ = 0;

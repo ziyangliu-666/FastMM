@@ -164,6 +164,8 @@ VenueCaps DeribitVenue::caps() const noexcept {
   c.supports_post_only = true;
   c.ws_order_entry = true;
   c.user_stream = !cfg_.dry_run && cfg_.credentials.usable();
+  c.listing = true;
+  c.discovery = true;
   return c;
 }
 
@@ -500,6 +502,191 @@ void DeribitVenue::request_resubscribe(InstrumentId id) {
     static_cast<void>(md_conn_.send_text(p));
   FASTMM_LOG_INFO(
       "{}: resubscribing {} for a fresh snapshot", cfg_.name, symbols_->venue_symbol(id));
+}
+
+// ---- the instrument list while the session runs
+// --------------------------------------------------
+
+void DeribitVenue::set_universe(std::vector<UniverseRule> rules) {
+  // Each configured currency, in the kinds the rules ask for: options are kind option, perpetuals
+  // and dated futures kind future.
+  bool options = false;
+  bool futures = false;
+  for (const UniverseRule& r : rules) {
+    const bool any = !r.asset_class.has_value();
+    options = options || any || *r.asset_class == AssetClass::Option;
+    futures = futures || any || *r.asset_class == AssetClass::Perpetual ||
+              *r.asset_class == AssetClass::Future;
+  }
+  discovery_reads_.clear();
+  for (const std::string& currency : cfg_.currencies) {
+    if (options) discovery_reads_.emplace_back(currency, "option");
+    if (futures) discovery_reads_.emplace_back(currency, "future");
+  }
+  discovery_.configure(std::move(rules));
+}
+
+bool DeribitVenue::listed_instrument(const InstrumentInfo& f,
+                                     Instrument& inst,
+                                     TickSchedule& ticks) const {
+  if (f.name.size() > Symbol::kCapacity || !f.is_active || (!f.state.empty() && f.state != "open"))
+    return false;
+  inst = Instrument{};
+  inst.venue = id_;
+  inst.flags = Instrument::kEnabled | Instrument::kReduceOnlySupported;
+  static_cast<void>(inst.symbol.assign(f.name));
+  return apply_instrument_info(f, inst, ticks).empty();
+}
+
+// fastmm-ctl universe add: the currency and the kind are the symbol's ("BTC-27DEC26-100000-C": BTC,
+// option; "ETH_USDC-PERPETUAL": USDC, future), read with public/get_instruments.
+void DeribitVenue::on_list_request(const ControlInstrumentMsg& m) {
+  const std::string_view sym = m.symbol.view();
+  const std::size_t dash = sym.find('-');
+  if (dash == std::string_view::npos || dash == 0) {
+    FASTMM_LOG_WARN("{}: cannot list {}: not a Deribit instrument name", cfg_.name, sym);
+    return;
+  }
+  std::string_view head = sym.substr(0, dash);
+  if (const std::size_t u = head.find('_'); u != std::string_view::npos) head = head.substr(u + 1);
+  const bool option =
+      sym.size() > 2 && sym[sym.size() - 2] == '-' &&
+      (sym.back() == 'C' || sym.back() == 'P' || sym.back() == 'c' || sym.back() == 'p');
+  std::string currency(head);
+  for (char& c : currency) c = static_cast<char>(c >= 'a' && c <= 'z' ? c - 32 : c);
+  read_instruments(std::move(currency), option ? "option" : "future", m.symbol, m.arg);
+}
+
+// public/get_instruments?currency=<c>&kind=<k>&expired=false on the REST connection. `wanted`: the
+// one symbol an operator asked for; empty: a discovery read, every instrument the rules match.
+void DeribitVenue::read_instruments(std::string currency,
+                                    std::string kind,
+                                    Symbol wanted,
+                                    std::uint64_t tier) {
+  if (rest_ == nullptr) {
+    FASTMM_LOG_WARN("{}: cannot read the instrument list: no REST connection", cfg_.name);
+    if (wanted.empty()) discovery_.finished();
+    return;
+  }
+  std::weak_ptr<int> alive = alive_;
+  const std::string target =
+      fmt::format("/public/get_instruments?currency={}&kind={}&expired=false", currency, kind);
+  const bool queued =
+      rest_->request("GET",
+                     target,
+                     {},
+                     {},
+                     [this, alive, currency, kind, wanted, tier](const net::HttpResponse& r) {
+                       if (alive.expired()) return;
+                       if (r.error != net::NetError::Canceled) {
+                         ++stats_.rest_requests;
+                         on_instruments(r, currency, kind, wanted, tier);
+                       }
+                       if (wanted.empty()) discover_next();
+                     });
+  if (!queued) {
+    FASTMM_LOG_WARN(
+        "{}: cannot read the {} {} list: the REST queue is full", cfg_.name, currency, kind);
+    if (wanted.empty()) discovery_.finished();
+  }
+}
+
+void DeribitVenue::on_instruments(const net::HttpResponse& r,
+                                  std::string_view currency,
+                                  std::string_view kind,
+                                  const Symbol& wanted,
+                                  std::uint64_t tier) {
+  std::vector<InstrumentInfo> infos;
+  std::string err = r.ok() ? decode_instruments(r.body, infos)
+                           : fmt::format("status {} {}", r.status, r.body.substr(0, 200));
+  if (!err.empty()) {
+    ++stats_.rest_errors;
+    FASTMM_LOG_WARN("{}: get_instruments {} {}: {}", cfg_.name, currency, kind, err);
+    return;
+  }
+  if (!wanted.empty()) {
+    for (const InstrumentInfo& f : infos) {
+      if (!iequals_symbol(f.name, wanted.view())) continue;
+      Instrument inst{};
+      TickSchedule ticks{};
+      if (!listed_instrument(f, inst, ticks)) {
+        FASTMM_LOG_WARN(
+            "{}: cannot list {}: not open for trading ({})", cfg_.name, wanted.view(), f.state);
+        return;
+      }
+      pending_ticks_[f.name] = ticks;
+      if (!emit_instrument_list(*order_sink_, id_, inst, tier))
+        FASTMM_LOG_WARN("{}: cannot list {}: the event ring is full", cfg_.name, wanted.view());
+      return;
+    }
+    FASTMM_LOG_WARN("{}: cannot list {}: the venue does not list it", cfg_.name, wanted.view());
+    return;
+  }
+  const std::int64_t wall = wall_now().ns;
+  std::size_t offered = 0;
+  for (const InstrumentInfo& f : infos) {
+    Instrument inst{};
+    TickSchedule ticks{};
+    if (!listed_instrument(f, inst, ticks)) continue;
+    if (!discovery_.offer(*order_sink_, *symbols_, inst, wall)) continue;
+    pending_ticks_[f.name] = ticks;
+    ++offered;
+  }
+  if (offered > 0)
+    FASTMM_LOG_INFO("{}: [[universe]]: {} new {} {} instrument(s) of {} handed to the engine",
+                    cfg_.name,
+                    offered,
+                    currency,
+                    kind,
+                    infos.size());
+}
+
+// The next (currency, kind) read of a discovery, or its end.
+void DeribitVenue::discover_next() {
+  if (discovery_next_ >= discovery_reads_.size()) {
+    discovery_.finished();
+    return;
+  }
+  const auto& [currency, kind] = discovery_reads_[discovery_next_++];
+  read_instruments(currency, kind, Symbol{}, 0);
+}
+
+// The engine listed `id`: its tick schedule, its book and its channels on the open market-data
+// connection, and the private channels of its kind if the session had none of that kind before.
+// Allocates, once per listing, on this thread.
+void DeribitVenue::on_instrument_listed(InstrumentId id) {
+  if (symbols_ == nullptr || instruments_ == nullptr || !instruments_->contains(id) ||
+      symbols_->venue_of(id) != id_)
+    return;
+  if (std::find(subscribed_.begin(), subscribed_.end(), id) != subscribed_.end()) return;
+  const Instrument& inst = instruments_->get(id);
+  const std::string symbol(inst.symbol.view());
+  if (const auto it = pending_ticks_.find(symbol); it != pending_ticks_.end()) {
+    ticks_[id.value] = it->second;
+    pending_ticks_.erase(it);
+  } else {
+    ticks_[id.value].base = inst.tick;
+  }
+  const std::vector<std::string> kinds_before = private_channels();
+  subscribed_.push_back(id);
+  stats_.books_total = static_cast<std::uint32_t>(subscribed_.size());
+  if (rest_ != nullptr) rest_->set_max_queue(rest_queue_for(subscribed_.size()));
+  if (md_feed_ != nullptr && md_feed_->add_instrument(id) && md_conn_.is_live()) {
+    std::string channels;
+    for (const std::string& c : md_feed_->channels(id))
+      channels += (channels.empty() ? "\"" : ",\"") + c + "\"";
+    const std::string frame = R"({"jsonrpc":"2.0","id":)" + std::to_string(kMdResubSubscribeId) +
+                              R"(,"method":"public/subscribe","params":{"channels":[)" + channels +
+                              "]}}";
+    if (!md_conn_.send_text(frame))
+      FASTMM_LOG_ERROR("{}: could not subscribe {}", cfg_.name, symbol);
+  }
+  // A kind the private channels did not cover (the session's first option): they are opened again.
+  if (private_conn_.opened() && private_channels() != kinds_before) {
+    private_conn_.close();
+    open_private();
+  }
+  FASTMM_LOG_INFO("{}: {} listed as id {}", cfg_.name, symbol, id.value);
 }
 
 // ---- private connection ---------------------------------------------------------------------
@@ -901,6 +1088,10 @@ void DeribitVenue::write_orders(Ring& ring) {
           send_command(*cmd);
         } else if (is_reconcile_request(h)) {
           request_open_orders();
+        } else if (is_list_request(h)) {
+          on_list_request(msg_cast<ControlInstrumentMsg>(&h));
+        } else if (is_instrument_listed(h)) {
+          on_instrument_listed(h.instrument);
         }
       },
       [this] {
@@ -1474,6 +1665,11 @@ void DeribitVenue::on_timer(std::int64_t now) {
   if (!connected_) return;
   md_feed_->on_timer(now);
   reconcile_.on_timer(now);
+  if (discovery_.read_due(now) && rest_ != nullptr && order_sink_ != nullptr) {
+    discovery_.started(now);
+    discovery_next_ = 0;
+    discover_next();
+  }
   if (refresh_at_ns_ != 0 && now >= refresh_at_ns_ && private_conn_.is_live() && !auth_in_flight_ &&
       !refresh_token_.empty()) {
     refresh_at_ns_ = 0;
