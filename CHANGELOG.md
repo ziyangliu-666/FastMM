@@ -58,6 +58,13 @@ All notable changes are recorded here (Keep a Changelog format).
 - venues: Binance Spot and USD-M read a symbol's rules for `universe add` and subscribe its streams on the open connections.
 - venues: Binance Spot and USD-M keep the bookTicker and trades of an instrument at the top-of-book level.
 - live: `fastmm-ctl universe add VENUE:SYM [--tier T]`, `universe tier SYM T` and `universe list`.
+- core: `ctx.admit(id, tier)` and `ctx.retire(id)`: a retire holds the instrument reduce-only and drops its tier to known once nothing is left to trade.
+- core: `[engine] expiry_pull_s` retires an instrument before its expiry; past it the instrument is gone and keeps its id.
+- core: `on_instrument` also reports `Halted`, `Resumed`, `Expiring`, `Retired` and `Gone`.
+- core: `ctx.tier`, `ctx.retiring`, `ctx.gone`, `ctx.max_instruments` and `ctx.underlying`.
+- python: `ctx.admit`, `ctx.retire`, `ctx.tier`, `ctx.retiring`, `ctx.gone` and `ctx.max_instruments`; `on_instrument` kinds for halts, expiry and retires.
+- live: `fastmm-ctl universe retire SYM`.
+- tools: `journal_dump.py` names `Retire` and the engine's instrument-life timer.
 
 ### Changed
 - core: the instrument tables are sized at start-up from the instrument table, no longer capped at 256.

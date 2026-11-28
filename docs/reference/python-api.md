@@ -72,7 +72,7 @@ Hook names and argument order match the [C++ hooks](strategy-api.md#hooks). Defi
 | `on_perp_state(self, ctx, inst, msg)` | a derivative's mark, index or funding arrived; `ctx.mark` and `ctx.funding` already hold it |
 | `on_risk_reject(self, ctx, reject)` | the engine's risk check refused a `send`, `replace` or quote, reported after the calling hook returns ([on_risk_reject](strategy-api.md#on_risk_reject)) |
 | `on_instrument_rules(self, ctx, inst)` | the venue changed the instrument's tick, lot, limits or trading status; `inst` holds the new ones and `inst.trading` the status ([Trading rules](venues/trading-rules.md)) |
-| `on_instrument(self, ctx, inst, kind, tier)` | `kind` `"listed"`: `inst` joined the table while the session ran, and `ctx.instruments` has it; `"tier"`: its tier changed. `tier` is `"known"`, `"watched"` or `"quoted"` ([Instruments listed while the session runs](strategy-api.md#instruments-listed-while-the-session-runs)) |
+| `on_instrument(self, ctx, inst, kind, tier)` | `kind` `"listed"`: `inst` joined the table while the session ran, and `ctx.instruments` has it; `"tier"`: an operator changed its tier; `"halted"`, `"resumed"`: the venue stopped or resumed trading it; `"expiring"`: `[engine] expiry_pull_s` before its expiry; `"retired"`: its retire is done; `"gone"`: past its expiry and retired. `tier` is `"known"`, `"watched"` or `"quoted"` ([Admit and retire](strategy-api.md#admit-and-retire)) |
 
 `inst` is an `Instrument`; `book`, `msg`, `trade`, `fill` and `update` are [views](#views-and-values).
 
@@ -125,6 +125,7 @@ py:SkewMM: parameter 'levels': cannot parse '2.5' as int (a whole number)
 | Group | API |
 |---|---|
 | Time, reference data | `now_ns`, `instruments` (tuple, index is id), `instrument(inst)`, `contains(inst)` |
+| Instrument table | `max_instruments`, `tier(inst)` -> `"known"`, `"watched"` or `"quoted"`, `admit(inst, tier="quoted")` -> bool, `retire(inst)` -> bool, `retiring(inst)`, `gone(inst)` ([Admit and retire](strategy-api.md#admit-and-retire)) |
 | Market data | `book(inst)` -> `BookView` |
 | Execution view | `own_qty(inst, side, price, at_ns=None)`, `best_ex_self(inst, side)` -> `(price, qty)`, `queue_ahead(order_id)` -> float or `None` ([Execution view](strategy-api.md#execution-view)) |
 | Portfolio | `position(inst)` -> `PositionView`, `portfolio()` -> `Portfolio` (`realized`, `unrealized`, `fees`, `net`) |
