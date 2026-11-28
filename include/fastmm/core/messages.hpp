@@ -514,11 +514,17 @@ static_assert(sizeof(InstrumentRulesMsg) == 128 && offsetof(InstrumentRulesMsg, 
 // table (ids are never reused within a session), journals its own copy with that id (kSynthetic)
 // and tells the venue (ControlCommand::InstrumentListed). A replay lists it again under the same id
 // from the venue's record; the engine's copy lets a later part of a journal, whose header table
-// was written before it, and a reader of the journal, know the id.
-//   tier   the Tier it starts at (ControlInstrumentMsg::arg)
-//   cause  kRequested: an operator's ListInstrument
+// was written before it, and a reader of the journal, know the id. A listing whose table is not the
+// engine's names its id in hdr.instrument and inst.id (a gateway's, which every strategy attached
+// to it lists alike; a simulator's): the engine takes it at that id or not at all.
+//   tier   the Tier it starts at (ControlInstrumentMsg::arg, the [[universe]] rule's)
+//   cause  kRequested: an operator's ListInstrument; kDiscovered: a [[universe]] rule matched it on
+//          the venue's instrument list; kFirstData: a backtest's [[universe]] rule, at the
+//          instrument's first market data
 struct InstrumentListMsg {
   static constexpr std::uint8_t kRequested = 0;
+  static constexpr std::uint8_t kDiscovered = 1;
+  static constexpr std::uint8_t kFirstData = 2;
   EventHeader hdr;
   Instrument inst;        // 64
   Tier tier;              // 192

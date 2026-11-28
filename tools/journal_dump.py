@@ -107,8 +107,9 @@ CONTROL_COMMANDS = ("Stop", "PullQuotes", "ResumeQuotes", "TripKill", "ResetKill
                     "FlushStats", "RecalibrateTsc", "TripVenueKill", "Flatten", "SetLimits",
                     "Reconcile", "SetUnderlyingLimit", "TakeOver", "Transfer", "ResetLossBudget",
                     "ReduceOnly", "PoolHome", "PoolSweep", "BaseFlow", "MdDemand",
-                    "ListInstrument", "InstrumentListed", "SetTier", "Retire")
+                    "ListInstrument", "InstrumentListed", "SetTier", "Retire", "Claim")
 TIERS = ("known", "watched", "quoted")
+LIST_CAUSES = ("requested", "discovered", "first_data")  # InstrumentListMsg::cause
 MD_LEVELS = {0: "none", 1: "full", 2: "top"}  # ControlCommand::MdDemand's arg
 # HomeSource (include/fastmm/core/pool_homes.hpp).
 HOME_SOURCES = ("operator", "planner", "strategy", "reconcile", "pin", "first", "spill")
@@ -246,6 +247,8 @@ def decode_body(type_name: str, body: bytes, params=()) -> str:
             out = f"command={cmd} {'on' if u64(8) else 'off'}"
         if cmd == "MdDemand":
             out = f"command={cmd} level={MD_LEVELS.get(u64(8), u64(8))}"
+        if cmd == "Claim":
+            out = f"command={cmd} {'granted' if u64(8) else 'asked or refused'}"
         if cmd in ("InstrumentListed", "SetTier"):
             out = f"command={cmd} tier={TIERS[u64(8)] if u64(8) < len(TIERS) else u64(8)}"
         if cmd == "ListInstrument" and len(body) >= 37:  # ControlInstrumentMsg: symbol at 16
@@ -322,14 +325,15 @@ def decode_body(type_name: str, body: bytes, params=()) -> str:
                 f"min_notional={dec(q(32))} max_notional={dec(q(40))} "
                 f"status={TRADING_STATUS.get(body[48], body[48])} changed={'|'.join(changed)} "
                 f"cause={'refusal' if body[50] == 1 else 'refresh'}")
-    if type_name == "InstrumentList" and len(body) >= 129:  # Instrument (128 B), then the tier
+    if type_name == "InstrumentList" and len(body) >= 130:  # Instrument (128 B), then the tier
         iid, venue, asset, flags, _dec, tick, lot, min_qty, _max_qty, min_notional, _mult, _max_n = \
             INSTRUMENT_HOT.unpack_from(body, 0)
         status = TRADING_STATUS.get(body[119] >> 4, body[119] >> 4)
         return (f"symbol={fixed_string(body[80:101], 20)} base={fixed_string(body[101:110], 8)} "
                 f"quote={fixed_string(body[110:119], 8)} asset_class={asset} tick={dec(tick)} "
                 f"lot={dec(lot)} min_qty={dec(min_qty)} min_notional={dec(min_notional)} "
-                f"status={status} tier={TIERS[body[128]] if body[128] < len(TIERS) else body[128]}")
+                f"status={status} tier={TIERS[body[128]] if body[128] < len(TIERS) else body[128]} "
+                f"cause={LIST_CAUSES[body[129]] if body[129] < len(LIST_CAUSES) else body[129]}")
     if type_name == "PositionUpdate":
         return f"qty={dec(q(0))} avg_px={dec(q(8))} realized={dec(q(16))} unrealized={dec(q(24))} fees={dec(q(32))}"
     return f"({len(body)} body bytes)"

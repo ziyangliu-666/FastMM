@@ -350,6 +350,76 @@ std::vector<std::string> get_strings(const toml::table& t, std::string_view key)
   return out;
 }
 
+// The [[universe]] spelling of an asset class.
+std::string_view universe_asset_class(AssetClass a) noexcept {
+  switch (a) {
+    case AssetClass::Spot:
+      return "spot";
+    case AssetClass::Perpetual:
+      return "perpetual";
+    case AssetClass::Future:
+      return "future";
+    case AssetClass::Option:
+      return "option";
+    case AssetClass::Fx:
+      return "fx";
+    case AssetClass::Equity:
+      return "equity";
+  }
+  return "spot";
+}
+
+// [[universe]] (core/universe.hpp): after [venues] and the pools, whose names a rule gives. A pool
+// member lists nothing of its own: its rules name the primary.
+void parse_universe(const toml::node& node, Config& cfg) {
+  const toml::array* list = node.as_array();
+  if (list == nullptr || !list->is_array_of_tables())
+    fail_at(node, "universe must be [[universe]] tables");
+  for (const toml::node& n : *list) {
+    const toml::table& t = *n.as_table();
+    validate_table(t, "universe[]");
+    UniverseRule r;
+    get(t, "venue", r.venue);
+    const VenueSection* v = cfg.venue(r.venue);
+    if (v == nullptr)
+      fail_at(*t.get("venue"), fmt::format("[[universe]]: unknown venue '{}'", r.venue));
+    if (!v->pool_of.empty())
+      fail_at(*t.get("venue"),
+              fmt::format("[[universe]]: '{}' is a member of pool '{}'; name the primary",
+                          r.venue,
+                          v->pool_of));
+    get(t, "match", r.match);
+    if (r.match.empty()) fail_at(*t.get("match"), "universe.match cannot be empty");
+    std::string text;
+    if (const toml::node* at = t.get("asset_class")) {
+      get(t, "asset_class", text);
+      r.asset_class = parse_asset_class(text);
+      if (!r.asset_class)
+        fail_at(*at,
+                fmt::format("universe.asset_class: '{}' is not spot, perpetual, future, option, fx "
+                            "or equity",
+                            text));
+    }
+    get(t, "base", r.base);
+    get(t, "quote", r.quote);
+    std::int64_t days = 0;
+    get(t, "expiry_within_d", days);
+    if (days < 0 || days > 3650)
+      fail_at(*t.get("expiry_within_d"), "universe.expiry_within_d must be in [0, 3650]");
+    r.expiry_within_ns = days * 86'400'000'000'000LL;
+    if (const toml::node* at = t.get("tier")) {
+      get(t, "tier", text);
+      if (!parse_tier(text, r.tier))
+        fail_at(*at, fmt::format("universe.tier: '{}' is not known, watched or quoted", text));
+    }
+    get(t, "refresh_s", r.refresh_s);
+    if (r.refresh_s < UniverseRule::kMinRefreshS || r.refresh_s > 86'400)
+      fail_at(*t.get("refresh_s"),
+              fmt::format("universe.refresh_s must be in [{}, 86400]", UniverseRule::kMinRefreshS));
+    cfg.universe.push_back(std::move(r));
+  }
+}
+
 // [[windows]] (core/windows.hpp): every key checked here, so a mistake fails the load with its
 // line; the scopes' instruments are resolved by window_config.
 void parse_windows(const toml::node& node, Config& cfg) {
@@ -841,6 +911,7 @@ Config Config::parse(std::string_view text, const LoadOptions& opts, std::string
   static constexpr std::string_view kKnownSections[] = {"engine",
                                                         "venues",
                                                         "instruments",
+                                                        "universe",
                                                         "strategy",
                                                         "ab",
                                                         "risk",
@@ -1253,6 +1324,7 @@ Config Config::parse(std::string_view text, const LoadOptions& opts, std::string
   }
   check_treasuries(doc, cfg);
   check_pools(doc, cfg);
+  if (const toml::node* u = doc.get("universe")) parse_universe(*u, cfg);
 
   // [strategy]
   if (const auto* t = doc["strategy"].as_table()) {
@@ -1929,6 +2001,17 @@ std::string Config::redacted() const {
     if (i.taker_bps) kv("taker_bps", *i.taker_bps);
     if (!i.initial_margin.empty()) kq("initial_margin", i.initial_margin);
   }
+  for (const UniverseRule& u : universe) {
+    out += "\n[[universe]]\n";
+    kq("venue", u.venue);
+    kq("match", u.match);
+    if (u.asset_class) kq("asset_class", std::string(universe_asset_class(*u.asset_class)));
+    if (!u.base.empty()) kq("base", u.base);
+    if (!u.quote.empty()) kq("quote", u.quote);
+    if (u.expiry_within_ns > 0) kv("expiry_within_d", u.expiry_within_ns / 86'400'000'000'000LL);
+    kq("tier", std::string(to_string(u.tier)));
+    kv("refresh_s", u.refresh_s);
+  }
   out += "\n[strategy]\n";
   kq("name", strategy.name);
   if (strategy.max_param_age_ms != 0) kv("max_param_age_ms", strategy.max_param_age_ms);
@@ -2378,6 +2461,25 @@ std::string Config::effective_toml() const {
       arr.push_back(std::move(t));
     }
     root.insert("instruments", std::move(arr));
+  }
+
+  // Only when present, so a configuration without it keeps its effective text and hash.
+  if (!universe.empty()) {
+    toml::array arr;
+    for (const UniverseRule& u : universe) {
+      toml::table t;
+      t.insert("venue", u.venue);
+      t.insert("match", u.match);
+      if (u.asset_class) t.insert("asset_class", std::string(universe_asset_class(*u.asset_class)));
+      if (!u.base.empty()) t.insert("base", u.base);
+      if (!u.quote.empty()) t.insert("quote", u.quote);
+      if (u.expiry_within_ns > 0)
+        t.insert("expiry_within_d", u.expiry_within_ns / 86'400'000'000'000LL);
+      t.insert("tier", std::string(to_string(u.tier)));
+      t.insert("refresh_s", u.refresh_s);
+      arr.push_back(std::move(t));
+    }
+    root.insert("universe", std::move(arr));
   }
 
   toml::table st;
