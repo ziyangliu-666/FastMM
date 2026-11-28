@@ -316,7 +316,15 @@ class Engine {
     }
     risk_.set_underlying(cfg.underlying);
     balances_->build(instruments_, cfg.fees, cfg.balance, &cfg_.pools);
-    balances_->reserve(list_cap_, pools_on_);
+    {
+      // The instruments listed while the session runs, each on every account of its venue's pool.
+      std::size_t accounts = 1;
+      for (std::size_t v = 0; pools_on_ && v < kMaxVenues; ++v) {
+        accounts = std::max(accounts,
+                            cfg_.pools.members(VenueId{static_cast<std::uint8_t>(v)}).size());
+      }
+      balances_->reserve(list_cap_ - instruments_.size(), accounts);
+    }
     if (cfg.base_flows != BaseFlows::Off) build_flows();
     perp_.configure(cfg.perp);
     // Venues whose positions wait for their first reconciliation: only those an instrument trades,
