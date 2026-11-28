@@ -1156,6 +1156,10 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
       return kExitConfig;
     }
     read_previous();
+    if (!cfg.universe.empty())
+      FASTMM_LOG_WARN(
+          "[[universe]] is the gateway's: a strategy attached to one takes the instruments the "
+          "gateway lists, and claims those it trades (ctx.admit to quoted)");
     GatewayAttachRequest req;
     req.engine = cfg.engine.name;
     req.blocks = cfg.spin_mode() == SpinMode::Adaptive;
@@ -1456,8 +1460,12 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
   }
   // [engine] max_instruments: room for the instruments listed while the session runs, made before
   // any other thread reads the table (the engine publishes into it: TablePublisher below).
-  instruments.reserve(std::clamp<std::size_t>(
-      static_cast<std::size_t>(cfg.engine.max_instruments), instruments.size(), max_instruments()));
+  // Attached to a gateway: room for the gateway's table, whose listings take the same ids here.
+  const std::size_t table_room =
+      via_gateway ? std::max<std::size_t>(static_cast<std::size_t>(cfg.engine.max_instruments),
+                                          gateway->instrument_room())
+                  : static_cast<std::size_t>(cfg.engine.max_instruments);
+  instruments.reserve(std::clamp<std::size_t>(table_room, instruments.size(), max_instruments()));
   // An instrument the engine listed goes into the tables the venues and the control socket read,
   // on the engine thread, before the engine tells the venue (LiveTransport::publish_instrument).
   struct TablePublisher {
@@ -1495,7 +1503,7 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
                                       : TscClock::kDefaultSlewHorizon);
   TscCalibration last_tsc = clock.calibration();  // main thread's copy of the latest publish
   LiveTransport transport;
-  if (!via_gateway) transport.set_publish_hook(&TablePublisher::publish, &table_publisher);
+  transport.set_publish_hook(&TablePublisher::publish, &table_publisher);
   RingFeed feed;
   // [venues.*] md_copy_cpus: market-data copies on threads of their own (venue_slot.hpp).
   MdCopyThreads copy_threads;
@@ -1725,7 +1733,7 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
   deps.engine.md_on_demand = cfg.engine.md_on_demand;
   deps.engine.md_release = seconds(cfg.engine.md_release_s);
   deps.engine.order_slots = static_cast<std::size_t>(cfg.engine.order_slots);
-  deps.engine.max_instruments = static_cast<std::size_t>(cfg.engine.max_instruments);
+  deps.engine.max_instruments = table_room;
   deps.engine.expiry_pull = seconds(cfg.engine.expiry_pull_s);
   deps.engine.queue_conservatism_bps = std::llround(cfg.engine.queue_conservatism * 10'000.0);
   deps.engine.max_param_age = milliseconds(cfg.strategy.max_param_age_ms);

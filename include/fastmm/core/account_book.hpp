@@ -50,6 +50,13 @@ class AccountBook {
   }
 
   [[nodiscard]] const PositionTracker& positions() const noexcept { return pos_; }
+  // An instrument listed while the gateway runs (on `venue`, in currency `ccy` of the FxPlan): it
+  // gets its book. Allocates; the venue's network thread.
+  void list(const Instrument& inst, VenueId venue, std::uint8_t ccy) {
+    if (inst.venue != venue || inst.id.value >= books_.size() || books_[inst.id.value]) return;
+    books_[inst.id.value] = std::make_unique<Book>();
+    pos_.set_currency(inst.id, ccy);
+  }
 
   // Has this execution been booked? Remembers it if not, with `tag` (the gateway's attribution of
   // it). An execution without an id cannot be recognised again and counts as new, as in the OMS.

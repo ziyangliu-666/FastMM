@@ -469,4 +469,61 @@ TEST_CASE(
   remove_all_of({status});
 }
 
+TEST_CASE(
+    "gateway ops: universe add lists a symbol while a strategy is attached; the strategy lists it "
+    "at the gateway's id, claims it and quotes it") {
+  ServerFixture fx(two_markets(kEthUsdt));
+  // The gateway starts with BTCUSDT alone, and room for more.
+  const SessionFiles gw = write_config(fx, "gw-univ-gw", "exit", "1000");
+  rewrite(gw.config, [](std::string& t) {
+    replace_first(t, "[engine]\n", "[engine]\nmax_instruments = 8\n");
+  });
+  const SessionFiles a = write_config(fx, "gw-univ-a", "exit", "1000");
+  for (const SessionFiles* f : {&gw, &a})
+    remove_all_of({f->epoch, f->kill, f->journal_dir, f->config + ".log", f->status});
+  const GatewayProcess g = spawn_gateway_with(gw, {"--duration", "300s"});
+  wait_gateway_up(fx, g);
+  const pid_t pa = spawn_strategy(a, g);
+  const std::uint16_t ea = wait_resting(fx, a, {});
+  const std::size_t before = open_of(fx, ea);
+
+  const Output added = ctl(g, {"universe", "add", "sim:ETHUSDT"});
+  INFO(added.out);
+  CHECK(added.rc == 0);
+  CHECK(added.out.starts_with("ok "));
+  // Listed at id 1, claimed by the only strategy, quoted: more of its orders rest.
+  Output list;
+  REQUIRE_MESSAGE(wait_until(
+                      [&] {
+                        list = ctl(g, {"universe", "list"});
+                        return list.out.find("1 sim:ETHUSDT") != std::string::npos &&
+                               list.out.find("gw-univ-a", list.out.find("sim:ETHUSDT")) !=
+                                   std::string::npos;
+                      },
+                      15000),
+                  list.out << fastmm::test::read_file(g.log));
+  CHECK(wait_until([&] { return open_of(fx, ea) > before; }, 15000));
+  CHECK(log_has(g.log, "claimed sim:ETHUSDT"));
+
+  // The strategy's journal: the listing at the gateway's id, and the granted claim.
+  stop_strategy(pa);
+  stop_gateway(g);
+  bool listed = false;
+  bool granted = false;
+  for (const auto& e : std::filesystem::directory_iterator(a.journal_dir)) {
+    if (e.path().extension() != ".fmj") continue;
+    JournalReader r;
+    REQUIRE(r.open(e.path().string()).has_value());
+    r.for_each([&](const EventHeader* h) {
+      if ((h->flags & EventHeader::kOutbound) != 0) return;
+      if (h->type == EventType::InstrumentList && h->instrument == InstrumentId{1})
+        listed = listed || msg_cast<InstrumentListMsg>(h).inst.symbol == "ETHUSDT";
+      if (h->type == EventType::Control && msg_cast<ControlMsg>(h).command == ControlCommand::Claim)
+        granted = granted || msg_cast<ControlMsg>(h).arg == 1;
+    });
+  }
+  CHECK(listed);
+  CHECK(granted);
+}
+
 #endif  // FASTMM_LIVE_EXE && FASTMM_GATEWAY_EXE && FASTMM_TOP_EXE && FASTMM_CTL_EXE

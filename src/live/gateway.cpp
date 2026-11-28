@@ -49,6 +49,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -296,6 +297,7 @@ struct Route {
   std::int64_t replay_from_ms = 0;
   const std::unordered_set<std::string>* known = nullptr;
   std::uint8_t slot = 0;                       // its [engine] name's slot (Account::share)
+  std::uint32_t attach_id = 0;                 // Attachment::id
   FixedArray<bool> claims{max_instruments()};  // the instruments it trades
   // Executions it was given from VenueRouter::parked (fill_key): a replay's copy of one is not
   // given again.
@@ -331,11 +333,27 @@ struct CancelReq {
   VenueOrderId venue_order_id;
 };
 
+// What the network threads hand the main thread, which owns the instrument table and who trades
+// what: the instruments their venues listed (an operator's `universe add`, a [[universe]] rule) and
+// the strategies' claims (ControlCommand::Claim). Gateway::process_inbox() takes them.
+struct Inbox {
+  struct Claim {
+    std::uint32_t attach_id;
+    std::size_t venue;
+    InstrumentId inst;
+  };
+  std::mutex mu;
+  std::vector<InstrumentListMsg> listings;
+  std::vector<Claim> claims;
+};
+
 // A venue's router: its network thread's view of the attachments and of the orders at the venue.
 // Everything but the atomics belongs to that thread.
 struct VenueRouter {
   VenueSlot* slot = nullptr;
   VenueId vid{};
+  std::size_t index = 0;
+  Inbox* inbox = nullptr;
   const InstrumentTable* insts = nullptr;
   StaticVector<Route*, gw::kMaxAttachments> routes;
   FixedArray<Route*> owner{max_instruments()};
@@ -1292,6 +1310,16 @@ void route_order(VenueRouter& v, const EventHeader& h) {
     case EventType::Reconcile:
       route_reconcile(v, msg_cast<ReconcileMsg>(&h));
       return;
+    case EventType::InstrumentList: {
+      // The venue read the rules of a symbol: the main thread gives it the table's next id and
+      // every attachment hears of it (Gateway::list).
+      InstrumentListMsg m;
+      if (h.len < sizeof m) return;
+      std::memcpy(static_cast<void*>(&m), &h, sizeof m);
+      const std::lock_guard lock(v.inbox->mu);
+      v.inbox->listings.push_back(m);
+      return;
+    }
     case EventType::Balance:
       // The account's, and every attachment's: each engine keeps the venue's balances too.
       v.balances->on_report(msg_cast<BalanceMsg>(&h));
@@ -1567,13 +1595,21 @@ std::size_t forward(VenueRouter& v, Route& r) {
         if (msg_cast<ControlMsg>(&h).command == ControlCommand::Reconcile)
           r.snapshot_pending = true;
         // The gateway's books serve every attached strategy: one strategy's market-data demand
-        // does not unsubscribe them, and its table is the gateway's (no listing through it).
+        // does not unsubscribe them, and its table is the gateway's (no listing through it); a
+        // claim of an instrument goes to the main thread.
         switch (msg_cast<ControlMsg>(&h).command) {
           case ControlCommand::MdDemand:
           case ControlCommand::ListInstrument:
           case ControlCommand::InstrumentListed:
             send = false;
             break;
+          case ControlCommand::Claim: {
+            // Who trades what is the main thread's (Gateway::claim); it answers on the order ring.
+            send = false;
+            const std::lock_guard lock(v.inbox->mu);
+            v.inbox->claims.push_back(Inbox::Claim{r.attach_id, v.index, h.instrument});
+            break;
+          }
           default:
             break;
         }
@@ -1800,6 +1836,26 @@ void on_net_threads(VenueSlots& slots, const std::function<void(std::size_t)>& f
   }
 }
 
+// Runs fn() on this thread while every network thread waits in a task posted to it: the account's
+// state that every thread reads (the underlyings' members) changes with nobody reading it.
+void with_net_threads_held(VenueSlots& slots, const std::function<void()>& fn) {
+  std::atomic<std::size_t> held{0};
+  std::atomic<std::size_t> left{0};
+  std::atomic<bool> release{false};
+  for (std::size_t i = 0; i < slots.size(); ++i) {
+    slots[i]->reactor->post([&] {
+      held.fetch_add(1, std::memory_order_acq_rel);
+      while (!release.load(std::memory_order_acquire)) _mm_pause();
+      left.fetch_add(1, std::memory_order_release);
+    });
+    slots[i]->reactor->wake();
+  }
+  while (held.load(std::memory_order_acquire) != slots.size()) sleep_for(microseconds(20));
+  fn();
+  release.store(true, std::memory_order_release);
+  while (left.load(std::memory_order_acquire) != slots.size()) sleep_for(microseconds(20));
+}
+
 // "1.5", "-0.001": a fixed-point value for a formatted line.
 template <class Tag>
 std::string dec(Fixed<Tag> v) {
@@ -1889,6 +1945,7 @@ class Gateway {
           const GatewayOptions& opts,
           VenueSlots& slots,
           InstrumentTable& insts,
+          venues::SymbolTable& symbols,
           gw::WakePage* net_page,
           int net_page_fd,
           Account& acct,
@@ -1899,6 +1956,7 @@ class Gateway {
         opts_(opts),
         slots_(slots),
         instruments_(insts),
+        symbols_(symbols),
         net_page_fd_(net_page_fd),
         acct_(acct),
         kill_path_(std::move(kill_path)),
@@ -1909,6 +1967,12 @@ class Gateway {
     const FeeTable fees = fee_table(cfg, &insts, &venue_names);
     BalanceConfig balance = balance_config(cfg, &insts, &venue_names);
     balance.check = cfg.gateway.check_balance;
+    fees_ = fees;
+    balance_ = balance;
+    pools_ = cfg.pool_plan();
+    list_cap_ = std::min<std::size_t>(
+        insts.room(),
+        std::max<std::size_t>(static_cast<std::size_t>(cfg.engine.max_instruments), insts.size()));
     std::int64_t max_notional = 0;
     if (!cfg.gateway.max_open_notional.empty()) {
       if (const auto n = Notional::from_decimal(cfg.gateway.max_open_notional))
@@ -1918,6 +1982,8 @@ class Gateway {
       auto v = std::make_unique<VenueRouter>();
       v->slot = slots[i].get();
       v->vid = VenueId{static_cast<std::uint8_t>(i)};
+      v->index = i;
+      v->inbox = &inbox_;
       v->insts = &insts;
       v->rate.configure(static_cast<std::uint32_t>(cfg.gateway.orders_per_sec),
                         static_cast<std::uint32_t>(cfg.gateway.burst),
@@ -2697,6 +2763,263 @@ class Gateway {
   }
 
   // One request on the control socket, its reply.
+  // ---- the instrument table while the gateway runs ---------------------------------------------
+  // What the network threads handed over: listings first, so a claim of one listed in the same
+  // round finds it.
+  void process_inbox() {
+    std::vector<InstrumentListMsg> listings;
+    std::vector<Inbox::Claim> claims;
+    {
+      const std::lock_guard lock(inbox_.mu);
+      listings.swap(inbox_.listings);
+      claims.swap(inbox_.claims);
+    }
+    for (const InstrumentListMsg& m : listings) list(m);
+    for (const Inbox::Claim& c : claims) claim(c);
+  }
+
+  // A venue listed an instrument: it takes the table's next id here and in the venues' symbol
+  // table, the account's state for it, its venue (and pool) are told, its market data follows its
+  // tier, and every attachment lists it under that id (InstrumentListMsg naming the id), not
+  // enabled: nobody trades it until a strategy claims it.
+  void list(const InstrumentListMsg& m) {
+    Instrument inst = m.inst;
+    const VenueId venue = pools_.primary(inst.venue);
+    inst.venue = venue;
+    const std::string_view sym = inst.symbol.view();
+    if (instruments_.find(venue, sym) != nullptr) return;
+    const auto refuse = [&](std::string_view why) {
+      ++listings_refused_;
+      FASTMM_LOG_WARN("gateway: cannot list {}:{}: {}", venue_name(venue), sym, why);
+    };
+    if (venue.value >= slots_.size()) return refuse("no such venue");
+    if (instruments_.size() >= list_cap_)
+      return refuse("the table is full ([engine] max_instruments)");
+    std::uint8_t ccy = 0;
+    if (acct_.fx.active()) {
+      const int c = acct_.fx.index_of(inst.settlement_ccy());
+      if (c < 0) return refuse("[accounting] does not convert its settlement currency");
+      ccy = static_cast<std::uint8_t>(c);
+    } else if (const SettlementMix mix = instruments_.settlement_mix();
+               (acct_.max_loss > 0 || acct_.exposure_limits()) && mix.first != nullptr &&
+               !InstrumentTable::settle_alike(inst, *mix.first)) {
+      return refuse(
+          "it settles in another currency than the account and [accounting] converts none");
+    }
+    const auto added = instruments_.publish(inst);
+    if (!added) return refuse("the table did not take it");
+    const InstrumentId id = *added;
+    inst.id = id;
+    if (!symbols_.add(id, venue, sym))
+      FASTMM_LOG_ERROR("gateway: the symbol table did not take {}", sym);
+    ++listings_;
+    // What every network thread reads of the account: its underlying (the currency is the
+    // venue's thread's alone).
+    if (const int u = acct_.und.underlying_for(inst); u >= 0)
+      with_net_threads_held(slots_, [&] { acct_.und.add(id, static_cast<std::size_t>(u)); });
+    const MdLevel level = m.tier == Tier::Quoted    ? MdLevel::Full
+                          : m.tier == Tier::Watched ? MdLevel::Top
+                                                    : MdLevel::None;
+    md_level_[id.value] = level;
+    InstrumentListMsg fwd{};
+    init_header(fwd, EventType::InstrumentList, id, venue);
+    fwd.inst = inst;
+    fwd.inst.flags = static_cast<std::uint8_t>(fwd.inst.flags & ~Instrument::kEnabled);
+    fwd.tier = m.tier;
+    fwd.cause = m.cause;
+    fwd.hdr.recv_ts = wall_now();
+    fwd.hdr.t0_cycles = rdtscp();
+    const PoolMembers members = pools_.members(venue);
+    on_net_threads(slots_, [&](std::size_t i) {
+      VenueRouter& v = *routers_[i];
+      v.balances->add(inst, fees_, balance_, &pools_);
+      bool member = false;
+      for (std::size_t k = 0; k < members.count; ++k) member = member || members.venue[k] == v.vid;
+      if (!member) return;
+      if (v.vid == venue) {
+        if (acct_.fx.active()) acct_.fx.ccy[id.value] = ccy;
+        v.book->list(inst, venue, ccy);
+      }
+      ControlMsg c{};
+      init_header(c, EventType::Control, id, v.vid);
+      c.command = ControlCommand::InstrumentListed;
+      c.arg = static_cast<std::uint64_t>(m.tier);
+      c.hdr.recv_ts = wall_now();
+      if (!v.slot->outbound->try_push(&c, c.hdr.len))
+        FASTMM_LOG_ERROR(
+            "gateway: {}'s outbound ring is full: {} not taken in", v.slot->venue->name(), sym);
+      if (v.vid == venue && level != MdLevel::None) {
+        c.command = ControlCommand::MdDemand;
+        c.arg = md_demand_arg(level);
+        static_cast<void>(v.slot->outbound->try_push(&c, c.hdr.len));
+      }
+      v.slot->venue->on_wake();
+      if (v.vid == venue) {
+        for (Route* r : v.routes) push_order(*r, fwd.hdr);
+      }
+    });
+    FASTMM_LOG_INFO("gateway: {}:{} listed as id {} ({}, {}): tick {} lot {}; {} strategies told",
+                    venue_name(venue),
+                    sym,
+                    id.value,
+                    to_string(m.tier),
+                    m.cause == InstrumentListMsg::kDiscovered ? "discovered" : "asked for",
+                    inst.tick,
+                    inst.lot,
+                    atts_.size());
+  }
+
+  // A strategy claims an instrument (ControlCommand::Claim): granted unless another live
+  // attachment trades it ([gateway.shared] instruments are anyone's). The first owner of an
+  // instrument nobody owned before starts the account's position of it flat, as an owner whose
+  // store holds none does at attach. The answer goes back on the order ring of the venue it came
+  // by.
+  void claim(const Inbox::Claim& c) {
+    Attachment* a = nullptr;
+    for (const auto& ap : atts_) {
+      if (ap->id == c.attach_id) a = ap.get();
+    }
+    if (a == nullptr || c.venue >= slots_.size()) return;  // detached meanwhile
+    const InstrumentId id = c.inst;
+    const bool known = instruments_.contains(id);
+    const bool shared = known && acct_.shared[id.value];
+    const Attachment* other = known ? owner_[id.value] : nullptr;
+    const bool grant = known && (shared || other == nullptr || other == a);
+    bool seed = false;
+    bool share = false;
+    if (grant) {
+      if (std::find(a->owned.begin(), a->owned.end(), id) == a->owned.end()) a->owned.push_back(id);
+      if (shared) {
+        share = !share_seeded_[id.value].test(a->slot);
+        share_seeded_[id.value].set(a->slot);
+      } else {
+        owner_[id.value] = a;
+        seed = !seeded_[id.value];
+        seeded_[id.value] = true;
+      }
+      ++claims_granted_;
+    } else {
+      ++claims_refused_;
+    }
+    const VenueId venue = known ? instruments_.get(id).venue : VenueId{};
+    const bool full = grant && md_level_[id.value] != MdLevel::Full;
+    if (full) md_level_[id.value] = MdLevel::Full;
+    on_net_threads(slots_, [&](std::size_t i) {
+      VenueRouter& v = *routers_[i];
+      Route& r = a->routes[i];
+      if (grant) {
+        r.claims[id.value] = true;
+        if (v.vid == venue) {
+          if (!shared) v.owner[id.value] = &r;
+          if (seed) {
+            set_account_position(v, id, Qty{}, Price{});
+            v.seed_from_ms[id.value] = r.replay_from_ms;
+            v.seed_known[id.value] = a->known[i];
+            v.seeded[id.value] = true;
+          }
+          if (share) {
+            seed_share(v, id, r.slot, Qty{}, Price{});
+            v.share_seeds[id.value].push_back(
+                VenueRouter::ShareSeed{r.slot, r.replay_from_ms, a->known[i]});
+          }
+          if (!v.parked.empty()) unpark(v);
+          // A strategy that quotes it needs its whole book, which the gateway's books serve.
+          if (full) {
+            ControlMsg md{};
+            init_header(md, EventType::Control, id, v.vid);
+            md.command = ControlCommand::MdDemand;
+            md.arg = md_demand_arg(MdLevel::Full);
+            md.hdr.recv_ts = wall_now();
+            if (v.slot->outbound->try_push(&md, md.hdr.len)) v.slot->venue->on_wake();
+          }
+        }
+      }
+      if (i != c.venue) return;
+      ControlMsg rep{};
+      init_header(rep, EventType::Control, id, v.vid);
+      rep.command = ControlCommand::Claim;
+      rep.arg = grant ? 1 : 0;
+      rep.hdr.recv_ts = wall_now();
+      rep.hdr.t0_cycles = rdtscp();
+      push_order(r, rep.hdr);
+    });
+    if (!known) {
+      FASTMM_LOG_WARN("gateway: {} claimed instrument {}, which the table does not hold",
+                      std::string_view(a->who()),
+                      id.value);
+      return;
+    }
+    const Instrument& inst = instruments_.get(id);
+    if (grant) {
+      FASTMM_LOG_INFO("gateway: {} claimed {}:{}{}",
+                      std::string_view(a->who()),
+                      venue_name(inst.venue),
+                      inst.symbol.view(),
+                      shared ? " (shared)" : "");
+    } else {
+      FASTMM_LOG_WARN("gateway: {} cannot claim {}:{}: {} trades it",
+                      std::string_view(a->who()),
+                      venue_name(inst.venue),
+                      inst.symbol.view(),
+                      std::string_view(other->who()));
+    }
+  }
+
+  [[nodiscard]] std::string_view venue_name(VenueId v) const noexcept {
+    return v.value < slots_.size() ? slots_[v.value]->venue->name() : std::string_view("?");
+  }
+
+  // `universe add VENUE:SYM [--tier T]` and `universe list` on the gateway's control socket.
+  [[nodiscard]] std::string universe_command(const std::vector<std::string_view>& words) {
+    if (words.size() >= 2 && words[1] == "list") {
+      std::string out = fmt::format("ok {} instruments\n", instruments_.size());
+      for (const Instrument& i : instruments_) {
+        const Attachment* o = owner_[i.id.value];
+        out += fmt::format("{} {}:{} {}{}\n",
+                           i.id.value,
+                           venue_name(i.venue),
+                           i.symbol.view(),
+                           to_string(i.status),
+                           acct_.shared[i.id.value] ? " shared"
+                           : o != nullptr           ? " " + o->engine
+                                                    : std::string());
+      }
+      return out;
+    }
+    Tier tier = Tier::Quoted;
+    if (words.size() < 3 || words[1] != "add" || (words.size() != 3 && words.size() != 5) ||
+        (words.size() == 5 && (words[3] != "--tier" || !parse_tier(words[4], tier))))
+      return "error usage: universe add VENUE:SYM [--tier known|watched|quoted] | universe list\n";
+    const std::size_t colon = words[2].find(':');
+    if (colon == std::string_view::npos || colon == 0 || colon + 1 == words[2].size())
+      return "error name the venue: universe add VENUE:SYM\n";
+    const VenueId vid = pools_.primary(cfg_.venue_id(words[2].substr(0, colon)));
+    if (!vid.valid() || vid.value >= slots_.size())
+      return "error no venue named '" + std::string(words[2].substr(0, colon)) + "'\n";
+    if (!slots_[vid.value]->venue->caps().listing)
+      return "error this venue cannot list symbols while the gateway runs\n";
+    if (instruments_.size() >= list_cap_)
+      return fmt::format(
+          "error the table holds {} instruments, as many as [engine] "
+          "max_instruments allows\n",
+          instruments_.size());
+    ControlInstrumentMsg req{};
+    init_header(req, EventType::Control, InstrumentId{}, vid);
+    req.command = ControlCommand::ListInstrument;
+    req.arg = static_cast<std::uint64_t>(tier);
+    if (!req.symbol.assign(words[2].substr(colon + 1))) return "error the symbol is too long\n";
+    req.hdr.recv_ts = wall_now();
+    bool queued = false;
+    on_net_threads(slots_, [&](std::size_t i) {
+      if (i != vid.value) return;
+      queued = routers_[i]->slot->outbound->try_push(&req, req.hdr.len);
+      if (queued) routers_[i]->slot->venue->on_wake();
+    });
+    if (!queued) return "error the venue's outbound ring is full; try again\n";
+    return fmt::format(
+        "ok {} asked for as {}; `universe list` shows it once listed\n", words[2], to_string(tier));
+  }
+
   [[nodiscard]] std::string command(std::string_view request) {
     std::vector<std::string_view> words;
     for (std::size_t i = 0; i < request.size();) {
@@ -2717,6 +3040,7 @@ class Gateway {
       return attachments_text();
     }
     if (verb == "pull" || verb == "resume") return pull_or_resume(request);
+    if (verb == "universe") return universe_command(words);
     if (verb == "kill") {
       if (words.size() > 1) return "error kill takes no arguments\n";
       return operator_kill();
@@ -3066,6 +3390,7 @@ class Gateway {
       r.waker = strategy_blocks ? a.engine_waker.get() : nullptr;
       r.known = a.known[i].get();
       r.slot = *slot;
+      r.attach_id = a.id;
       for (const InstrumentId inst : a.owned) r.claims[inst.value] = true;
     }
     a.slot = *slot;
@@ -3171,6 +3496,7 @@ class Gateway {
     rep.instrument_bytes = sizeof(Instrument);
     rep.gateway_pid = static_cast<std::uint32_t>(::getpid());
     rep.session_epoch = a.epoch;
+    rep.instrument_room = static_cast<std::uint32_t>(list_cap_);
     if (cfg_.spin_mode() == SpinMode::Adaptive) rep.flags |= gw::kGatewayBlocks;
     std::memcpy(out.data(), &rep, sizeof rep);
     std::byte* p = out.data() + sizeof rep;
@@ -3270,7 +3596,20 @@ class Gateway {
   const Config& cfg_;
   const GatewayOptions& opts_;
   VenueSlots& slots_;
-  const InstrumentTable& instruments_;
+  InstrumentTable& instruments_;
+  venues::SymbolTable& symbols_;
+  FeeTable fees_;
+  BalanceConfig balance_;
+  PoolPlan pools_;
+  Inbox inbox_;
+  // Instruments listed while the gateway runs: the most the table takes ([engine] max_instruments),
+  // the market data asked of each venue for them, and the listings refused.
+  std::size_t list_cap_ = 0;
+  FixedArray<MdLevel> md_level_{max_instruments(), MdLevel::Full};
+  std::uint64_t listings_ = 0;
+  std::uint64_t listings_refused_ = 0;
+  std::uint64_t claims_granted_ = 0;
+  std::uint64_t claims_refused_ = 0;
   int net_page_fd_;
   std::vector<std::unique_ptr<VenueRouter>> routers_;
   std::vector<std::unique_ptr<Attachment>> atts_;
@@ -3322,6 +3661,11 @@ std::string_view gateway_control_usage() noexcept {
          "  clear-kill                               clear it and arm the loss budget again;\n"
          "                                           refused while a strategy is attached\n"
          "  attachments                              one line per attached strategy\n"
+         "  universe add VENUE:SYM [--tier T]        list a symbol while the gateway runs: every\n"
+         "                                           strategy lists it, a strategy claims it to\n"
+         "                                           trade it; T: known, watched, quoted "
+         "(default)\n"
+         "  universe list                            the instrument table and who trades each\n"
          "  log-reopen                               open the log file again (SIGUSR1)\n"
          "  status                                   the fastmm-top frame\n"
          "  help                                     this text\n";
@@ -3506,6 +3850,10 @@ int run_gateway(const Config& cfg, const GatewayOptions& opts) {
     std::fprintf(stderr, "%s: duplicate or empty instrument symbols\n", prog);
     return kExitConfig;
   }
+  // [engine] max_instruments: room for the instruments listed while the gateway runs, made before
+  // any network thread reads the table (Gateway::list publishes into it).
+  instruments.reserve(std::clamp<std::size_t>(
+      static_cast<std::size_t>(cfg.engine.max_instruments), instruments.size(), max_instruments()));
   TscCalibrator tsc_calibrator;
   const Seqlocked<TscCalibration> tsc_pub(tsc_calibrator.start());
   const net::ReactorBackend net_backend = resolve_net_backend(cfg);
@@ -3571,6 +3919,7 @@ int run_gateway(const Config& cfg, const GatewayOptions& opts) {
                   opts,
                   slots,
                   instruments,
+                  symbols,
                   net_page,
                   net_page_fd,
                   *acct,
@@ -3661,6 +4010,7 @@ int run_gateway(const Config& cfg, const GatewayOptions& opts) {
     }
     gateway.check_overflows();
     gateway.check_trip();
+    gateway.process_inbox();
     control.poll(on_command);
     if (steady_now().ns >= next_status) {
       next_status = steady_now().ns + 250'000'000;
