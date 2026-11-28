@@ -129,6 +129,7 @@ struct SimDriverStats {
   std::uint64_t slow_runs = 0;      // SlowHooks::run calls
   std::uint64_t engine_steps = 0;
   std::uint64_t journal_drained = 0;
+  std::uint64_t instruments_listed = 0;  // set_deferred(): listed at their first data
   // Wall-clock ns per engine step that consumed market data, 1 in kMdStepSampleEvery of them.
   LogLinearHistogram md_step_ns;
 };
@@ -170,6 +171,16 @@ class SimDriver {
     if (t < slow_next_) slow_next_ = t;
   }
   void set_measure_wall_clock(bool v) noexcept { measure_ = v; }
+  // [[universe]] in a backtest: the engine's table starts with the first `listed` instruments of
+  // `table`; each later one is listed (InstrumentListMsg naming its id, cause kFirstData, at
+  // tiers[id - listed]) when the data first names it, before the engine sees that data. Ids are
+  // dense, so one whose data begins before an earlier one's lists that earlier one with it.
+  void set_deferred(const InstrumentTable* table, std::size_t listed, std::vector<Tier> tiers) {
+    deferred_table_ = table;
+    listed_ = listed;
+    deferred_tiers_ = std::move(tiers);
+  }
+  [[nodiscard]] std::size_t listed() const noexcept { return listed_; }
 
   // on_start; seeds the book and publishes the first snapshot in coupled mode. The venues'
   // accounts send their first balance snapshot, delivered at the first step. A simulation has no
@@ -247,6 +258,7 @@ class SimDriver {
         generator_->step(transport_.matching_engine());
         ++stats_.generator_actions;
       } else if (key.rank == SimKey::kSource) {
+        list_through(pending_->instrument, t);
         transport_.on_source_event(*pending_);
         pending_ = nullptr;
         ++stats_.source_events;
@@ -295,6 +307,7 @@ class SimDriver {
   void world_event(const EventHeader& md) noexcept {
     const Timestamp t = source_time(md);
     if (t > clock_.now()) clock_.set(t);
+    list_through(md.instrument, clock_.now());
     transport_.on_source_event_run(md);
     ++stats_.source_events;
   }
@@ -304,17 +317,20 @@ class SimDriver {
   void world_venue_event(const EventHeader& md) noexcept {
     const Timestamp t = source_time(md);
     if (t > clock_.now()) clock_.set(t);
+    list_through(md.instrument, clock_.now());
     transport_.venue_event(md);
   }
   void world_feed_event(const EventHeader& md) noexcept {
     const Timestamp t = source_time(md);
     if (t > clock_.now()) clock_.set(t);
+    list_through(md.instrument, clock_.now());
     transport_.feed_event(md);
   }
   // Market data the multiverse forwarded for this run and others (recv_ts is its arrival): the
   // engine takes it where it lies, at its arrival, as it takes its own wire's.
   void shared_market_data(const EventHeader& md) noexcept {
     if (md.recv_ts > clock_.now()) clock_.set(md.recv_ts);
+    list_through(md.instrument, clock_.now());
     transport_.count_md_delivered();
     const bool is_md = is_market_data(md.type);
     if (is_md) {
@@ -419,6 +435,46 @@ class SimDriver {
     poll_stopped();
     if (journal_ != nullptr && (stats_.engine_steps & 63U) == 0) drain_journal();
   }
+  // set_deferred(): the instruments up to `id` the engine does not hold yet are listed now.
+  void list_through(InstrumentId id, Timestamp now) noexcept {
+    if (FASTMM_LIKELY(!id.valid() || id.value < listed_) || deferred_table_ == nullptr) return;
+    stats_.instruments_listed += list_ahead(
+        feed_, *deferred_table_, listed_, deferred_tiers_, id, now, [this] { engine_step(false); });
+  }
+
+ public:
+  // The listing of set_deferred() on its own: the instruments of `table` from `listed` up to `id`
+  // go into `feed`, each followed by step(); `listed` moves past them. `tiers` are the last
+  // tiers.size() instruments' of the table. Returns how many were listed.
+  template <class Step>
+  static std::size_t list_ahead(InlineFeed& feed,
+                                const InstrumentTable& table,
+                                std::size_t& listed,
+                                const std::vector<Tier>& tiers,
+                                InstrumentId id,
+                                Timestamp now,
+                                Step&& step) noexcept {
+    std::size_t n = 0;
+    const std::size_t first_deferred = table.size() - std::min(tiers.size(), table.size());
+    while (listed <= id.value && listed < table.size()) {
+      InstrumentListMsg m{};
+      const InstrumentId next{static_cast<std::uint32_t>(listed)};
+      m.inst = table.get(next);
+      init_header(m, EventType::InstrumentList, next, m.inst.venue);
+      const std::size_t k = listed - first_deferred;
+      m.tier = listed >= first_deferred && k < tiers.size() ? tiers[k] : Tier::Quoted;
+      m.cause = InstrumentListMsg::kFirstData;
+      m.hdr.exch_ts = now;
+      m.hdr.recv_ts = now;
+      ++listed;
+      if (!feed.push(m.hdr)) continue;
+      ++n;
+      step();
+    }
+    return n;
+  }
+
+ private:
   void poll_stopped() {
     if (hooks_.stopped != nullptr && hooks_.stopped(hooks_.ctx)) stopped_ = true;
   }
@@ -434,6 +490,9 @@ class SimDriver {
   const EventHeader* pending_ = nullptr;
   bool source_done_ = false;
   std::vector<std::uint64_t> by_instrument_ = std::vector<std::uint64_t>(1);
+  const InstrumentTable* deferred_table_ = nullptr;
+  std::size_t listed_ = 0;
+  std::vector<Tier> deferred_tiers_;
   const Timestamp* world_ = nullptr;
   MarketGenerator* generator_ = nullptr;
   JournalFileWriter* journal_ = nullptr;

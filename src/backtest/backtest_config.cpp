@@ -410,6 +410,48 @@ void check_backtest_keys(const GenericSection& bt) {
 }
 }  // namespace
 
+namespace {
+// [[universe]] in a backtest: the [[instruments]] entries a rule of their venue matches are listed
+// at their first data, the others are in the table from the start. Ids are dense and the engine
+// gives the next one, so the listed ones come last. A rule's expiry_within_d does not apply: the
+// configuration names what the run trades.
+void defer_universe(const Config& cfg, BacktestConfig& b) {
+  if (cfg.universe.empty()) return;
+  const auto rule_of = [&](const Instrument& i) -> const UniverseRule* {
+    for (const UniverseRule& r : cfg.universe) {
+      if (i.venue.value >= b.venue_names.size() || r.venue != b.venue_names[i.venue.value])
+        continue;
+      UniverseRule any_expiry = r;
+      any_expiry.expiry_within_ns = 0;
+      if (any_expiry.matches(i, 0)) return &r;
+    }
+    return nullptr;
+  };
+  std::size_t first = b.instruments.size();
+  for (const Instrument& i : b.instruments) {
+    const UniverseRule* r = rule_of(i);
+    if (r == nullptr) {
+      if (first < b.instruments.size()) {
+        throw ConfigError("backtest: [[instruments]] " + std::string(i.symbol.view()) +
+                          " comes after one a [[universe]] rule lists at its first data; put the "
+                          "instruments the rules match last");
+      }
+      continue;
+    }
+    if (first == b.instruments.size()) first = i.id.value;
+    b.deferred_tiers.push_back(r->tier);
+  }
+  if (first == b.instruments.size()) return;
+  if (first == 0) {
+    throw ConfigError(
+        "backtest: every [[instruments]] entry matches a [[universe]] rule; at least one must be "
+        "in the table from the start");
+  }
+  b.listed_at_start = first;
+  b.engine.max_instruments = std::max(b.engine.max_instruments, b.instruments.size());
+}
+}  // namespace
+
 BacktestConfig BacktestConfig::from_config(const Config& cfg) {
   BacktestConfig b;
   b.engine.rng_seed = cfg.engine.rng_seed;
@@ -461,7 +503,17 @@ BacktestConfig BacktestConfig::from_config(const Config& cfg) {
   b.engine.hazard = hazard_config(cfg, b.instruments, b.venue_names);
   b.engine.windows = window_config(cfg, b.instruments, b.venue_names);
   b.underlying = cfg.risk.underlying;
-  b.engine.underlying = b.underlying_plan(b.instruments);
+  defer_universe(cfg, b);
+  if (b.listed_at_start != 0) {
+    // What the engine starts with; a listed instrument joins its underlying as it is listed.
+    InstrumentTable start;
+    for (const Instrument& i : b.instruments) {
+      if (i.id.value < b.listed_at_start) static_cast<void>(start.add(i));
+    }
+    b.engine.underlying = b.underlying_plan(start);
+  } else {
+    b.engine.underlying = b.underlying_plan(b.instruments);
+  }
   b.set_seed(static_cast<std::uint64_t>(bt.get_int("seed", sm.get_int("seed", 1))));
   b.source = bt.get_string("source", "");
   b.path = bt.get_string("path", "");
