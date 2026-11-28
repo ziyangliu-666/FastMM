@@ -14,6 +14,8 @@
 
 The same methods are available over REST at `https://test.deribit.com/api/v2/<method>`.
 
+`fastmm-ctl universe add <venue>:<NAME>` reads the instrument with `public/get_instruments` for its currency and kind (an option name ends in `-C` or `-P`) and, once the engine has listed it, subscribes its channels on the open md connection; a first instrument of its kind opens the private connection again with that kind's channels. [`[[universe]]`](../configuration.md#universe) rules naming the venue read `public/get_instruments` for each of `currencies`, in the kinds the rules ask for (`option`, `future` for perpetuals and futures), at start and every `refresh_s`, and list each open instrument a rule matches that the table lacks. `expiry_within_d` keeps an option chain to its near expiries.
+
 ## Connections
 
 | channel | endpoint | purpose |

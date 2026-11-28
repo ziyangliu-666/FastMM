@@ -31,6 +31,8 @@ With `[engine] md_on_demand` an instrument the engine releases is unsubscribed o
 
 `fastmm-ctl universe add <venue>:<SYMBOL>` lists a perpetual (TradFi ones included) from `GET /fapi/v1/exchangeInfo` (weight 1) and subscribes its streams on the open md and trades connections at its tier. It keeps the account's leverage and margin type for the symbol, and the funding interval is 8 hours until the next start reads `fundingInfo` ([Add an instrument](../../how-to/operations/operate-a-running-session.md#add-an-instrument)). md copies carry only the instruments the session started with.
 
+With [`[[universe]]`](../configuration.md#universe) rules naming the venue, the connector reads `GET /fapi/v1/exchangeInfo` (weight 1) at start and every `refresh_s`, and lists each trading perpetual a rule matches that the table lacks. Dated contracts are not listed.
+
 | Demo Trading | Host |
 |---|---|
 | REST | `https://demo-fapi.binance.com` |

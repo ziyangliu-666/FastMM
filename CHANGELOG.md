@@ -5,6 +5,7 @@ All notable changes are recorded here (Keep a Changelog format).
 ## [Unreleased]
 
 ### Breaking changes
+- live: the gateway protocol is version 8 (the attach reply carries the table's room); strategies and gateway run from the same build.
 - core: the journal format is version 7 (the trading status in the instrument table, `InstrumentList` records); 0.14 does not read it.
 - apps: the status file is version 30; run `fastmm-top` from the same build as `fastmm-live`.
 - python: the hot hook ABI is version 4; hooks cached for version 3 are compiled again.
@@ -65,6 +66,13 @@ All notable changes are recorded here (Keep a Changelog format).
 - python: `ctx.admit`, `ctx.retire`, `ctx.tier`, `ctx.retiring`, `ctx.gone` and `ctx.max_instruments`; `on_instrument` kinds for halts, expiry and retires.
 - live: `fastmm-ctl universe retire SYM`.
 - tools: `journal_dump.py` names `Retire` and the engine's instrument-life timer.
+- core: `[[universe]]` rules list the instruments a venue's list matches while the session runs, by symbol pattern, class, base, quote and expiry, at a tier.
+- venues: Binance Spot, Binance USD-M and Deribit read their instrument lists every `refresh_s` for `[[universe]]`.
+- venues: Deribit lists an instrument for `universe add` and subscribes its channels on the open connections.
+- live: `fastmm-gateway` lists instruments for every attachment at its own ids, with `universe add` and `universe list` on its control socket.
+- live: a strategy under `fastmm-gateway` claims an instrument to trade it; the gateway grants it unless another strategy trades it.
+- backtest: an `[[instruments]]` entry a `[[universe]]` rule matches is listed when the data first names it.
+- tools: `journal_dump.py` prints a listing's cause and the `Claim` command.
 
 ### Changed
 - core: the instrument tables are sized at start-up from the instrument table, no longer capped at 256.

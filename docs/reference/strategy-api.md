@@ -131,7 +131,7 @@ Use it for work a burst would repeat per event. A strategy that requotes on each
 
 ### Instruments listed while the session runs
 
-With `[engine] max_instruments` above the configured count, `fastmm-ctl universe add` lists a symbol at the next id ([Add an instrument](../how-to/operations/operate-a-running-session.md#add-an-instrument)). `ctx.instruments()` grows by one, `ctx.book(id)` and `ctx.position(id)` are there and empty, and `on_instrument(ctx, id, e)` runs with `e.kind == InstrumentEvent::Kind::Listed`. A strategy that keeps per-instrument state sizes it for `max_instruments` at `on_start`, or grows it here.
+With `[engine] max_instruments` above the configured count, `fastmm-ctl universe add` or a [`[[universe]]`](configuration.md#universe) rule lists a symbol at the next id ([Add an instrument](../how-to/operations/operate-a-running-session.md#add-an-instrument)). `ctx.instruments()` grows by one, `ctx.book(id)` and `ctx.position(id)` are there and empty, and `on_instrument(ctx, id, e)` runs with `e.kind == InstrumentEvent::Kind::Listed`. A strategy that keeps per-instrument state sizes it for `max_instruments` at `on_start`, or grows it here.
 
 `fastmm-ctl universe tier` runs it again with `Kind::TierChanged`, `e.tier` the new tier and `e.from` the old one.
 
@@ -160,6 +160,10 @@ A retire ends once the instrument has no order open and no position left to trad
 The strategy's own `admit` does not call `on_instrument`; an operator's `universe tier` does. `fastmm-ctl universe retire SYM` is `ctx.retire`.
 
 `on_instrument` also reports the venue's trading status: `Kind::Halted` when the venue stops trading the instrument (`TradingStatus::Halted` or `Closed`, `e.status` says which) and `Kind::Resumed` when it trades again, after `on_instrument_rules`. A halt does not retire anything: `Closed` also means closed for the day.
+
+#### Under a gateway
+
+Attached to `fastmm-gateway`, the instrument table is the gateway's: its `universe add` and its `[[universe]]` rules list instruments, and every attached strategy lists each one at the id the gateway gave it. The strategy does not trade it yet. To trade it, the strategy claims it: a listing at `Tier::Quoted`, or `ctx.admit(id, Tier::Quoted)` later, sends the gateway a claim and leaves the instrument at `Watched` until the answer. The gateway grants it unless another attached strategy trades it (`[gateway.shared]` instruments are anyone's), and then the instrument is quoted, with `on_instrument` running with `Kind::TierChanged`. A refused claim leaves it watched; the engine's `claims_refused` counter and a warning in its log say so. The first strategy to own an instrument starts the account's position in it flat.
 
 #### Expiry
 

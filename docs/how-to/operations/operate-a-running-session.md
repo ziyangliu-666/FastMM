@@ -232,7 +232,9 @@ max_instruments = 64   # the configured instruments count; 0 lists nothing more
 
 Each slot costs about 9 KB of book and state on the engine thread, allocated at start, so a listing allocates nothing there. Ids are never reused: an instrument stays in the table until the session ends. `universe add` on a symbol the table has already sets its tier.
 
-Binance Spot and Binance USD-M list symbols; other connectors refuse it, and so does a session attached to `fastmm-gateway`. A USD-M symbol is listed with the account's current leverage and margin type and an 8-hour funding interval until the next start reads `fundingInfo`. Fees are the venue's `[venues.<name>.fees]`.
+Binance Spot, Binance USD-M and Deribit list symbols; other connectors refuse it, and so does a session attached to `fastmm-gateway`, where the gateway lists them: `fastmm-ctl --gateway <name> universe add VENUE:SYM`, and every attached strategy hears of the listing at the gateway's id. A strategy then claims the instruments it trades ([Strategy API](../../reference/strategy-api.md#under-a-gateway)); `universe list` on the gateway shows who trades each. A USD-M symbol is listed with the account's current leverage and margin type and an 8-hour funding interval until the next start reads `fundingInfo`. Fees are the venue's `[venues.<name>.fees]`.
+
+Rather than adding symbols one by one, [`[[universe]]`](../../reference/configuration.md#universe) rules let the connector find them: it reads the venue's list at start and every `refresh_s`, and lists each symbol a rule matches that the table lacks, at the rule's tier.
 
 The journal records the listing, so a replay lists the same instrument at the same id. A journal part opened after it has the instrument in its header table ([Journal format](../../reference/journal-format.md)).
 
