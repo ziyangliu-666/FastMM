@@ -493,7 +493,7 @@ TEST_CASE("integration.control: reduce-only carries on or off and its scope to t
   CHECK(control_usage().find("reduce-only on|off") != std::string_view::npos);
 }
 
-TEST_CASE("integration.control: universe add, tier and list") {
+TEST_CASE("integration.control: universe add, tier, retire and list") {
   Fake f;
   // Without a listing hook (attached to a gateway) nothing is listed.
   CHECK(f.run("universe add binance:SOLUSDT").starts_with("error"));
@@ -525,6 +525,12 @@ TEST_CASE("integration.control: universe add, tier and list") {
   CHECK(f.last().arg == static_cast<std::uint64_t>(Tier::Known));
   CHECK(f.run("universe tier ETHUSDT loud").starts_with("error"));
   CHECK(f.run("universe tier NOPE quoted").starts_with("error"));
+
+  CHECK(f.run("universe retire ETHUSDT").starts_with("ok"));
+  CHECK(f.last().command == ControlCommand::Retire);
+  CHECK(f.last().hdr.instrument == InstrumentId{1});
+  CHECK(f.run("universe retire NOPE").starts_with("error"));
+  CHECK(f.run("universe retire").starts_with("error"));
 
   const std::string list = f.run("universe list");
   CHECK(list.starts_with("ok 2 instruments"));
