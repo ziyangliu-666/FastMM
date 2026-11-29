@@ -286,6 +286,10 @@ std::unique_ptr<GatewayClient> GatewayClient::attach(const std::string& path,
   c->attach_id_ = rep.attach_id;
   c->epoch_ = rep.session_epoch;
   c->gateway_blocks_ = (rep.flags & gw::kGatewayBlocks) != 0;
+  c->instrument_room_ = std::max<std::size_t>(rep.instrument_room, rep.instrument_count);
+  // Every component this process builds from here on has room for the gateway's table.
+  reserve_instruments(std::min<std::size_t>(c->instrument_room_, kInstrumentLimit));
+  c->instruments_.reserve(std::min<std::size_t>(c->instrument_room_, kInstrumentLimit));
   const std::byte* p = in.data() + sizeof rep;
   // Once both sides have mapped the rings their names are no longer needed: unlinked here, the
   // memory goes when the last mapping does, whichever process dies first. Left to the gateway's
