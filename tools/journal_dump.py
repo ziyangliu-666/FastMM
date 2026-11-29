@@ -106,7 +106,7 @@ FEE_ASSETS = ("quote", "base", "other")
 CONTROL_COMMANDS = ("Stop", "PullQuotes", "ResumeQuotes", "TripKill", "ResetKill", "Reload",
                     "FlushStats", "RecalibrateTsc", "TripVenueKill", "Flatten", "SetLimits",
                     "Reconcile", "SetUnderlyingLimit", "TakeOver", "Transfer", "ResetLossBudget",
-                    "ReduceOnly", "PoolHome", "PoolSweep", "BaseFlow", "MdDemand")
+                    "ReduceOnly", "PoolHome", "PoolSweep", "BaseFlow", "MdDemand", "Lease")
 # HomeSource (include/fastmm/core/pool_homes.hpp).
 HOME_SOURCES = ("operator", "planner", "strategy", "reconcile", "pin", "first", "spill")
 # ControlTransferMsg (include/fastmm/core/messages.hpp): TreasuryEventKind and TransferState.

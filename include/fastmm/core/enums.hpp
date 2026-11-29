@@ -555,6 +555,11 @@ enum class ControlCommand : std::uint8_t {
   // reports its book gone (ConnectionStateMsg::kMdReleased), and subscribes them again on 1, the
   // book coming back by its snapshot. Others ignore it. The engine ignores it as an input.
   MdDemand = 20,
+  // The session's lease from its sentinel ([engine] sentinel, live/sentinel.hpp; arg 1: held, 0:
+  // lost). Lost: quoting stops, the quotes are pulled and every working order is cancelled, as the
+  // sentinel is about to do; held again: quoting may resume. fastmm-live sends a lost before the
+  // engine starts, so nothing is quoted before the first grant.
+  Lease = 21,
 };
 [[nodiscard]] constexpr std::string_view to_string(ControlCommand c) noexcept {
   switch (c) {
@@ -600,6 +605,8 @@ enum class ControlCommand : std::uint8_t {
       return "BaseFlow";
     case ControlCommand::MdDemand:
       return "MdDemand";
+    case ControlCommand::Lease:
+      return "Lease";
   }
   return "?";
 }
