@@ -30,6 +30,8 @@ With `[engine] md_on_demand` an instrument the engine releases is unsubscribed o
 
 `fastmm-ctl universe add <venue>:<SYMBOL>` reads the symbol's rules with `GET /api/v3/exchangeInfo?symbol=` (weight 20) and, once the engine has listed it, subscribes its streams on the open md connection at its tier: `watched` the bookTicker and trades, `quoted` the depth stream too ([Add an instrument](../../how-to/operations/operate-a-running-session.md#add-an-instrument)). md copies carry only the instruments the session started with.
 
+With [`[[universe]]`](../configuration.md#universe) rules naming the venue, the connector reads `GET /api/v3/exchangeInfo?showPermissionSets=false&symbolStatus=TRADING` (weight 20, within the bulk share of the rate limit) at start and every `refresh_s`, and lists each trading symbol a rule matches that the table lacks. A venue that refuses `symbolStatus` is read without it. The primary of a pool reads for its members.
+
 ## Keys and session logon
 
 | `key_type` | How requests are signed |

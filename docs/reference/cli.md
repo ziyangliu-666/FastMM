@@ -619,6 +619,10 @@ gateway commands (one per datagram; the reply starts with ok or error)
   clear-kill                               clear it and arm the loss budget again;
                                            refused while a strategy is attached
   attachments                              one line per attached strategy
+  universe add VENUE:SYM [--tier T]        list a symbol while the gateway runs: every
+                                           strategy lists it, a strategy claims it to
+                                           trade it; T: known, watched, quoted (default)
+  universe list                            the instrument table and who trades each
   log-reopen                               open the log file again (SIGUSR1)
   status                                   the fastmm-top frame
   help                                     this text

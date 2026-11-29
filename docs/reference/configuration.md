@@ -88,7 +88,7 @@ Every FastMM program reads one TOML file passed with `--config <file.toml>`. Exa
 | `md_release_s` | integer |  | md_on_demand: how long an instrument goes unneeded before its market data is released, s of engine time (default 60) |
 | `order_slots` | integer |  | orders the engine holds open at once, 64 to 1048576; an order past them is refused (PoolExhausted) (default 4096) |
 | `expiry_pull_s` | integer |  | how long before an instrument's expiry the engine retires it: reduce-only, the orders that add cancelled, its tier known once nothing is left; past the expiry it is gone, s of engine time (default 0: off) |
-| `max_instruments` | integer |  | instruments the session holds, those listed while it runs (fastmm-ctl universe add) included, up to 65536; the configured ones count, and 0 leaves room for none more (default 0) |
+| `max_instruments` | integer |  | instruments the session holds, those listed while it runs (fastmm-ctl universe add, [[universe]]) included, up to 65536; the configured ones count, and 0 leaves room for none more (default 0) |
 <!-- END config-keys -->
 
 `io_uring` is blocked by some seccomp profiles, including Docker's default ([Network reactor](../explanation/architecture.md#network-reactor)). `tsc_recalibrate_s`: the engine clock stays continuous and slews each measured offset away over one period (at most 500 ppm); it steps, with a warning, only when it was more than 1 ms off. `on_kill`: [Kill switch and shutdown](../how-to/operations/kill-switch-and-shutdown.md#after-a-kill-the-engine-trips-itself).
@@ -702,6 +702,44 @@ Line and recovery keys apply to the multicast feed; `rx_backend` selects how it 
 <!-- END config-keys -->
 
 Live connectors replace `tick`, `lot` and the size bounds with the venue's reference data when they connect; the configured values are used by backtests and the simulator.
+
+## `[[universe]]`
+
+Rules that list instruments while the session runs, instead of naming each one in `[[instruments]]`. A connector that discovers instruments (Binance Spot, Binance USD-M, Deribit) reads the venue's instrument list at start and every `refresh_s` after, and hands the engine each instrument a rule of that venue matches that the table does not hold yet. The engine gives it the next id at the rule's tier, as it does for `fastmm-ctl universe add`. Each symbol is offered once per session, so one the engine refused (the table is full, the account cannot convert its settlement currency) is not asked for again at every read. `[engine] max_instruments` must leave room above the configured instruments.
+
+```toml
+[engine]
+max_instruments = 512
+
+[[universe]]
+venue = "binance"
+match = "*USDT"
+base = "ETH"
+tier = "watched"
+
+[[universe]]
+venue = "deribit"
+match = "BTC-*"
+asset_class = "option"
+expiry_within_d = 30
+tier = "known"
+refresh_s = 300
+```
+
+<!-- BEGIN config-keys universe[] -->
+| Key | Type | Required | Meaning |
+|---|---|---|---|
+| `venue` | string | yes | the [venues.<name>] that lists the instruments the rule matches while the session runs |
+| `match` | string |  | the venue's symbol: * any run of characters, ? one, case ignored (default "*") |
+| `asset_class` | string |  | spot \| perpetual (perp) \| future (futures) \| option (default any) |
+| `base` | string |  | the base asset, for example BTC (default any) |
+| `quote` | string |  | the quote asset, for example USDT (default any) |
+| `expiry_within_d` | integer |  | only instruments expiring within this many days, d (default 0: any) |
+| `tier` | string |  | the tier a listed instrument starts at: known, watched or quoted (default known) |
+| `refresh_s` | integer |  | how often the venue's instrument list is read, s, at least 10; a venue reads at its rules' shortest (default 60) |
+<!-- END config-keys -->
+
+The first rule that matches an instrument sets its tier. Under `fastmm-gateway` the rules are the gateway's; a strategy attached to it hears of each listing and claims an instrument to trade it ([Strategy API](strategy-api.md#under-a-gateway)). A backtest discovers nothing: it lists each `[[instruments]]` entry a rule matches when the data first names it, at the rule's tier, and those entries must come after the others in the file. A rule's `expiry_within_d` does not apply there.
 
 ## `[strategy]`
 
