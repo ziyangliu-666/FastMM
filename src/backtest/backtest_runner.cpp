@@ -654,6 +654,13 @@ BacktestSession::BacktestSession(const BacktestConfig& cfg,
   impl_ = std::make_unique<Impl>(cfg_.instruments, bars, cfg_.markout_horizons, cfg_.keep_orders);
   impl_->ledger.set_accounting(cfg_.engine.fx);
   backend_->transport.set_observer(impl_.get());
+  // [[universe]]: the table the engine (and the journal's header) starts with.
+  const bool deferred = cfg_.listed_at_start != 0 && cfg_.listed_at_start < cfg_.instruments.size();
+  if (deferred) {
+    for (const Instrument& i : cfg_.instruments) {
+      if (i.id.value < cfg_.listed_at_start) static_cast<void>(start_table_.add(i));
+    }
+  }
   if (!cfg_.journal_out.empty()) {
     impl_->journal_ring = std::make_unique<MsgRing>(16U << 20);
     JournalSessionInfo info;
@@ -663,7 +670,7 @@ BacktestSession::BacktestSession(const BacktestConfig& cfg,
     info.start_ts = start;
     info.rng_seed = cfg_.engine.rng_seed;
     info.strategy = cfg_.strategy;
-    info.instruments = &cfg_.instruments;
+    info.instruments = deferred ? &start_table_ : &cfg_.instruments;
     info.has_session = true;
     info.session_epoch = cfg_.engine.session_epoch;
     info.quoting_enabled = cfg_.engine.quoting_enabled;
@@ -690,7 +697,9 @@ BacktestSession::BacktestSession(const BacktestConfig& cfg,
   deps_.engine.fees = cfg_.transport.fees;  // what the simulated venue charges
   // The strategy's queue estimate uses the fill model's conservatism.
   deps_.engine.queue_conservatism_bps = cfg_.transport.queue_conservatism_bps;
-  deps_.instruments = &cfg_.instruments;
+  deps_.instruments = deferred ? &start_table_ : &cfg_.instruments;
+  if (deferred)
+    deps_.engine.max_instruments = std::max(deps_.engine.max_instruments, cfg_.instruments.size());
   deps_.params = cfg_.params;
   deps_.journal_ring = impl_->journal_ring.get();
   deps_.record_ring = cfg_.record_ring;
@@ -943,6 +952,8 @@ void BacktestSession::begin(const sim::EngineHooks& hooks,
     driver.count_by_instrument(cfg_.instruments.size());
   }
   if (impl_->journal_file) driver.set_journal_writer(impl_->journal_file.get());
+  if (deps_.instruments == &start_table_)
+    driver.set_deferred(&cfg_.instruments, cfg_.listed_at_start, cfg_.deferred_tiers);
   sim::ParamSchedule* schedule = params_;
   if (!journal_params_.empty() || (following_ && cfg_.params_from_journal)) {
     if (schedule == nullptr) {

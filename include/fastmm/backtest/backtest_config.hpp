@@ -78,6 +78,11 @@ struct StartPosition {
 struct BacktestConfig {
   EngineConfig engine;
   InstrumentTable instruments;
+  // [[universe]]: the engine's table starts with instruments [0, listed_at_start); each later one
+  // is listed when the data first names it (sim::SimDriver::set_deferred), at deferred_tiers[i -
+  // listed_at_start]. 0: every instrument is in the table from the start.
+  std::size_t listed_at_start = 0;
+  std::vector<Tier> deferred_tiers;
   std::string strategy;  // registry name (apps / Python); ignored by run_backtest<S>()
   ParamMap params;
   sim::SimTransportConfig transport;

@@ -100,7 +100,7 @@ struct Lister {
     if (e.kind != InstrumentEvent::Kind::Listed) return;
     // The book of a listed instrument is there from the start.
     CHECK(ctx.book(id).best_bid().price.is_zero());
-    CHECK(ctx.instrument(id).symbol == "SOLUSDT");
+    CHECK((ctx.instrument(id).symbol == "SOLUSDT" || ctx.instrument(id).symbol == "XRPUSDT"));
     DesiredQuotes q;
     q.bid(px("10"), qt("1"));
     quoted.push_back(ctx.set_quotes(id, q));
@@ -307,4 +307,99 @@ TEST_CASE("sim.listing: a replay of the journal lists the same instrument and se
   CHECK(replay.instruments().get(kSol).symbol == "SOLUSDT");
   CHECK(replay.tier(kSol) == Tier::Watched);
   CHECK(replay.stats().listings == 1);
+}
+
+namespace {
+// What a gateway sends an attachment: the listing names the id its table gave, the instrument not
+// enabled (nobody trades it until a strategy claims it).
+template <class Push>
+void gateway_lists(Push&& push, InstrumentId id, const char* sym, Tier tier) {
+  InstrumentListMsg m{};
+  init_header(m, EventType::InstrumentList, id, kVenue);
+  m.inst = spot(sym);
+  m.inst.id = id;
+  m.inst.flags = 0;
+  m.tier = tier;
+  m.cause = InstrumentListMsg::kDiscovered;
+  push(m.hdr);
+}
+template <class Push>
+void gateway_answers(Push&& push, InstrumentId id, bool granted) {
+  ControlMsg m{};
+  init_header(m, EventType::Control, id, kVenue);
+  m.command = ControlCommand::Claim;
+  m.arg = granted ? 1 : 0;
+  push(m.hdr);
+}
+}  // namespace
+
+TEST_CASE("sim.listing: a gateway's listing keeps its id and quoting it waits for the claim") {
+  Rig r(make_config(8));
+  gateway_lists(r.pusher(), kSol, "SOLUSDT", Tier::Quoted);
+  REQUIRE(r.engine->instruments().size() == 3);
+  CHECK(r.engine->tier(kSol) == Tier::Watched);  // until the gateway grants it
+  CHECK(r.transport.count(ControlCommand::Claim) == 1);
+  CHECK_FALSE(r.engine->quoting_enabled(kSol));
+
+  gateway_answers(r.pusher(), kSol, true);
+  CHECK(r.engine->tier(kSol) == Tier::Quoted);
+  CHECK(r.engine->instruments().get(kSol).enabled());
+  CHECK(r.engine->quoting_enabled(kSol));
+  CHECK(r.engine->stats().claims == 1);
+  CHECK(r.engine->market_data_level(kSol) == MdLevel::Full);
+}
+
+TEST_CASE("sim.listing: a refused claim leaves the instrument watched") {
+  Rig r(make_config(8));
+  gateway_lists(r.pusher(), kSol, "SOLUSDT", Tier::Watched);
+  CHECK(r.transport.count(ControlCommand::Claim) == 0);  // watched: nothing to trade
+  set_tier(r.pusher(), kSol, Tier::Quoted);
+  CHECK(r.transport.count(ControlCommand::Claim) == 1);
+  CHECK(r.engine->tier(kSol) == Tier::Watched);
+  gateway_answers(r.pusher(), kSol, false);
+  CHECK(r.engine->tier(kSol) == Tier::Watched);
+  CHECK_FALSE(r.engine->quoting_enabled(kSol));
+  CHECK(r.engine->stats().claims_refused == 1);
+}
+
+TEST_CASE("sim.listing: a listing naming another id than the table's next is refused") {
+  Rig r(make_config(8));
+  gateway_lists(r.pusher(), InstrumentId{5}, "SOLUSDT", Tier::Quoted);
+  CHECK(r.engine->instruments().size() == 2);
+  CHECK(r.engine->stats().listings_refused == 1);
+}
+
+TEST_CASE("sim.listing: a backtest lists an instrument when its data begins") {
+  InstrumentTable full = make_table();
+  REQUIRE(full.add(spot("SOLUSDT")));
+  REQUIRE(full.add(spot("XRPUSDT")));
+  InstrumentTable start = make_table();
+  SimClock clock{Timestamp{seconds(100'000).ns}};
+  Transport transport;
+  InlineFeed feed{1 << 20};
+  Lister strategy;
+  using E = Engine<Lister, SimClock, Transport, InlineFeed>;
+  E engine(make_config(4), start, clock, transport, feed, strategy);
+  engine.warm_up();
+  engine.start();
+  struct Hooks {
+    E* e;
+    void* ctx = this;
+    void step(void*) {
+      while (e->step() > 0) {
+      }
+    }
+  } hooks{&engine};
+  // The driver's listing path alone: XRP's data first lists SOL with it (ids are dense).
+  std::size_t listed = 2;
+  const std::vector<Tier> tiers{Tier::Watched, Tier::Quoted};
+  CHECK(sim::SimDriver::list_ahead(feed, full, listed, tiers, InstrumentId{3}, clock.now(), [&] {
+          hooks.step(hooks.ctx);
+        }) == 2);
+  CHECK(listed == 4);
+  REQUIRE(engine.instruments().size() == 4);
+  CHECK(engine.instruments().get(InstrumentId{3}).symbol == "XRPUSDT");
+  CHECK(engine.tier(kSol) == Tier::Watched);
+  CHECK(engine.tier(InstrumentId{3}) == Tier::Quoted);
+  CHECK(engine.stats().listings == 2);
 }
