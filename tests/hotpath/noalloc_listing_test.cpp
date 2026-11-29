@@ -173,3 +173,49 @@ TEST_CASE("hotpath.noalloc: retiring an instrument and admitting it again") {
   }
   CHECK(engine->stats().retired == 4);
 }
+
+TEST_CASE("hotpath.noalloc: listing many spot instruments on a pool of accounts") {
+  // Each listed spot instrument brings a base asset the balances have no row for, on the primary
+  // and on every member of its pool: the rows the engine reserved at start must hold them all.
+  InstrumentTable table;
+  REQUIRE(table.add(spot("BTCUSDT")));
+  EngineConfig cfg;
+  cfg.fees = FeeTable::from_bps(0, 0);
+  cfg.risk.max_open_orders = 100;
+  cfg.max_instruments = 48;
+  for (std::uint8_t m = 1; m < 4; ++m) REQUIRE(cfg.pools.add(VenueId{m}, VenueId{0}));
+  SimClock clock{Timestamp{seconds(1'700'000'000).ns}};
+  Sink transport;
+  InlineFeed feed{1 << 20};
+  Quoter strategy;
+  using E = Engine<Quoter, SimClock, Sink, InlineFeed>;
+  auto engine = std::make_unique<E>(cfg, table, clock, transport, feed, strategy);
+  engine->warm_up();
+  engine->start();
+  const auto list = [&](int k) {
+    char sym[8] = {static_cast<char>('A' + (k / 26)),
+                   static_cast<char>('A' + (k % 26)),
+                   'Q',
+                   'U',
+                   'S',
+                   'D',
+                   'T',
+                   '\0'};
+    InstrumentListMsg m{};
+    init_header(m, EventType::InstrumentList, InstrumentId{}, VenueId{0});
+    m.inst = spot(sym);
+    m.tier = Tier::Watched;
+    m.hdr.recv_ts = clock.now();
+    REQUIRE(feed.push(m.hdr));
+    while (engine->step() > 0) {
+    }
+  };
+  list(0);  // warm
+  {
+    NoAllocScope guard;
+    for (int k = 1; k < 47; ++k) list(k);
+    CHECK(guard.allocations_so_far() == 0);
+  }
+  CHECK(engine->instruments().size() == 48);
+  CHECK(engine->stats().listings == 47);
+}

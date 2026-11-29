@@ -171,11 +171,14 @@ class BalanceBook {
     }
   }
 
-  // Room for `instruments` instruments' rows, and their pool copies with `pools`, so that add()
-  // does not allocate.
-  void reserve(std::size_t instruments, bool pools) {
-    rows_.reserve(2 * instruments + 16);
-    if (pools) members_.reserve(instruments * (PoolMembers::kMax - 1));
+  // Room for `instruments` instruments, each traded through up to `accounts` accounts (a pool's
+  // primary and members; 1 without pools), so that add() does not allocate: an instrument brings
+  // at most two rows (base and quote, or its margin asset) on each of its accounts, and a copy of
+  // its state per member.
+  void reserve(std::size_t instruments, std::size_t accounts) {
+    accounts = std::max<std::size_t>(accounts, 1);
+    rows_.reserve(rows_.size() + (2 * instruments * accounts) + 16);
+    if (accounts > 1) members_.reserve(members_.size() + (instruments * (accounts - 1)));
   }
   // An instrument listed while the session runs: its rows and rates, as build() makes them. An
   // asset no row kept yet is unreported until the venue's next report names it. Allocates only past
