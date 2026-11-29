@@ -48,7 +48,7 @@ void fill_rules_msg(InstrumentRulesMsg& m,
 }
 
 void RulesWatch::seed(InstrumentId id, const VenueRules& r) noexcept {
-  if (id.value >= kMaxInstruments) return;
+  if (id.value >= seeded_.size()) return;
   last_[id.value] = r;
   seeded_[id.value] = true;
   halted_[id.value].store(r.status == TradingStatus::Trading ? 0 : 1, std::memory_order_relaxed);

@@ -86,6 +86,9 @@ Every FastMM program reads one TOML file passed with `--config <file.toml>`. Exa
 | `base_flows_from` | string |  | what base_flows measures the accounts' balance against the position from: session (the difference when the session's balances first settle) \| zero (the position is to equal the balance, a difference at the start included) (default session) |
 | `md_on_demand` | boolean |  | market data only for the instruments the engine needs: those the strategy wants (ctx.need_market_data), with a position or working orders, or pricing the FX conversion; the venue unsubscribes the others' streams on the open connection and subscribes them again when needed (Binance Spot and USD-M; other venues keep every stream) (default false) |
 | `md_release_s` | integer |  | md_on_demand: how long an instrument goes unneeded before its market data is released, s of engine time (default 60) |
+| `order_slots` | integer |  | orders the engine holds open at once, 64 to 1048576; an order past them is refused (PoolExhausted) (default 4096) |
+| `expiry_pull_s` | integer |  | how long before an instrument's expiry the engine retires it: reduce-only, the orders that add cancelled, its tier known once nothing is left; past the expiry it is gone, s of engine time (default 0: off) |
+| `max_instruments` | integer |  | instruments the session holds, those listed while it runs (fastmm-ctl universe add, [[universe]]) included, up to 65536; the configured ones count, and 0 leaves room for none more (default 0) |
 <!-- END config-keys -->
 
 `io_uring` is blocked by some seccomp profiles, including Docker's default ([Network reactor](../explanation/architecture.md#network-reactor)). `tsc_recalibrate_s`: the engine clock stays continuous and slews each measured offset away over one period (at most 500 ppm); it steps, with a warning, only when it was more than 1 ms off. `on_kill`: [Kill switch and shutdown](../how-to/operations/kill-switch-and-shutdown.md#after-a-kill-the-engine-trips-itself).
@@ -700,6 +703,44 @@ Line and recovery keys apply to the multicast feed; `rx_backend` selects how it 
 
 Live connectors replace `tick`, `lot` and the size bounds with the venue's reference data when they connect; the configured values are used by backtests and the simulator.
 
+## `[[universe]]`
+
+Rules that list instruments while the session runs, instead of naming each one in `[[instruments]]`. A connector that discovers instruments (Binance Spot, Binance USD-M, Deribit) reads the venue's instrument list at start and every `refresh_s` after, and hands the engine each instrument a rule of that venue matches that the table does not hold yet. The engine gives it the next id at the rule's tier, as it does for `fastmm-ctl universe add`. Each symbol is offered once per session, so one the engine refused (the table is full, the account cannot convert its settlement currency) is not asked for again at every read. `[engine] max_instruments` must leave room above the configured instruments.
+
+```toml
+[engine]
+max_instruments = 512
+
+[[universe]]
+venue = "binance"
+match = "*USDT"
+base = "ETH"
+tier = "watched"
+
+[[universe]]
+venue = "deribit"
+match = "BTC-*"
+asset_class = "option"
+expiry_within_d = 30
+tier = "known"
+refresh_s = 300
+```
+
+<!-- BEGIN config-keys universe[] -->
+| Key | Type | Required | Meaning |
+|---|---|---|---|
+| `venue` | string | yes | the [venues.<name>] that lists the instruments the rule matches while the session runs |
+| `match` | string |  | the venue's symbol: * any run of characters, ? one, case ignored (default "*") |
+| `asset_class` | string |  | spot \| perpetual (perp) \| future (futures) \| option (default any) |
+| `base` | string |  | the base asset, for example BTC (default any) |
+| `quote` | string |  | the quote asset, for example USDT (default any) |
+| `expiry_within_d` | integer |  | only instruments expiring within this many days, d (default 0: any) |
+| `tier` | string |  | the tier a listed instrument starts at: known, watched or quoted (default known) |
+| `refresh_s` | integer |  | how often the venue's instrument list is read, s, at least 10; a venue reads at its rules' shortest (default 60) |
+<!-- END config-keys -->
+
+The first rule that matches an instrument sets its tier. Under `fastmm-gateway` the rules are the gateway's; a strategy attached to it hears of each listing and claims an instrument to trade it ([Strategy API](strategy-api.md#under-a-gateway)). A backtest discovers nothing: it lists each `[[instruments]]` entry a rule matches when the data first names it, at the rule's tier, and those entries must come after the others in the file. A rule's `expiry_within_d` does not apply there.
+
 ## `[strategy]`
 
 <!-- BEGIN config-keys strategy -->
@@ -858,8 +899,9 @@ max_net = 0.5
 ```
 
 - A contract counts `qty * contract_multiplier` base units, an inverse one `qty * multiplier / mark` at its current mark. Options do not count. [Risk model](../explanation/risk-model.md#net-position-per-underlying) has the check and when it refuses.
-- The base asset is matched against each instrument's `base` without regard to case, once the venues' reference data has loaded; a base asset no instrument has (other than options) exits with code 3. At most 8.
+- The base asset is matched against each instrument's `base` without regard to case, once the venues' reference data has loaded; a base asset no instrument has (other than options) exits with code 3. At most 255.
 - `max_net = 0` tracks the underlying (status, metrics) without a limit, so `fastmm-ctl limits underlying.BTC.max_net=...` can set one at run time.
+- `[risk.underlying."*"]` gives every other base asset a limit of its own: each base no table names, of the session's instruments at start and of an instrument listed while the session runs ([`[[universe]]`](#universe), `fastmm-ctl universe add`) as it is listed, is an underlying with this `max_net`. One made while the session runs is not in `fastmm-ctl limits`.
 
 <!-- BEGIN config-keys risk.underlying.* -->
 | Key | Type | Required | Meaning |
@@ -971,7 +1013,7 @@ Read by `fastmm-gateway` only: account guards over every attached strategy, chec
 
 ### `[gateway.underlying.<BASE>]`
 
-`[risk.underlying]` for the account: the net position in one base asset over every instrument of the gateway, every venue and every attached strategy, with the orders working at the venues. Not adjustable at run time.
+`[risk.underlying]` for the account: the net position in one base asset over every instrument of the gateway, every venue and every attached strategy, with the orders working at the venues. `[gateway.underlying."*"]` covers the other base assets as `[risk.underlying."*"]` does. Not adjustable at run time.
 
 <!-- BEGIN config-keys gateway.underlying.* -->
 | Key | Type | Required | Meaning |

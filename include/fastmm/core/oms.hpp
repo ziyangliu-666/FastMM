@@ -37,6 +37,7 @@
 #include "fastmm/core/book/book_view.hpp"
 #include "fastmm/core/config_macros.hpp"
 #include "fastmm/core/containers/bucket_bits.hpp"
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/containers/open_hash_map.hpp"
 #include "fastmm/core/containers/pool.hpp"
 #include "fastmm/core/containers/recent_map.hpp"
@@ -48,14 +49,21 @@
 #include "fastmm/core/order.hpp"
 #include "fastmm/core/result.hpp"
 
+#include <algorithm>
+#include <array>
+#include <bit>
 #include <cstdint>
 #include <limits>
 #include <memory>
 #include <optional>
+#include <vector>
 
 namespace fastmm {
 
-inline constexpr std::size_t kMaxOpenOrders = 4096;
+// Orders the OMS holds open at once ([engine] order_slots): its pool's slots.
+inline constexpr std::size_t kDefaultOrderSlots = 4096;
+inline constexpr std::size_t kMinOrderSlots = 64;
+inline constexpr std::size_t kOrderSlotLimit = std::size_t{1} << 20;
 inline constexpr std::size_t kRecentlyTerminal = 4096;
 // Executions the OMS remembers by the venue's id, so that one it is given again (a replay of the
 // venue's trade history reading back past rows it already had) is dropped as a duplicate. 4096 was
@@ -66,6 +74,52 @@ inline constexpr std::size_t kRecentlyTerminal = 4096;
 inline constexpr std::size_t kExecMemory = std::size_t{1} << 16;
 // Client order ids per session: the wire form is 48 bits, epoch(16) << 32 | seq(32).
 inline constexpr std::uint64_t kMaxSeq = 0xFFFF'FFFFULL;
+
+// Lists of order handles for the loops that walk the open orders and act on them after the walk
+// (an action may end an order, which the walk cannot survive). kDepth lists as long as the pool,
+// allocated with their owner, are lent out in turn, so a loop nested in another's action takes the
+// next; a loop nested deeper than that gets a list of its own from the heap.
+class HandleLists {
+ public:
+  static constexpr std::size_t kDepth = 4;
+  class List {
+   public:
+    List(const List&) = delete;
+    List& operator=(const List&) = delete;
+    ~List() {
+      if (owner_ != nullptr) --owner_->used_;
+    }
+    bool push_back(Handle<Order> h) noexcept {
+      if (FASTMM_UNLIKELY(n_ == v_->size())) return false;
+      (*v_)[n_++] = h;
+      return true;
+    }
+    [[nodiscard]] std::size_t size() const noexcept { return n_; }
+    [[nodiscard]] const Handle<Order>* begin() const noexcept { return v_->data(); }
+    [[nodiscard]] const Handle<Order>* end() const noexcept { return v_->data() + n_; }
+
+   private:
+    friend class HandleLists;
+    List(HandleLists* owner, std::vector<Handle<Order>>* v) noexcept : owner_(owner), v_(v) {}
+    List(std::size_t n) : own_(std::make_unique<std::vector<Handle<Order>>>(n)), v_(own_.get()) {}
+    HandleLists* owner_ = nullptr;
+    std::unique_ptr<std::vector<Handle<Order>>> own_;
+    std::vector<Handle<Order>>* v_;
+    std::size_t n_ = 0;
+  };
+
+  explicit HandleLists(std::size_t n) {
+    for (auto& l : lists_) l.resize(n);
+  }
+  [[nodiscard]] List take() {
+    if (FASTMM_UNLIKELY(used_ == kDepth)) return List(lists_[0].size());
+    return List(this, &lists_[used_++]);
+  }
+
+ private:
+  std::array<std::vector<Handle<Order>>, kDepth> lists_;
+  std::size_t used_ = 0;
+};
 
 enum class OmsAction : std::uint8_t {
   None = 0,
@@ -158,15 +212,27 @@ class Oms {
  public:
   // `max_seq` is the highest client order id sequence this session may issue; only tests lower it
   // from kMaxSeq (reaching it takes 4.3 billion orders).
-  explicit Oms(std::uint16_t session_epoch = 1, std::uint64_t max_seq = kMaxSeq) noexcept
-      : epoch_(session_epoch), max_seq_(max_seq) {
-    for (auto& per_inst : best_own_) per_inst[0] = per_inst[1] = Price{};
-    for (auto& per_inst : open_qty_) per_inst[0] = per_inst[1] = Qty{};
-  }
+  // `order_slots` ([engine] order_slots, kMinOrderSlots to kOrderSlotLimit) is how many orders it
+  // holds open at once; its tables are sized for them and for the process's instruments
+  // (core/capacity.hpp) here, once.
+  explicit Oms(std::uint16_t session_epoch = 1,
+               std::uint64_t max_seq = kMaxSeq,
+               std::size_t order_slots = kDefaultOrderSlots)
+      : epoch_(session_epoch),
+        max_seq_(max_seq),
+        slots_(std::clamp(order_slots, kMinOrderSlots, kOrderSlotLimit)),
+        pool_(slots_),
+        by_inst_(slots_, BucketBits::buckets_for(max_instruments())),
+        ids_(std::bit_ceil(slots_ * 4)),
+        trails_(std::make_unique<OrderTrail[]>(slots_)),
+        estimates_(std::make_unique<Estimate[]>(slots_)),
+        scratch_(slots_) {}
   Oms(const Oms&) = delete;
   Oms& operator=(const Oms&) = delete;
 
   [[nodiscard]] std::uint16_t session_epoch() const noexcept { return epoch_; }
+  // Orders it holds open at once: pool slots are [0, order_slots()).
+  [[nodiscard]] std::size_t order_slots() const noexcept { return slots_; }
   // An invalid id once the session's 32-bit sequence is used up: the wire form carries 48 bits
   // (epoch 16 + seq 32), so reusing a sequence would repeat a ClientOrderId within the session and
   // let a late venue message match the wrong order. The engine turns that into a kill switch.
@@ -197,7 +263,7 @@ class Oms {
                                              ClientOrderId id,
                                              Timestamp now,
                                              const QuoteContext* context = nullptr) noexcept {
-    if (FASTMM_UNLIKELY(req.instrument.value >= kMaxInstruments))
+    if (FASTMM_UNLIKELY(req.instrument.value >= open_per_inst_.size()))
       return fail(RejectReason::InstrumentDisabled);
     if (FASTMM_UNLIKELY(open_handle(id).valid())) return fail(RejectReason::DuplicateId);
     const Handle<Order> h = pool_.allocate();
@@ -206,7 +272,7 @@ class Oms {
       pool_.free(h);
       return fail(RejectReason::PoolExhausted);
     }
-    by_inst_.set(InstBits::bucket(req.instrument.value), h.idx);
+    by_inst_.set(by_inst_.bucket(req.instrument.value), h.idx);
     Order& o = pool_.get(h);
     o = Order{};
     o.cl_ord_id = id;
@@ -577,7 +643,7 @@ class Oms {
   template <class F>
   void reconcile_end(F&& f, VenueId venue = VenueId::invalid()) noexcept {
     const ReconcileScope& sc = recon_scope_[venue.value];
-    StaticVector<Handle<Order>, kMaxOpenOrders> unseen;
+    HandleLists::List unseen = scratch_.take();
     pool_.for_each([&](Handle<Order> h, const Order& o) {
       if (!in_scope(o, venue) || o.has(Order::kSeenInReconcile)) return;
       if (sc.bounded && o.cl_ord_id.value > sc.watermark.value) return;  // not sent yet
@@ -611,7 +677,7 @@ class Oms {
   template <class F>
   std::size_t sweep_pending(Timestamp now, Duration timeout, F&& f) noexcept {
     if (timeout.ns <= 0) return 0;
-    StaticVector<Handle<Order>, kMaxOpenOrders> stale;
+    HandleLists::List stale = scratch_.take();
     pool_.for_each([&](Handle<Order> h, const Order& o) {
       if (o.state != OrderState::PendingNew || !o.created.valid()) return;
       if (now - o.created < timeout) return;
@@ -657,7 +723,7 @@ class Oms {
   }
   template <class F>
   void for_each_open_order(InstrumentId id, F&& f) const noexcept {
-    by_inst_.for_each(InstBits::bucket(id.value), [&](std::uint32_t idx) {
+    by_inst_.for_each(by_inst_.bucket(id.value), [&](std::uint32_t idx) {
       const Order& o = pool_.get(Handle<Order>{idx});
       if (o.instrument == id) f(Handle<Order>{idx}, o);
     });
@@ -945,7 +1011,7 @@ class Oms {
     const InstrumentId inst = o.instrument;
     const Side side = o.side;
     const Price px = o.price;
-    by_inst_.clear(InstBits::bucket(inst.value), h.idx);
+    by_inst_.clear(by_inst_.bucket(inst.value), h.idx);
     pool_.free(h);
     if (px == best_own_[inst.value][s]) recompute_best_own(inst, side);
   }
@@ -953,7 +1019,7 @@ class Oms {
   // Scans the instrument's live orders (by_inst_), not every live order.
   void recompute_best_own(InstrumentId inst, Side side) noexcept {
     Price best{};
-    by_inst_.for_each(InstBits::bucket(inst.value), [&](std::uint32_t idx) {
+    by_inst_.for_each(by_inst_.bucket(inst.value), [&](std::uint32_t idx) {
       const Order& o = pool_.get(Handle<Order>{idx});
       if (o.side != side || o.instrument != inst) return;
       if (best.is_zero() || better(side, o.price, best)) best = o.price;
@@ -976,32 +1042,33 @@ class Oms {
   std::uint64_t max_seq_;
   std::uint64_t seq_ = 0;  // 64-bit so the comparison with max_seq_ cannot itself wrap
   OmsStats stats_{};
-  Pool<Order, kMaxOpenOrders> pool_;
+  std::size_t slots_;
+  Pool<Order, kDefaultOrderSlots> pool_;
   // The pool slots of each instrument's live orders, for for_each_open_order(id) in slot order and
   // recompute_best_own.
-  using InstBits = BucketBits<kMaxOpenOrders, kMaxInstruments>;
-  InstBits by_inst_;
+  BucketBits by_inst_;
   // Each open order's ids (its own and a pending replace's) to its pool slot, and each recently
   // terminal order's id to its newest record in recently_terminal_ (kTerminalRef | ring slot). An
   // order that ends keeps its entry, which names the record from then on, so terminate() moves no
   // id between maps; the record leaving the ring takes the entry out.
   static constexpr std::uint32_t kTerminalRef = 1U << 31;
-  static_assert(kMaxOpenOrders < kTerminalRef && kRecentlyTerminal <= kTerminalRef);
-  OpenHashMap<ClientOrderId, std::uint32_t, kMaxOpenOrders * 4> ids_;
+  static_assert(kOrderSlotLimit < kTerminalRef && kRecentlyTerminal <= kTerminalRef);
+  OpenHashMap<ClientOrderId, std::uint32_t, kDefaultOrderSlots * 4> ids_;
   RingBuffer<TerminalRecord, kRecentlyTerminal> recently_terminal_;
   RecentMap<std::uint64_t, std::uint8_t, kExecMemory> exec_seen_;
-  Price best_own_[kMaxInstruments][2];
-  Qty open_qty_[kMaxInstruments][2];
-  std::uint32_t open_per_inst_[kMaxInstruments] = {};
+  FixedArray<std::array<Price, 2>> best_own_{max_instruments()};
+  FixedArray<std::array<Qty, 2>> open_qty_{max_instruments()};
+  FixedArray<std::uint32_t> open_per_inst_{max_instruments()};
   ReconcileScope recon_scope_[std::numeric_limits<VenueId::rep_type>::max() + 1U] = {};
   // OrderTrail by pool slot, apart from Order so the order record keeps its 128-byte layout, and by
   // recently_terminal_ ring slot for the orders that ended (on the heap: the OMS is large already).
-  std::unique_ptr<OrderTrail[]> trails_ = std::make_unique<OrderTrail[]>(kMaxOpenOrders);
+  std::unique_ptr<OrderTrail[]> trails_;
   std::unique_ptr<OrderTrail[]> terminal_trails_ =
       std::make_unique<OrderTrail[]>(kRecentlyTerminal);
   // Each open order's estimate (absorb_cum), by pool slot; terminate() moves it to the order's
   // terminal record.
-  std::unique_ptr<Estimate[]> estimates_ = std::make_unique<Estimate[]>(kMaxOpenOrders);
+  std::unique_ptr<Estimate[]> estimates_;
+  HandleLists scratch_;  // reconcile_end's and sweep_pending's lists
 };
 
 }  // namespace fastmm

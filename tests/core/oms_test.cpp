@@ -546,7 +546,7 @@ TEST_CASE("core.oms: an id names its open order, then its newest terminal record
       oms.on_reject(reject(other));
     }
     std::vector<Handle<Order>> open;
-    for (std::size_t i = 0; i < kMaxOpenOrders; ++i) {
+    for (std::size_t i = 0; i < kDefaultOrderSlots; ++i) {
       const ClientOrderId id = oms.next_cl_ord_id();
       const auto h = oms.submit(req(Side::Buy, 1, 1), id, {});
       REQUIRE(h);
@@ -560,10 +560,46 @@ TEST_CASE("core.oms: an id names its open order, then its newest terminal record
 
 TEST_CASE("core.oms: pool exhaustion") {
   Oms oms;
-  for (std::size_t i = 0; i < kMaxOpenOrders; ++i)
+  CHECK(oms.order_slots() == kDefaultOrderSlots);
+  for (std::size_t i = 0; i < kDefaultOrderSlots; ++i)
     REQUIRE(oms.submit(req(Side::Buy, 1, 1), oms.next_cl_ord_id(), {}));
   CHECK(oms.submit(req(Side::Buy, 1, 1), oms.next_cl_ord_id(), {}).error() ==
         RejectReason::PoolExhausted);
+}
+
+// [engine] order_slots sizes the pool, the id map and the per-order tables at construction.
+TEST_CASE("core.oms: order slots are set at start-up") {
+  SUBCASE("fewer") {
+    Oms oms(1, kMaxSeq, 100);
+    CHECK(oms.order_slots() == 100);
+    for (std::size_t i = 0; i < 100; ++i)
+      REQUIRE(oms.submit(req(Side::Buy, 1, 1), oms.next_cl_ord_id(), {}));
+    CHECK(oms.submit(req(Side::Buy, 1, 1), oms.next_cl_ord_id(), {}).error() ==
+          RejectReason::PoolExhausted);
+  }
+  SUBCASE("more: every order acked, replaced and found again by instrument") {
+    constexpr std::size_t kSlots = 3 * kDefaultOrderSlots;
+    Oms oms(1, kMaxSeq, kSlots);
+    std::vector<Handle<Order>> open;
+    for (std::size_t i = 0; i < kSlots; ++i) {
+      const ClientOrderId id = oms.next_cl_ord_id();
+      const auto h = oms.submit(req(Side::Buy, 1, 1), id, {});
+      REQUIRE(h);
+      oms.on_ack(ack(id));
+      open.push_back(*h);
+    }
+    CHECK(oms.submit(req(Side::Buy, 1, 1), oms.next_cl_ord_id(), {}).error() ==
+          RejectReason::PoolExhausted);
+    for (const Handle<Order> h : open)
+      REQUIRE(oms.request_replace(h, oms.next_cl_ord_id(), px(2), qt(1)));
+    std::size_t seen = 0;
+    oms.for_each_open_order(InstrumentId{0}, [&](Handle<Order>, const Order&) { ++seen; });
+    CHECK(seen == kSlots);
+    CHECK(oms.open_qty(InstrumentId{0}, Side::Buy) == qt(static_cast<std::int64_t>(kSlots)));
+  }
+  SUBCASE("clamped to the limits") {
+    CHECK(Oms(1, kMaxSeq, 1).order_slots() == kMinOrderSlots);
+  }
 }
 
 // Before the fix a cum_qty jump reported by a cancel ack, an expiry or a reconciliation snapshot

@@ -2,6 +2,7 @@
 // Strategy concept and the StrategyBase helper (8.6). A strategy is a plain class with
 // static name()/schema(), a params struct declared with FASTMM_PARAMS, and any subset of
 // the engine hooks (all optional; see strategies/hooks.hpp and docs/reference/strategy-api.md).
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/instrument.hpp"
 #include "fastmm/core/messages.hpp"
 #include "fastmm/strategies/hooks.hpp"
@@ -60,7 +61,7 @@ class StrategyBase {
   // strategy has one set, so this is params(). O(1).
   [[nodiscard]] const Params& params(InstrumentId id) const noexcept {
     if constexpr (Scope == ParamScope::PerInstrument) {
-      return id.value < kMaxInstruments ? per_instrument_[id.value] : params_;
+      return id.value < per_instrument_.size() ? per_instrument_[id.value] : params_;
     } else {
       static_cast<void>(id);
       return params_;
@@ -70,7 +71,7 @@ class StrategyBase {
   // Shared.
   [[nodiscard]] ParamMask own_params(InstrumentId id) const noexcept {
     if constexpr (Scope == ParamScope::PerInstrument) {
-      return id.value < kMaxInstruments ? own_[id.value] : ParamMask{};
+      return id.value < own_.size() ? own_[id.value] : ParamMask{};
     } else {
       static_cast<void>(id);
       return {};
@@ -102,14 +103,20 @@ class StrategyBase {
   }
 
   struct NoSets {};
+  template <class T>
+  using Sets = std::conditional_t<Scope == ParamScope::PerInstrument, FixedArray<T>, NoSets>;
+  // One set per instrument id of the process's capacity (core/capacity.hpp), with PerInstrument.
+  template <class T>
+  static Sets<T> make_sets() {
+    if constexpr (Scope == ParamScope::PerInstrument) {
+      return FixedArray<T>(max_instruments());
+    } else {
+      return NoSets{};
+    }
+  }
   Params params_{};
-  // PerInstrument: one set per instrument id.
-  [[no_unique_address]] std::conditional_t<Scope == ParamScope::PerInstrument,
-                                           std::array<Params, kMaxInstruments>,
-                                           NoSets> per_instrument_{};
-  [[no_unique_address]] std::conditional_t<Scope == ParamScope::PerInstrument,
-                                           std::array<ParamMask, kMaxInstruments>,
-                                           NoSets> own_{};
+  [[no_unique_address]] Sets<Params> per_instrument_ = make_sets<Params>();
+  [[no_unique_address]] Sets<ParamMask> own_ = make_sets<ParamMask>();
 };
 
 }  // namespace fastmm

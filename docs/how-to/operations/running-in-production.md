@@ -73,7 +73,7 @@ Treat a lost private channel as an accounting event and reconcile against the ac
 | `fastmm-ctl` | pull, resume, change parameters and limits, flatten, kill, stop ([Operating a running session](operate-a-running-session.md)) |
 | the log | the per-second stats line, bursts shorter than a second, the shutdown summary |
 
-`fastmm-top --json` for an engine leaves out PnL, `started_ns`, `updated_ns`, `dry_run`, the kill counts and the reject breakdowns; the text view and the exporter have them. Instruments, venues, threads, ring sizes and the strategy change only with a restart.
+`fastmm-top --json` for an engine leaves out PnL, `started_ns`, `updated_ns`, `dry_run`, the kill counts and the reject breakdowns; the text view and the exporter have them. Venues, threads, ring sizes and the strategy change only with a restart, instruments only with a restart or `fastmm-ctl universe add` ([Add an instrument](operate-a-running-session.md#add-an-instrument)).
 
 Alert on the process exiting with 5, 6 or 7 from whatever starts it.
 

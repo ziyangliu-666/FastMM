@@ -14,6 +14,7 @@
 //     connector's blocking cancel-all skips one that does not, since the venue refuses it there.
 //
 // Reactor thread for everything but trading() and seeded().
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/enums.hpp"
 #include "fastmm/core/fixed_point.hpp"
 #include "fastmm/core/instrument.hpp"
@@ -66,7 +67,7 @@ class RulesWatch {
   void seed(InstrumentId id, const VenueRules& r) noexcept;
   // The instrument was seeded: the connector reads its rules.
   [[nodiscard]] bool seeded(InstrumentId id) const noexcept {
-    return id.value < kMaxInstruments && seeded_[id.value];
+    return id.value < seeded_.size() && seeded_[id.value];
   }
   // The venue refused something for an instrument's rules or status: read them soon.
   void want() noexcept { wanted_ = true; }
@@ -88,7 +89,7 @@ class RulesWatch {
   std::uint8_t update(EventSink* sink, VenueId venue, InstrumentId id, VenueRules r) noexcept;
   // The venue trades the instrument as of the last read (true for one never seeded). Any thread.
   [[nodiscard]] bool trading(InstrumentId id) const noexcept {
-    return id.value >= kMaxInstruments || halted_[id.value].load(std::memory_order_relaxed) == 0;
+    return id.value >= seeded_.size() || halted_[id.value].load(std::memory_order_relaxed) == 0;
   }
   [[nodiscard]] const VenueRules& last(InstrumentId id) const noexcept { return last_[id.value]; }
   // Reads made, and the changes they found (InstrumentRulesMsg emitted or, for a pool member,
@@ -97,9 +98,9 @@ class RulesWatch {
   [[nodiscard]] std::uint64_t changes() const noexcept { return changes_; }
 
  private:
-  std::array<VenueRules, kMaxInstruments> last_{};
-  std::array<bool, kMaxInstruments> seeded_{};
-  std::array<std::atomic<std::uint8_t>, kMaxInstruments> halted_{};  // 1: not trading
+  FixedArray<VenueRules> last_{max_instruments()};
+  FixedArray<bool> seeded_{max_instruments()};
+  FixedArray<std::atomic<std::uint8_t>> halted_{max_instruments()};  // 1: not trading
   std::int64_t period_ns_ = kDefaultPeriodNs;
   std::int64_t last_read_ns_ = 0;
   std::uint64_t reads_ = 0;

@@ -5,6 +5,7 @@
 // cannot cover at all is not quoted. Integer math throughout: bps parameters are Ratios (0.0001 bp
 // resolution) and quantities are parsed exactly.
 #include "fastmm/core/book/book_view.hpp"
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/fixed_point.hpp"
 #include "fastmm/core/instrument.hpp"
 #include "fastmm/core/messages.hpp"
@@ -197,7 +198,7 @@ class BasicMM : public StrategyBase<BasicMMParams, ParamScope::PerInstrument> {
   }
 
   TimerId stale_timer_{};
-  Price last_mid_[kMaxInstruments] = {};
+  FixedArray<Price> last_mid_{max_instruments()};
 };
 
 static_assert(StrategyLike<BasicMM>);

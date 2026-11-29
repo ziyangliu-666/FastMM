@@ -20,6 +20,7 @@
 #include "fastmm/core/strong_id.hpp"
 #include "fastmm/core/time.hpp"
 #include "fastmm/core/transfer.hpp"
+#include "fastmm/core/universe.hpp"
 #include "fastmm/net/reactor.hpp"
 #include "fastmm/venues/event_sink.hpp"
 #include "fastmm/venues/symbology.hpp"
@@ -47,6 +48,12 @@ struct VenueCaps {
   // Moves an asset between accounts of the same exchange (Venue::transfer): the connector has the
   // credentials for it (Binance: a master-account key, transfer_api_key_env).
   bool internal_transfer = false;
+  // Reads the rules of a symbol it was not started with and takes it in while the session runs
+  // (fastmm-ctl universe add: ControlCommand::ListInstrument and InstrumentListed).
+  bool listing = false;
+  // Reads the venue's instrument list while the session runs and lists those its [[universe]]
+  // rules match (Venue::set_universe; venues/discovery.hpp).
+  bool discovery = false;
 };
 
 enum class ChannelState : std::uint8_t { Down = 0, Connecting = 1, Live = 2, Stale = 3 };
@@ -218,6 +225,11 @@ class Venue {
   // venue refused an order or a cancel for an instrument's rules or status. Reactor thread. False
   // when the connector cannot read them while it runs (the default) or a read is in flight.
   virtual bool refresh_rules() { return false; }
+  // The [[universe]] rules naming this venue (core/universe.hpp), before attach(). A connector with
+  // VenueCaps::discovery reads the venue's instrument list every rule's refresh_s and emits an
+  // InstrumentListMsg (cause kDiscovered, no id) into the order sink for each instrument a rule
+  // matches that the symbol table does not hold, once per session. Others ignore them.
+  virtual void set_universe(std::vector<UniverseRule> /*rules*/) {}
   // The account's fee rates on this venue's instruments in `instruments`, fetched from the venue
   // (Binance Spot with fetch_fees = true: GET /api/v3/account/commission per symbol). Main thread,
   // after load_reference_data(), blocking REST allowed. Empty when the connector does not fetch

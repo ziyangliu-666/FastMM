@@ -171,6 +171,8 @@ VenueCaps BinanceUsdmVenue::caps() const noexcept {
   c.ws_order_entry = cfg_.ws_order_api;
   c.user_stream = !cfg_.dry_run && signer_.usable();
   c.internal_transfer = !cfg_.dry_run && cfg_.transfer.usable();
+  c.listing = true;
+  c.discovery = true;
   return c;
 }
 
@@ -849,22 +851,189 @@ void BinanceUsdmVenue::on_trades_open() {
   follow_md_demand();
 }
 
-void BinanceUsdmVenue::on_md_demand(InstrumentId id, bool needed) {
+void BinanceUsdmVenue::on_md_demand(InstrumentId id, MdLevel level) {
   if (md_feed_ == nullptr || pool_member()) return;
-  if (!md_feed_->set_released(id, !needed, md_conn_.is_live(), now_ns())) return;
-  if (!needed && !emit_md_released(*md_sink_, id_, id))
+  const MdLevel was = md_feed_->level(id);
+  if (!md_feed_->set_level(id, level, md_conn_.is_live(), now_ns())) return;
+  // Below Full the book is gone; the engine hears it as for a release.
+  if (was == MdLevel::Full && !emit_md_released(*md_sink_, id_, id))
     FASTMM_LOG_WARN("{}: {} released, but the market-data ring was full: the engine keeps its book",
                     cfg_.name,
                     symbols_->venue_symbol(id));
   stats_.books_total = md_feed_->book_count();
   stats_.books_released = md_feed_->released_count();
-  FASTMM_LOG_INFO("{}: {} market data {} ({} of {} released)",
+  FASTMM_LOG_INFO("{}: {} market data: {} ({} of {} without a book)",
                   cfg_.name,
                   symbols_->venue_symbol(id),
-                  needed ? "needed again" : "released",
+                  level == MdLevel::None  ? "released"
+                  : level == MdLevel::Top ? "top of book and trades"
+                                          : "the whole book",
                   stats_.books_released,
                   subscribed_.size());
   follow_md_demand();
+}
+
+// GET /fapi/v1/exchangeInfo (weight 1; it has no symbol filter), on the REST connection. A pool
+// member leaves it to its primary.
+void BinanceUsdmVenue::on_list_request(const ControlInstrumentMsg& m) {
+  constexpr std::uint32_t kExchangeInfoWeight = 1;
+  if (pool_member()) return;
+  const std::string_view sym = m.symbol.view();
+  if (rest_ == nullptr || !connected_ || rest_hard_stopped_) {
+    FASTMM_LOG_WARN("{}: cannot list {}: no REST connection", cfg_.name, sym);
+    return;
+  }
+  const std::int64_t now = now_ns();
+  if (!rate_.can_send(kExchangeInfoWeight, now, false, RateLimiter::kBulkShare)) {
+    FASTMM_LOG_WARN(
+        "{}: cannot list {} now: the request weight is used up; ask again", cfg_.name, sym);
+    return;
+  }
+  const Symbol symbol = m.symbol;
+  const std::uint64_t tier = m.arg;
+  std::weak_ptr<int> alive = alive_;
+  const bool queued = rest_->request("GET",
+                                     "/fapi/v1/exchangeInfo",
+                                     {},
+                                     {},
+                                     [this, alive, symbol, tier](const net::HttpResponse& r) {
+                                       if (alive.expired() || r.error == net::NetError::Canceled)
+                                         return;
+                                       ++stats_.rest_requests;
+                                       note_rate_headers(r);
+                                       on_list_reply(r, symbol, tier);
+                                     });
+  if (!queued) {
+    FASTMM_LOG_WARN("{}: cannot list {}: the REST queue is full", cfg_.name, sym);
+    return;
+  }
+  rate_.on_bulk_sent(kExchangeInfoWeight, now);
+}
+
+// A perpetual (TradFi ones included) as load_reference_data() takes it. The account's leverage and
+// margin type for the symbol stay as the venue has them, and its funding interval is the parser's
+// default until the next start reads fundingInfo.
+void BinanceUsdmVenue::on_list_reply(const net::HttpResponse& r,
+                                     const Symbol& symbol,
+                                     std::uint64_t tier) {
+  if (!r.ok()) {
+    ++stats_.rest_errors;
+    FASTMM_LOG_WARN("{}: cannot list {}: exchangeInfo status={} {}",
+                    cfg_.name,
+                    symbol.view(),
+                    r.status,
+                    r.body.substr(0, 200));
+    return;
+  }
+  ExchangeInfo info;
+  const std::string wanted[1] = {std::string(symbol.view())};
+  if (const std::string err = decode_exchange_info(r.body, info, wanted); !err.empty()) {
+    ++stats_.rest_errors;
+    FASTMM_LOG_WARN("{}: cannot list {}: {}", cfg_.name, symbol.view(), err);
+    return;
+  }
+  const SymbolInfo* f = nullptr;
+  for (const SymbolInfo& s : info.symbols) {
+    if (iequals_symbol(s.symbol, symbol.view())) f = &s;
+  }
+  const char* why = f == nullptr ? "the venue does not list it"
+                    : !f->tick.is_positive() || !f->step.is_positive() ? "no tick or step size"
+                    : f->contract_type != "PERPETUAL" && f->contract_type != "TRADIFI_PERPETUAL"
+                        ? "not a perpetual"
+                        : nullptr;
+  if (why != nullptr) {
+    FASTMM_LOG_WARN("{}: cannot list {}: {}", cfg_.name, symbol.view(), why);
+    return;
+  }
+  Instrument inst{};
+  static_cast<void>(listed_instrument(md_venue_, *f, inst));
+  if (!emit_instrument_list(*order_sink_, md_venue_, inst, tier))
+    FASTMM_LOG_WARN("{}: cannot list {}: the event ring is full", cfg_.name, symbol.view());
+}
+
+void BinanceUsdmVenue::set_universe(std::vector<UniverseRule> rules) {
+  discovery_.configure(std::move(rules));
+}
+
+// GET /fapi/v1/exchangeInfo (weight 1), the venue's whole list, within the rate limiter's bulk
+// share; the primary of a pool reads for it.
+void BinanceUsdmVenue::discover() {
+  constexpr std::uint32_t kExchangeInfoWeight = 1;
+  if (pool_member() || rest_ == nullptr || rest_hard_stopped_ || order_sink_ == nullptr) return;
+  const std::int64_t now = now_ns();
+  if (!rate_.can_send(kExchangeInfoWeight, now, false, RateLimiter::kBulkShare)) return;
+  discovery_.started(now);
+  std::weak_ptr<int> alive = alive_;
+  const bool queued = rest_->request(
+      "GET", "/fapi/v1/exchangeInfo", {}, {}, [this, alive](const net::HttpResponse& r) {
+        if (alive.expired()) return;
+        discovery_.finished();
+        if (r.error == net::NetError::Canceled) return;
+        ++stats_.rest_requests;
+        note_rate_headers(r);
+        on_discovery_reply(r);
+      });
+  if (!queued) {
+    discovery_.finished();
+    return;
+  }
+  rate_.on_bulk_sent(kExchangeInfoWeight, now);
+}
+
+void BinanceUsdmVenue::on_discovery_reply(const net::HttpResponse& r) {
+  if (!r.ok()) {
+    ++stats_.rest_errors;
+    FASTMM_LOG_WARN("{}: [[universe]]: exchangeInfo failed: status={} {}",
+                    cfg_.name,
+                    r.status,
+                    r.body.substr(0, 200));
+    return;
+  }
+  ExchangeInfo info;
+  if (const std::string err = decode_exchange_info(r.body, info); !err.empty()) {
+    ++stats_.rest_errors;
+    FASTMM_LOG_WARN("{}: [[universe]]: {}", cfg_.name, err);
+    return;
+  }
+  const std::int64_t wall = wall_now().ns;
+  std::size_t offered = 0;
+  for (const SymbolInfo& f : info.symbols) {
+    Instrument inst{};
+    // A symbol that does not trade yet is offered once it does.
+    if (binance::trading_status(f.status) != TradingStatus::Trading ||
+        !listed_instrument(md_venue_, f, inst))
+      continue;
+    if (discovery_.offer(*order_sink_, *symbols_, inst, wall)) ++offered;
+  }
+  if (offered > 0)
+    FASTMM_LOG_INFO("{}: [[universe]]: {} new perpetual(s) of {} handed to the engine",
+                    cfg_.name,
+                    offered,
+                    info.symbols.size());
+}
+
+// The engine listed `id` (it is in the session's tables now): its streams join the market-data
+// and trades connections with no data wanted until the engine asks (MdDemand), and the order path
+// tracks it. Allocates, once per listing, on this thread.
+void BinanceUsdmVenue::on_instrument_listed(InstrumentId id) {
+  if (symbols_ == nullptr || instruments_ == nullptr || !instruments_->contains(id) ||
+      symbols_->venue_of(id) != md_venue_)
+    return;
+  if (std::find(subscribed_.begin(), subscribed_.end(), id) != subscribed_.end()) return;
+  subscribed_.push_back(id);
+  if (md_feed_ && !pool_member() && md_feed_->add_instrument(id, MdLevel::None)) {
+    if (instruments_->get(id).asset_class == AssetClass::Perpetual)
+      md_feed_->add_perpetual(id, funding_interval_of(id));
+    md_feed_->add_listed_subscriptions(md_subs_, trades_subs_, id);
+    stats_.books_total = md_feed_->book_count();
+    stats_.books_released = md_feed_->released_count();
+  }
+  exec_replay_.set_streams(subscribed_.size());
+  audit_.set_streams(subscribed_.size());
+  std::size_t tracked = 0;
+  for (InstrumentId s : subscribed_) tracked = std::max<std::size_t>(tracked, s.value + 1U);
+  activity_.track(tracked, now_ns());
+  FASTMM_LOG_INFO("{}: {} listed as id {}", cfg_.name, symbols_->venue_symbol(id), id.value);
 }
 
 void BinanceUsdmVenue::follow_md_demand() {
@@ -1086,7 +1255,7 @@ void BinanceUsdmVenue::on_user_text(std::string_view t, std::int64_t ts) {
           }
           if (f->leaves_qty.raw <= 0) forget_order(f->cl_ord_id);
         }
-        if (f->hdr.instrument.value < kMaxInstruments) {
+        if (f->hdr.instrument.value < positions_.size()) {
           PositionCheck& p = positions_[f->hdr.instrument.value];
           p.tracked = f->side == Side::Buy ? p.tracked + f->qty : p.tracked - f->qty;
           p.last_event_ns = now_ns();
@@ -1103,7 +1272,7 @@ void BinanceUsdmVenue::on_user_text(std::string_view t, std::int64_t ts) {
 }
 
 void BinanceUsdmVenue::on_account_position(const PositionUpdateMsg& m) {
-  if (!cfg_.position_from_account_update || m.hdr.instrument.value >= kMaxInstruments) return;
+  if (!cfg_.position_from_account_update || m.hdr.instrument.value >= positions_.size()) return;
   PositionCheck& p = positions_[m.hdr.instrument.value];
   p.venue = m.qty;
   p.venue_avg = m.avg_px;
@@ -1355,7 +1524,11 @@ void BinanceUsdmVenue::write_orders(Ring& ring) {
         } else if (is_reconcile_request(h)) {
           request_open_orders();
         } else if (is_md_demand(h)) {
-          on_md_demand(h.instrument, msg_cast<ControlMsg>(&h).arg != 0);
+          on_md_demand(h.instrument, md_demand_level(msg_cast<ControlMsg>(&h).arg));
+        } else if (is_list_request(h)) {
+          on_list_request(msg_cast<ControlInstrumentMsg>(&h));
+        } else if (is_instrument_listed(h)) {
+          on_instrument_listed(h.instrument);
         }
       },
       [this] {
@@ -2383,6 +2556,7 @@ void BinanceUsdmVenue::on_timer(std::int64_t now) {
   if (!connected_) return;
   md_feed_->on_timer(now);
   follow_md_demand();
+  if (!pool_member() && discovery_.read_due(now)) discover();
   if (!cfg_.dry_run && signer_.usable()) {
     if (listen_key_.empty()) {
       if (now >= listen_key_retry_ns_) request_listen_key();

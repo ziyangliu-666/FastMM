@@ -153,6 +153,8 @@ class BacktestSession {
   std::unique_ptr<sim::ParamSchedule> own_params_;
   std::unique_ptr<Impl> impl_;
   RunnerDeps deps_;
+  // BacktestConfig::listed_at_start: the engine's table at the start.
+  InstrumentTable start_table_;
   sim::ParamSchedule* params_ = nullptr;
   sim::SlowHooks slow_{};
   struct AbRun;

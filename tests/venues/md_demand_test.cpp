@@ -37,7 +37,7 @@ TEST_CASE("md_demand: the released set and its generation") {
   CHECK(d.generation() == g0 + 1);
   CHECK(d.set_released(kEth, false));
   CHECK(d.count() == 0);
-  CHECK_FALSE(d.released(InstrumentId{static_cast<std::uint32_t>(kMaxInstruments)}));
+  CHECK_FALSE(d.released(InstrumentId{static_cast<std::uint32_t>(max_instruments())}));
 }
 
 TEST_CASE("md_demand: frames bring a session to the demand, one per gap") {
@@ -105,4 +105,47 @@ TEST_CASE("md_demand: subscription replies") {
   CHECK(is_subscription_error(R"({"error":{"code":2,"msg":"Invalid request"},"id":3})"));
   CHECK_FALSE(is_subscription_reply(
       R"({"stream":"btcusdt@bookTicker","data":{"u":1,"s":"BTCUSDT","b":"1","B":"1","a":"2","A":"1"}})"));
+}
+
+TEST_CASE("md_demand: levels, the top of book dropping the depth stream and keeping the rest") {
+  MdDemand d;
+  CHECK(d.level(kEth) == MdLevel::Full);
+  CHECK(d.set_level(kEth, MdLevel::Top));
+  CHECK(d.count() == 1);  // below Full
+  CHECK_FALSE(d.released(kEth));
+  CHECK(d.set_level(kEth, MdLevel::None));
+  CHECK(d.count() == 1);
+  CHECK(d.released(kEth));
+  StreamSubscriptions s;
+  s.add(kEth, {"ethusdt@depth@100ms", "ethusdt@bookTicker"}, {MdLevel::Full, MdLevel::Top});
+  s.on_open();
+  std::string f;
+  CHECK(d.set_level(kEth, MdLevel::Top));
+  REQUIRE(s.next_frame(d, 1, f));
+  CHECK(f == R"({"method":"UNSUBSCRIBE","params":["ethusdt@depth@100ms"],"id":1})");
+  CHECK(s.in_step(d));
+  CHECK(d.set_level(kEth, MdLevel::Full));
+  CHECK(d.count() == 0);
+  REQUIRE(s.next_frame(d, 1 + kGap, f));
+  CHECK(f == R"({"method":"SUBSCRIBE","params":["ethusdt@depth@100ms"],"id":2})");
+}
+
+TEST_CASE("md_demand: an instrument not in the URL is subscribed by frames alone") {
+  MdDemand d;
+  StreamSubscriptions s = two();
+  constexpr InstrumentId kSol{2};
+  CHECK(d.set_level(kSol, MdLevel::None));
+  s.add(kSol, {"solusdt@depth@100ms", "solusdt@bookTicker"}, {MdLevel::Full, MdLevel::Top}, false);
+  s.on_open();
+  std::string f;
+  CHECK(s.in_step(d));  // the session does not carry it and nothing is wanted
+  CHECK(d.set_level(kSol, MdLevel::Top));
+  REQUIRE(s.next_frame(d, 1, f));
+  CHECK(f == R"({"method":"SUBSCRIBE","params":["solusdt@bookTicker"],"id":1})");
+  // A new session starts without it again: the frames bring it back.
+  s.on_close();
+  s.on_open();
+  CHECK_FALSE(s.in_step(d));
+  REQUIRE(s.next_frame(d, 1 + kGap, f));
+  CHECK(f == R"({"method":"SUBSCRIBE","params":["solusdt@bookTicker"],"id":2})");
 }

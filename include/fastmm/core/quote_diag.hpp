@@ -36,6 +36,7 @@ enum class QuoteBlock : std::uint8_t {
   Hazard = 11,       // a hazard group holds the side ([[risk.hazard]])
   Window = 12,       // an open [[windows]] window with action = "pull" covers the instrument
   NotTrading = 13,   // the venue does not trade the instrument now (Instrument::status)
+  Tier = 14,         // its tier takes no orders (Tier::Known, Tier::Watched; fastmm-ctl universe)
 };
 [[nodiscard]] constexpr std::string_view to_string(QuoteBlock b) noexcept {
   switch (b) {
@@ -67,6 +68,8 @@ enum class QuoteBlock : std::uint8_t {
       return "window";
     case QuoteBlock::NotTrading:
       return "not_trading";
+    case QuoteBlock::Tier:
+      return "tier";
   }
   return "?";
 }

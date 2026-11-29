@@ -4,6 +4,7 @@
 #include "fastmm/config/env_subst.hpp"
 #include "fastmm/config/schema.hpp"
 #include "fastmm/core/journal.hpp"
+#include "fastmm/core/oms.hpp"
 #include "fastmm/strategies/ab_test.hpp"
 #include "fastmm/strategies/param_overrides.hpp"
 
@@ -347,6 +348,81 @@ std::vector<std::string> get_strings(const toml::table& t, std::string_view key)
     for (const toml::node& n : *a) out.push_back(n.value_or(std::string{}));
   }
   return out;
+}
+
+// The [[universe]] spelling of an asset class.
+std::string_view universe_asset_class(AssetClass a) noexcept {
+  switch (a) {
+    case AssetClass::Spot:
+      return "spot";
+    case AssetClass::Perpetual:
+      return "perpetual";
+    case AssetClass::Future:
+      return "future";
+    case AssetClass::Option:
+      return "option";
+    case AssetClass::Fx:
+      return "fx";
+    case AssetClass::Equity:
+      return "equity";
+  }
+  return "spot";
+}
+
+// A [risk.underlying] key as TOML spells it: the wildcard quoted.
+std::string underlying_key(const std::string& k) {
+  return k == UnderlyingPlan::kWildcard ? "\"*\"" : k;
+}
+
+// [[universe]] (core/universe.hpp): after [venues] and the pools, whose names a rule gives. A pool
+// member lists nothing of its own: its rules name the primary.
+void parse_universe(const toml::node& node, Config& cfg) {
+  const toml::array* list = node.as_array();
+  if (list == nullptr || !list->is_array_of_tables())
+    fail_at(node, "universe must be [[universe]] tables");
+  for (const toml::node& n : *list) {
+    const toml::table& t = *n.as_table();
+    validate_table(t, "universe[]");
+    UniverseRule r;
+    get(t, "venue", r.venue);
+    const VenueSection* v = cfg.venue(r.venue);
+    if (v == nullptr)
+      fail_at(*t.get("venue"), fmt::format("[[universe]]: unknown venue '{}'", r.venue));
+    if (!v->pool_of.empty())
+      fail_at(*t.get("venue"),
+              fmt::format("[[universe]]: '{}' is a member of pool '{}'; name the primary",
+                          r.venue,
+                          v->pool_of));
+    get(t, "match", r.match);
+    if (r.match.empty()) fail_at(*t.get("match"), "universe.match cannot be empty");
+    std::string text;
+    if (const toml::node* at = t.get("asset_class")) {
+      get(t, "asset_class", text);
+      r.asset_class = parse_asset_class(text);
+      if (!r.asset_class)
+        fail_at(*at,
+                fmt::format("universe.asset_class: '{}' is not spot, perpetual, future, option, fx "
+                            "or equity",
+                            text));
+    }
+    get(t, "base", r.base);
+    get(t, "quote", r.quote);
+    std::int64_t days = 0;
+    get(t, "expiry_within_d", days);
+    if (days < 0 || days > 3650)
+      fail_at(*t.get("expiry_within_d"), "universe.expiry_within_d must be in [0, 3650]");
+    r.expiry_within_ns = days * 86'400'000'000'000LL;
+    if (const toml::node* at = t.get("tier")) {
+      get(t, "tier", text);
+      if (!parse_tier(text, r.tier))
+        fail_at(*at, fmt::format("universe.tier: '{}' is not known, watched or quoted", text));
+    }
+    get(t, "refresh_s", r.refresh_s);
+    if (r.refresh_s < UniverseRule::kMinRefreshS || r.refresh_s > 86'400)
+      fail_at(*t.get("refresh_s"),
+              fmt::format("universe.refresh_s must be in [{}, 86400]", UniverseRule::kMinRefreshS));
+    cfg.universe.push_back(std::move(r));
+  }
 }
 
 // [[windows]] (core/windows.hpp): every key checked here, so a mistake fails the load with its
@@ -840,6 +916,7 @@ Config Config::parse(std::string_view text, const LoadOptions& opts, std::string
   static constexpr std::string_view kKnownSections[] = {"engine",
                                                         "venues",
                                                         "instruments",
+                                                        "universe",
                                                         "strategy",
                                                         "ab",
                                                         "risk",
@@ -1016,6 +1093,19 @@ Config Config::parse(std::string_view text, const LoadOptions& opts, std::string
     get(*t, "md_on_demand", e.md_on_demand);
     get(*t, "md_release_s", e.md_release_s);
     if (e.md_release_s < 1) fail_at(*t->get("md_release_s"), "md_release_s must be >= 1");
+    get(*t, "order_slots", e.order_slots);
+    if (e.order_slots < static_cast<std::int64_t>(kMinOrderSlots) ||
+        e.order_slots > static_cast<std::int64_t>(kOrderSlotLimit))
+      fail_at(*t->get("order_slots"),
+              fmt::format("order_slots must be in [{}, {}]", kMinOrderSlots, kOrderSlotLimit));
+    get(*t, "max_instruments", e.max_instruments);
+    if (e.max_instruments < 0 || e.max_instruments > static_cast<std::int64_t>(kInstrumentLimit))
+      fail_at(*t->get("max_instruments"),
+              fmt::format("max_instruments must be in [0, {}]", kInstrumentLimit));
+    // Every component built from now on, the connectors' and the engine's, has room for them.
+    reserve_instruments(static_cast<std::size_t>(e.max_instruments));
+    get(*t, "expiry_pull_s", e.expiry_pull_s);
+    if (e.expiry_pull_s < 0) fail_at(*t->get("expiry_pull_s"), "expiry_pull_s must be >= 0");
     for (std::size_t b : {e.md_ring_bytes, e.order_ring_bytes, e.journal_ring_bytes}) {
       if ((b & (b - 1)) != 0 || b < 64)
         throw ConfigError("engine ring sizes must be powers of two >= 64", line_of(*t), col_of(*t));
@@ -1239,6 +1329,7 @@ Config Config::parse(std::string_view text, const LoadOptions& opts, std::string
   }
   check_treasuries(doc, cfg);
   check_pools(doc, cfg);
+  if (const toml::node* u = doc.get("universe")) parse_universe(*u, cfg);
 
   // [strategy]
   if (const auto* t = doc["strategy"].as_table()) {
@@ -1815,6 +1906,9 @@ std::string Config::redacted() const {
   kv("quote_token_reserve", engine.quote_token_reserve);
   if (engine.send_token_reserve != 0) kv("send_token_reserve", engine.send_token_reserve);
   if (engine.quote_room_reserve != 0) kv("quote_room_reserve", engine.quote_room_reserve);
+  if (engine.order_slots != 4096) kv("order_slots", engine.order_slots);
+  if (engine.max_instruments != 0) kv("max_instruments", engine.max_instruments);
+  if (engine.expiry_pull_s != 0) kv("expiry_pull_s", engine.expiry_pull_s);
   kv("post_only", engine.post_only);
   kv("supports_replace", engine.supports_replace);
   kq("on_kill", engine.on_kill);
@@ -1912,6 +2006,17 @@ std::string Config::redacted() const {
     if (i.taker_bps) kv("taker_bps", *i.taker_bps);
     if (!i.initial_margin.empty()) kq("initial_margin", i.initial_margin);
   }
+  for (const UniverseRule& u : universe) {
+    out += "\n[[universe]]\n";
+    kq("venue", u.venue);
+    kq("match", u.match);
+    if (u.asset_class) kq("asset_class", std::string(universe_asset_class(*u.asset_class)));
+    if (!u.base.empty()) kq("base", u.base);
+    if (!u.quote.empty()) kq("quote", u.quote);
+    if (u.expiry_within_ns > 0) kv("expiry_within_d", u.expiry_within_ns / 86'400'000'000'000LL);
+    kq("tier", std::string(to_string(u.tier)));
+    kv("refresh_s", u.refresh_s);
+  }
   out += "\n[strategy]\n";
   kq("name", strategy.name);
   if (strategy.max_param_age_ms != 0) kv("max_param_age_ms", strategy.max_param_age_ms);
@@ -1986,7 +2091,7 @@ std::string Config::redacted() const {
   if (risk.allow_unlimited) kv("allow_unlimited", risk.allow_unlimited);
   if (risk.reduce_only) kv("reduce_only", risk.reduce_only);
   for (const auto& [k, v] : risk.underlying.max_net) {
-    fmt::format_to(std::back_inserter(out), "\n[risk.underlying.{}]\n", k);
+    fmt::format_to(std::back_inserter(out), "\n[risk.underlying.{}]\n", underlying_key(k));
     kq("max_net", v);
   }
   for (const HazardSection& g : risk.hazard) {
@@ -2051,7 +2156,7 @@ std::string Config::redacted() const {
     if (!gateway.max_net_notional.empty()) kq("max_net_notional", gateway.max_net_notional);
     if (!gateway.check_balance) kv("check_balance", gateway.check_balance);
     for (const auto& [k, v] : gateway.underlying.max_net) {
-      fmt::format_to(std::back_inserter(out), "\n[gateway.underlying.{}]\n", k);
+      fmt::format_to(std::back_inserter(out), "\n[gateway.underlying.{}]\n", underlying_key(k));
       kq("max_net", v);
     }
     for (const auto& [k, v] : gateway.shared) {
@@ -2277,6 +2382,9 @@ std::string Config::effective_toml() const {
     e.insert("send_token_reserve", static_cast<std::int64_t>(engine.send_token_reserve));
   if (engine.quote_room_reserve != 0)
     e.insert("quote_room_reserve", static_cast<std::int64_t>(engine.quote_room_reserve));
+  if (engine.order_slots != 4096) e.insert("order_slots", engine.order_slots);
+  if (engine.max_instruments != 0) e.insert("max_instruments", engine.max_instruments);
+  if (engine.expiry_pull_s != 0) e.insert("expiry_pull_s", engine.expiry_pull_s);
   e.insert("on_kill", engine.on_kill);
   // Only when set, so a configuration without it keeps its effective text and hash.
   if (engine.cancel_unknown != "all") e.insert("cancel_unknown", engine.cancel_unknown);
@@ -2358,6 +2466,25 @@ std::string Config::effective_toml() const {
       arr.push_back(std::move(t));
     }
     root.insert("instruments", std::move(arr));
+  }
+
+  // Only when present, so a configuration without it keeps its effective text and hash.
+  if (!universe.empty()) {
+    toml::array arr;
+    for (const UniverseRule& u : universe) {
+      toml::table t;
+      t.insert("venue", u.venue);
+      t.insert("match", u.match);
+      if (u.asset_class) t.insert("asset_class", std::string(universe_asset_class(*u.asset_class)));
+      if (!u.base.empty()) t.insert("base", u.base);
+      if (!u.quote.empty()) t.insert("quote", u.quote);
+      if (u.expiry_within_ns > 0)
+        t.insert("expiry_within_d", u.expiry_within_ns / 86'400'000'000'000LL);
+      t.insert("tier", std::string(to_string(u.tier)));
+      t.insert("refresh_s", u.refresh_s);
+      arr.push_back(std::move(t));
+    }
+    root.insert("universe", std::move(arr));
   }
 
   toml::table st;
@@ -2636,7 +2763,7 @@ HazardConfig hazard_config(const Config& cfg,
                            const InstrumentTable& table,
                            std::span<const std::string> venue_names) {
   HazardConfig out;
-  std::vector<std::string> owner(kMaxInstruments);
+  std::vector<std::string> owner(std::max(max_instruments(), table.size()));
   for (const HazardSection& g : cfg.risk.hazard) {
     HazardGroupConfig c;
     c.name = g.name;

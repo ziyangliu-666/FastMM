@@ -187,6 +187,16 @@ class LiveTransport {
     wake_ = fn;
     wake_ctx_ = ctx;
   }
+  // An instrument the engine listed while the session runs goes into the tables the venue threads
+  // and the control socket read (the session's), before the engine tells the venue about it.
+  using PublishFn = void (*)(void* ctx, const Instrument& inst) noexcept;
+  void set_publish_hook(PublishFn fn, void* ctx) noexcept {
+    publish_ = fn;
+    publish_ctx_ = ctx;
+  }
+  void publish_instrument(const Instrument& inst) noexcept {
+    if (publish_ != nullptr) publish_(publish_ctx_, inst);
+  }
   // Every venue's messages go to `fn` (single-venue sessions); the rings are not used.
   void set_direct(DirectFn fn, void* ctx) noexcept {
     direct_ = fn;
@@ -270,6 +280,8 @@ class LiveTransport {
   RingRef rings_[kMaxVenues] = {};
   bool replace_[kMaxVenues] = {};
   const Seqlocked<OrderBudget>* budgets_[kMaxVenues] = {};
+  PublishFn publish_ = nullptr;
+  void* publish_ctx_ = nullptr;
   WakeFn wake_ = nullptr;
   void* wake_ctx_ = nullptr;
   DirectFn direct_ = nullptr;

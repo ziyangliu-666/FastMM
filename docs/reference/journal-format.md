@@ -1,6 +1,6 @@
 # Journal format
 
-The `.fmj` journal records every event a session's engine consumed, in consumption order and with the engine clock, plus a copy of every order message it sent. Format version 6; readers also open versions 1 to 5. Code: `include/fastmm/core/journal.hpp`; design: [ADR-0010](../adr/0010-fmj-journal-format.md).
+The `.fmj` journal records every event a session's engine consumed, in consumption order and with the engine clock, plus a copy of every order message it sent. Format version 7; readers also open versions 1 to 6. Code: `include/fastmm/core/journal.hpp`; design: [ADR-0010](../adr/0010-fmj-journal-format.md).
 
 | Value | Encoding |
 |---|---|
@@ -51,7 +51,7 @@ runs/mm1-1709510400123456789.fmj      part 0
 runs/mm1-1709510400123456789.1.fmj    part 1
 ```
 
-Each part is a complete journal with the same `session_id`: it repeats the header, instruments, configuration and parameter table. Sequence numbers and the engine clock continue across parts, and a later part's header holds the clock it continues from (`engine_clock_ns`).
+Each part is a complete journal with the same `session_id`: it repeats the header, instruments, configuration and parameter table. From format 7 the instrument table of a later part also holds the instruments listed before it opened (`InstrumentList`). Sequence numbers and the engine clock continue across parts, and a later part's header holds the clock it continues from (`engine_clock_ns`).
 
 | Reader | Parts |
 |---|---|
@@ -182,7 +182,7 @@ Message layouts are the structs in `include/fastmm/core/messages.hpp`; `EventTyp
 | 5 to 10 | `OrderAck`, `OrderReject`, `OrderCancelAck`, `OrderCancelReject`, `OrderFill`, `OrderExpired` | order events |
 | 11 | `PositionUpdate` | a venue's position |
 | 12 | `Timer` | byte 68 (`engine`) = 1: the engine's `max_param_age_ms` deadline, not a strategy timer |
-| 13, 14, 15 | `Control`, `ConnectionState`, `Reconcile` | control commands, channel states, reconciliation records |
+| 13, 14, 15 | `Control`, `ConnectionState`, `Reconcile` | control commands, channel states, reconciliation records. From format 7: `ListInstrument` (21, 128 B: the symbol at 80, the tier in `arg`), `InstrumentListed` (22), `SetTier` (23, the tier in `arg`) and `Claim` (25: outbound, a strategy asks the gateway for an instrument; inbound, the answer, `arg` 1 granted); `MdDemand`'s `arg` is 0 none, 1 the whole book, 2 the top of book and trades |
 | 16 | `LatencySample` | latency stamps |
 | 17, 18, 19 | `OutNewOrder`, `OutCancel`, `OutReplace` | copies of sent orders; the `[ab]` arm at 92 (`OutNewOrder`) and 144 (`OutReplace`): 0 none, k + 1 arm k |
 | 20 to 23 | `OrderAddL3`, `OrderExecL3`, `OrderCancelL3`, `OrderReplaceL3` | L3 order book events |
@@ -196,6 +196,7 @@ Message layouts are the structs in `include/fastmm/core/messages.hpp`; `EventTyp
 | 31 | `AccountFlow` (128 B, v4) | signed amount at 64, positive in; asset at 72; the venue's id at 81; `venue` is the account, `exch_ts` the venue's time |
 | 32 | `OwnLevels` (v5) | a book delta's layout: our quantity at each price from then on, zero for none |
 | 33 | `InstrumentRules` (128 B, v6) | tick at 64, lot at 72, min quantity at 80, max quantity at 88, min notional at 96, max notional at 104, trading status at 112 (0 trading, 1 halted, 2 closed); the fields that changed at 113: bit 0 tick, 1 lot, 2 min quantity, 3 max quantity, 4 min notional, 5 max notional, 6 status; cause at 114: 0 the periodic read, 1 a read after a refusal |
+| 34 | `InstrumentList` (256 B, v7) | an instrument joined the table while the session ran: the `Instrument` at 64, its tier at 192 (0 known, 1 watched, 2 quoted), its cause at 193 (0 asked for, 1 a `[[universe]]` rule, 2 a backtest's first data). A connector's message has no instrument id and is an input; one from `fastmm-gateway` or a backtest names the id the table gives it. The engine's own record (`kSynthetic`) carries the id it took |
 
 `AccountFlow` is money in or out of an account other than by trades and funding. Binance Spot reports it as `balanceUpdate`; Binance USDⓈ-M as the `bc` of an `ACCOUNT_UPDATE` that is not for an order or funding.
 

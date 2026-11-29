@@ -14,6 +14,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -951,6 +952,153 @@ TEST_CASE("binance.venue: market data released and needed again on the open conn
     copy->disconnect();
     venue.disconnect();
     CHECK(copy->stats().bytes > 0);
+  }
+  h.srv.stop();
+}
+
+TEST_CASE("binance.venue: [[universe]] hands the engine the matching symbols the table lacks") {
+  Harness h;
+  {
+    const std::size_t at = h.exchange_info.find(R"({"symbol":"BTCUSDT")");
+    const std::size_t end = h.exchange_info.rfind("]}");
+    REQUIRE(at != std::string::npos);
+    const std::string btc = h.exchange_info.substr(at, end - at);
+    for (const char* base : {"ETH", "SOL"}) {
+      std::string other = btc;
+      other.replace(other.find("BTCUSDT"), 7, std::string(base) + "USDT");
+      other.replace(
+          other.find(R"("baseAsset":"BTC")"), 17, R"("baseAsset":")" + std::string(base) + "\"");
+      h.exchange_info.insert(h.exchange_info.rfind("]}"), "," + other);
+    }
+  }
+  InstrumentTable instruments;
+  REQUIRE(instruments.add(make_instrument("BTCUSDT", 0, "BTC", "USDT")));
+  RecordingSink md(8U << 20);
+  RecordingSink orders(1U << 20, SinkPolicy::Spin);
+  MsgRing outbound(1U << 16);
+  net::Reactor reactor;
+  SymbolTable symbols;
+  BinanceVenue venue(VenueId{0}, h.config(true));
+  CHECK(venue.caps().discovery);
+  UniverseRule rule;
+  rule.venue = "binance";
+  rule.match = "*usdt";
+  rule.base = "ETH";
+  rule.tier = Tier::Watched;
+  rule.refresh_s = 3600;
+  venue.set_universe({rule, UniverseRule{.venue = "binance", .match = "BTC*"}});
+  REQUIRE(venue.load_reference_data(instruments));
+  REQUIRE(symbols.build(instruments));
+  venue.attach(symbols, instruments, md.sink, orders.sink, &outbound);
+  const InstrumentId ids[] = {InstrumentId{0}};
+  venue.subscribe(ids);
+  venue.connect(reactor);
+  // The first read is at once: ETHUSDT matches the first rule, BTCUSDT is in the table already
+  // and SOLUSDT matches neither.
+  std::vector<InstrumentListMsg> listed;
+  REQUIRE(pump_until(reactor, [&] {
+    for (const auto& m : orders.drain()) {
+      if (RecordingSink::type_of(m) != EventType::InstrumentList) continue;
+      InstrumentListMsg l{};
+      std::memcpy(static_cast<void*>(&l), m.data(), sizeof l);
+      listed.push_back(l);
+    }
+    return venue.discovery().reads() == 1 && !venue.discovery().in_flight();
+  }));
+  REQUIRE(listed.size() == 1);
+  CHECK(listed[0].inst.symbol == "ETHUSDT");
+  CHECK_FALSE(listed[0].hdr.instrument.valid());
+  CHECK(listed[0].tier == Tier::Watched);
+  CHECK(listed[0].cause == InstrumentListMsg::kDiscovered);
+  CHECK(listed[0].inst.tick.is_positive());
+  CHECK(venue.discovery().listed() == 1);
+}
+
+TEST_CASE("binance.venue: a symbol listed while the session runs joins the open connection") {
+  Harness h;
+  // ETHUSDT on the venue, as BTCUSDT.
+  {
+    const std::size_t at = h.exchange_info.find(R"({"symbol":"BTCUSDT")");
+    const std::size_t end = h.exchange_info.rfind("]}");
+    REQUIRE(at != std::string::npos);
+    std::string eth = h.exchange_info.substr(at, end - at);
+    eth.replace(eth.find("BTCUSDT"), 7, "ETHUSDT");
+    eth.replace(eth.find(R"("baseAsset":"BTC")"), 17, R"("baseAsset":"ETH")");
+    h.exchange_info.insert(end, "," + eth);
+  }
+  InstrumentTable instruments;
+  REQUIRE(instruments.add(make_instrument("BTCUSDT", 0, "BTC", "USDT")));
+  instruments.reserve(4);
+  RecordingSink md(8U << 20);
+  RecordingSink orders(1U << 20, SinkPolicy::Spin);
+  MsgRing outbound(1U << 16);
+  net::Reactor reactor;
+  SymbolTable symbols;
+  {
+    BinanceVenue venue(VenueId{0}, h.config(true));
+    CHECK(venue.caps().listing);
+    REQUIRE(venue.load_reference_data(instruments));
+    REQUIRE(symbols.build(instruments));
+    venue.attach(symbols, instruments, md.sink, orders.sink, &outbound);
+    const InstrumentId ids[] = {InstrumentId{0}};
+    venue.subscribe(ids);
+    venue.connect(reactor);
+    REQUIRE(pump_until(reactor, [&] { return venue.md_feed()->synced_count() == 1; }));
+
+    // The engine passes the request on: the venue reads the symbol's rules and hands it back.
+    ControlInstrumentMsg req{};
+    init_header(req, EventType::Control, InstrumentId{}, VenueId{0});
+    req.command = ControlCommand::ListInstrument;
+    req.arg = static_cast<std::uint64_t>(Tier::Watched);
+    req.symbol = "ETHUSDT";
+    REQUIRE(outbound.try_push(&req, req.hdr.len));
+    venue.on_wake();
+    InstrumentListMsg listed{};
+    REQUIRE(pump_until(reactor, [&] {
+      for (const auto& m : orders.drain()) {
+        if (RecordingSink::type_of(m) != EventType::InstrumentList) continue;
+        std::memcpy(static_cast<void*>(&listed), m.data(), sizeof listed);
+        return true;
+      }
+      return false;
+    }));
+    CHECK_FALSE(listed.hdr.instrument.valid());
+    CHECK(listed.inst.symbol == "ETHUSDT");
+    CHECK(listed.inst.base == "ETH");
+    CHECK(listed.inst.quote == "USDT");
+    CHECK(listed.inst.asset_class == AssetClass::Spot);
+    CHECK(listed.inst.tick.is_positive());
+    CHECK(listed.inst.lot.is_positive());
+    CHECK(listed.tier == Tier::Watched);
+
+    // The engine took it as id 1 and published it; then InstrumentListed and the tier's data.
+    Instrument eth = listed.inst;
+    eth.id = InstrumentId{1};
+    REQUIRE(instruments.publish(eth));
+    REQUIRE(symbols.add(InstrumentId{1}, VenueId{0}, "ETHUSDT"));
+    ControlMsg c{};
+    init_header(c, EventType::Control, InstrumentId{1}, VenueId{0});
+    c.command = ControlCommand::InstrumentListed;
+    REQUIRE(outbound.try_push(&c, c.hdr.len));
+    c.command = ControlCommand::MdDemand;
+    c.arg = md_demand_arg(MdLevel::Top);
+    REQUIRE(outbound.try_push(&c, c.hdr.len));
+    venue.on_wake();
+    CHECK(venue.md_feed()->level(InstrumentId{1}) == MdLevel::Top);
+    CHECK(venue.md_feed()->book_count() == 1);  // no book at the top of book
+    const std::string sub_top =
+        R"({"method":"SUBSCRIBE","params":["ethusdt@bookTicker","ethusdt@trade"],"id":1})";
+    REQUIRE(pump_until(reactor, [&] { return count_frames(h.srv, sub_top) == 1; }));
+
+    // The whole book: the depth stream too, and a snapshot.
+    c.arg = md_demand_arg(MdLevel::Full);
+    REQUIRE(outbound.try_push(&c, c.hdr.len));
+    venue.on_wake();
+    CHECK(venue.md_feed()->book_count() == 2);
+    const std::string sub_full =
+        R"({"method":"SUBSCRIBE","params":["ethusdt@depth@100ms"],"id":2})";
+    REQUIRE(pump_until(reactor, [&] { return count_frames(h.srv, sub_full) == 1; }, 5'000));
+    venue.disconnect();
   }
   h.srv.stop();
 }

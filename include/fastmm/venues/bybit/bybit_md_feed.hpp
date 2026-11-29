@@ -9,6 +9,7 @@
 // tickers.SYM for a perpetual (mark, index, funding, open interest -> PerpStateMsg; the parser
 // keeps the fields the deltas omit). The feed's on_connected() clears that cache: a reconnect
 // starts from the next tickers snapshot.
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/time.hpp"
 #include "fastmm/venues/bybit/bybit_book_sync.hpp"
 #include "fastmm/venues/bybit/bybit_md_parser.hpp"
@@ -58,9 +59,8 @@ class BybitMdFeed {
 
   // `perp`: the instrument is a perpetual, its tickers topic is subscribed.
   bool add_instrument(InstrumentId id, bool perp = false) {
-    if (!symbols_.contains(id) || id.value >= kMaxInstruments || index_[id.value] >= 0)
-      return false;
-    index_[id.value] = static_cast<std::int16_t>(syncs_.size());
+    if (!symbols_.contains(id) || id.value >= index_.size() || index_[id.value] >= 0) return false;
+    index_[id.value] = static_cast<std::int32_t>(syncs_.size());
     perp_[id.value] = perp;
     syncs_.push_back(std::make_unique<BybitBookSync>(id, venue_, sink_, requester_, min_interval_));
     syncs_.back()->set_log_names(log_name_, symbols_.venue_symbol(id));
@@ -87,7 +87,7 @@ class BybitMdFeed {
     std::vector<std::string> t{"orderbook." + std::to_string(depth_) + "." + sym,
                                "orderbook.1." + sym,
                                "publicTrade." + sym};
-    if (id.value < kMaxInstruments && perp_[id.value]) t.push_back("tickers." + sym);
+    if (id.value < index_.size() && perp_[id.value]) t.push_back("tickers." + sym);
     return t;
   }
   // Control path (rare): unsubscribe + subscribe the depth topic to obtain a new snapshot.
@@ -158,7 +158,7 @@ class BybitMdFeed {
   }
 
   [[nodiscard]] BybitBookSync* sync(InstrumentId id) noexcept {
-    if (id.value >= kMaxInstruments || index_[id.value] < 0) return nullptr;
+    if (id.value >= index_.size() || index_[id.value] < 0) return nullptr;
     return syncs_[static_cast<std::size_t>(index_[id.value])].get();
   }
   [[nodiscard]] std::uint32_t synced_count() const noexcept {
@@ -203,8 +203,8 @@ class BybitMdFeed {
   int depth_;
   std::int64_t min_interval_;
   BybitMdParser parser_;
-  std::array<std::int16_t, kMaxInstruments> index_{};
-  std::array<bool, kMaxInstruments> perp_{};
+  FixedArray<std::int32_t> index_{max_instruments()};
+  FixedArray<bool> perp_{max_instruments()};
   std::vector<std::unique_ptr<BybitBookSync>> syncs_;
   std::vector<InstrumentId> ids_;
   std::vector<std::string> payloads_;

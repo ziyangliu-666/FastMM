@@ -61,6 +61,7 @@
 //   bool place(QuoteAction& a);   // New: sets a.handle on success; returns false on reject
 #include "fastmm/core/capacity_price.hpp"
 #include "fastmm/core/config_macros.hpp"
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/containers/ring_buffer.hpp"
 #include "fastmm/core/containers/static_vector.hpp"
 #include "fastmm/core/instrument.hpp"
@@ -935,12 +936,12 @@ class QuoteManager {
 
   QuoteParams params_;
   QuoteStats stats_{};
-  InstState state_[kMaxInstruments] = {};
-  RingBuffer<std::uint16_t, kMaxInstruments> starved_;  // each instrument at most once
-  RingBuffer<std::uint16_t, kMaxInstruments> priced_;   // priced out, each at most once
+  FixedArray<InstState> state_{max_instruments()};
+  FixedRing<std::uint16_t> starved_{max_instruments()};  // each instrument at most once
+  FixedRing<std::uint16_t> priced_{max_instruments()};   // priced out, each at most once
   // Instruments with a New held back by a backoff (InstState::retry_at), each at most once, and the
   // earliest retry_at among them.
-  RingBuffer<std::uint16_t, kMaxInstruments> backed_off_;
+  FixedRing<std::uint16_t> backed_off_{max_instruments()};
   Timestamp backoff_due_{kNever};
   bool side_held_[2] = {};  // hold_side()
 };

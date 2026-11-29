@@ -15,6 +15,7 @@
 // Only BookTicker and Trade events pass a copy; anything else the connection carries is ignored.
 // After connect() nothing allocates but the subscription frames of a copy that follows the
 // market-data demand (follow_demand, venues/md_demand.hpp).
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/instrument.hpp"
 #include "fastmm/core/log.hpp"
 #include "fastmm/core/messages.hpp"
@@ -63,13 +64,13 @@ class UpdateFilter {
 
  private:
   std::atomic<std::uint64_t>* at(MdKind kind, InstrumentId id) noexcept {
-    if (id.value >= kMaxInstruments) return nullptr;
+    if (id.value >= tops_.size()) return nullptr;
     if (kind == MdKind::BookTicker) return &tops_[id.value];
     if (kind == MdKind::Trade) return &trades_[id.value];
     return nullptr;
   }
-  alignas(64) std::array<std::atomic<std::uint64_t>, kMaxInstruments> tops_{};
-  alignas(64) std::array<std::atomic<std::uint64_t>, kMaxInstruments> trades_{};
+  alignas(64) FixedArray<std::atomic<std::uint64_t>> tops_{max_instruments()};
+  alignas(64) FixedArray<std::atomic<std::uint64_t>> trades_{max_instruments()};
 };
 
 struct MdCopyStats {

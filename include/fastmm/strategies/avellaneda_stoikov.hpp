@@ -13,6 +13,7 @@
 // an already-converted mid, then rounded back to the tick grid. This is the only place a
 // strategy uses floating point; it never touches Price/Qty arithmetic elsewhere.
 #include "fastmm/core/book/book_view.hpp"
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/fixed_point.hpp"
 #include "fastmm/core/instrument.hpp"
 #include "fastmm/core/messages.hpp"
@@ -197,7 +198,7 @@ class AvellanedaStoikov : public StrategyBase<AvellanedaStoikovParams, ParamScop
   }
 
   Timestamp start_{};
-  State st_[kMaxInstruments] = {};
+  FixedArray<State> st_{max_instruments()};
 };
 
 static_assert(StrategyLike<AvellanedaStoikov>);

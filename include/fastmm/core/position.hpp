@@ -2,6 +2,7 @@
 // Position tracking, average-cost method (5.8). All arithmetic is integer with __int128
 // intermediates; realized/unrealized/fees feed the max-loss kill switch.
 #include "fastmm/core/config_macros.hpp"
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/enums.hpp"
 #include "fastmm/core/fixed_point.hpp"
 #include "fastmm/core/fx.hpp"
@@ -76,7 +77,7 @@ struct Portfolio {
 class PositionTracker {
  public:
   [[nodiscard]] const Position& get(InstrumentId id) const noexcept {
-    FASTMM_ASSERT(id.value < kMaxInstruments);
+    FASTMM_ASSERT(id.value < pos_.size());
     return pos_[id.value];
   }
   [[nodiscard]] const Position& operator[](InstrumentId id) const noexcept { return get(id); }
@@ -199,7 +200,7 @@ class PositionTracker {
   }
   // Funding booked on one instrument, in its settlement currency (part of its realized PnL).
   [[nodiscard]] Notional funding(InstrumentId id) const noexcept {
-    FASTMM_ASSERT(id.value < kMaxInstruments);
+    FASTMM_ASSERT(id.value < pos_.size());
     return fund_->per[id.value];
   }
 
@@ -257,10 +258,15 @@ class PositionTracker {
   // keeps the totals per currency and converts them at the rate last set for each (set_rate), and
   // the totals below are in the reporting currency. A currency whose rate was never set counts as
   // zero. Without one (the default) nothing is converted and every Notional is added as it is.
+  // The currency index (FxPlan::ccy) of an instrument listed while the session runs, before its
+  // first fill.
+  void set_currency(InstrumentId id, std::uint8_t c) noexcept {
+    if (id.value < ccy_.size()) ccy_[id.value] = c;
+  }
   void set_accounting(const FxPlan& plan) noexcept {
     ++changes_;
     ccy_count_ = plan.count;
-    for (std::size_t i = 0; i < kMaxInstruments; ++i) ccy_[i] = plan.ccy[i];
+    for (std::size_t i = 0; i < ccy_.size() && i < plan.ccy.size(); ++i) ccy_[i] = plan.ccy[i];
     for (auto& r : rate_) r = FxRate{};
     rate_[0] = FxRate::identity();
     for (auto& t : native_) t = Totals{};
@@ -268,9 +274,9 @@ class PositionTracker {
     conv_total_ = Totals{};
     fund_->native = {};
     if (!converting()) return;
-    for (std::size_t i = 0; i < kMaxInstruments; ++i) fund_->native[ccy_[i]] += fund_->per[i];
+    for (std::size_t i = 0; i < pos_.size(); ++i) fund_->native[ccy_[i]] += fund_->per[i];
     // What is booked already (a tracker configured after fills) moves into its currencies.
-    for (std::size_t i = 0; i < kMaxInstruments; ++i) {
+    for (std::size_t i = 0; i < pos_.size(); ++i) {
       const Position& p = pos_[i];
       Totals& t = native_[ccy_[i]];
       t.realized += p.realized;
@@ -305,7 +311,7 @@ class PositionTracker {
   [[nodiscard]] const Totals& native(std::size_t c) const noexcept { return native_[c]; }
 
   // Totals over every instrument, kept up to date by the updates above (the engine checks
-  // net_pnl() on every market-data event; summing kMaxInstruments positions there cost more
+  // net_pnl() on every market-data event; summing every position there cost more
   // than the rest of the event). Without conversion Notional carries no currency, so they are only
   // meaningful when every instrument settles in the same one: InstrumentTable::settlement_mix()
   // finds a table that mixes them, and fastmm-live refuses to start on one while [risk] max_loss
@@ -423,15 +429,15 @@ class PositionTracker {
       conv_[c].*f = v;
     }
   }
-  Position pos_[kMaxInstruments] = {};
+  FixedArray<Position> pos_{max_instruments()};
   Notional realized_total_{};
   Notional unrealized_total_{};
   Notional fees_total_{};
-  Notional exposure_[kMaxInstruments]{};
+  FixedArray<Notional> exposure_{max_instruments()};
   Notional gross_exposure_{};
   Notional net_exposure_{};
   std::uint8_t ccy_count_ = 0;
-  std::array<std::uint8_t, kMaxInstruments> ccy_{};
+  FixedArray<std::uint8_t> ccy_{max_instruments()};
   std::array<FxRate, kMaxCurrencies> rate_{FxRate::identity()};
   std::array<Totals, kMaxCurrencies> native_{};
   std::array<Totals, kMaxCurrencies> conv_{};  // native_ at rate_
@@ -441,7 +447,7 @@ class PositionTracker {
   // path reads, stays as it was. Copied with the tracker.
   struct Funding {
     Notional total{};
-    std::array<Notional, kMaxInstruments> per{};
+    FixedArray<Notional> per{max_instruments()};
     std::array<Notional, kMaxCurrencies> native{};  // converting() only
   };
   struct FundingBox {

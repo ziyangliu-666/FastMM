@@ -16,6 +16,7 @@
 //
 // Nothing here allocates after construction.
 #include "fastmm/core/config_macros.hpp"
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/fixed_point.hpp"
 #include "fastmm/core/instrument.hpp"
 #include "fastmm/core/log.hpp"
@@ -85,7 +86,7 @@ struct PerpStats {
 
 class PerpBook {
  public:
-  PerpBook() : rows_(std::make_unique<std::array<PerpRow, kMaxInstruments>>()) {}
+  PerpBook() : rows_(max_instruments()) {}
 
   void configure(const PerpConfig& c) noexcept { cfg_ = c; }
   [[nodiscard]] const PerpConfig& config() const noexcept { return cfg_; }
@@ -94,11 +95,11 @@ class PerpBook {
   // valued at m.mark_price from now on.
   bool on_report(const PerpStateMsg& m, Timestamp now) noexcept {
     const InstrumentId id = m.hdr.instrument;
-    if (FASTMM_UNLIKELY(id.value >= kMaxInstruments)) {
+    if (FASTMM_UNLIKELY(id.value >= rows_.size())) {
       ++stats_.unknown_instrument;
       return false;
     }
-    PerpRow& r = (*rows_)[id.value];
+    PerpRow& r = rows_[id.value];
     if (r.reports++ == 0) ++instruments_;
     ++stats_.reports;
     if (m.hdr.exch_ts.valid()) r.venue_ts = m.hdr.exch_ts;
@@ -132,7 +133,7 @@ class PerpBook {
   // True when the position of `id` is valued at the book's mid now: no venue mark values it, or
   // the one that did is stale (it stops, logged).
   [[nodiscard]] FASTMM_FORCE_INLINE bool mid_marks(InstrumentId id, Timestamp now) noexcept {
-    PerpRow& r = (*rows_)[id.value];
+    PerpRow& r = rows_[id.value];
     if (FASTMM_LIKELY(!r.marking)) return true;
     if (now - r.mark_at <= cfg_.stale_mark) return false;
     fall_back(id, r, now);
@@ -140,25 +141,25 @@ class PerpBook {
   }
   // The venue mark the position of `id` is valued at now; zero when it is valued at the mid.
   [[nodiscard]] Price valuation(InstrumentId id) const noexcept {
-    if (id.value >= kMaxInstruments) return {};
-    const PerpRow& r = (*rows_)[id.value];
+    if (id.value >= rows_.size()) return {};
+    const PerpRow& r = rows_[id.value];
     return r.marking ? r.mark : Price{};
   }
 
   [[nodiscard]] RefPrice mark(InstrumentId id, Timestamp now) const noexcept {
-    if (id.value >= kMaxInstruments) return {};
-    const PerpRow& r = (*rows_)[id.value];
+    if (id.value >= rows_.size()) return {};
+    const PerpRow& r = rows_[id.value];
     return ref(r.mark, r.mark_at, now, cfg_.stale_mark);
   }
   [[nodiscard]] RefPrice index(InstrumentId id, Timestamp now) const noexcept {
-    if (id.value >= kMaxInstruments) return {};
-    const PerpRow& r = (*rows_)[id.value];
+    if (id.value >= rows_.size()) return {};
+    const PerpRow& r = rows_[id.value];
     return ref(r.index, r.index_at, now, cfg_.stale_mark);
   }
   [[nodiscard]] FundingView funding(InstrumentId id, Timestamp now) const noexcept {
     FundingView f;
-    if (id.value >= kMaxInstruments) return f;
-    const PerpRow& r = (*rows_)[id.value];
+    if (id.value >= rows_.size()) return f;
+    const PerpRow& r = rows_[id.value];
     if (!r.funding_at.valid()) return f;
     f.rate = r.funding_rate;
     f.interval = r.funding_interval;
@@ -170,7 +171,7 @@ class PerpBook {
   // The row as last reported (no staleness applied); a default row for an id out of range.
   [[nodiscard]] const PerpRow& row(InstrumentId id) const noexcept {
     static const PerpRow kNone{};
-    return id.value < kMaxInstruments ? (*rows_)[id.value] : kNone;
+    return id.value < rows_.size() ? rows_[id.value] : kNone;
   }
   // Instruments that have reported.
   [[nodiscard]] std::size_t instruments() const noexcept { return instruments_; }
@@ -197,7 +198,7 @@ class PerpBook {
   }
 
   PerpConfig cfg_{};
-  std::unique_ptr<std::array<PerpRow, kMaxInstruments>> rows_;
+  FixedArray<PerpRow> rows_;
   std::size_t instruments_ = 0;
   PerpStats stats_{};
   bool marking_ = false;

@@ -12,6 +12,7 @@
 // UnderlyingPlan is built once, after the venues' reference data has loaded (only the venue says
 // which contracts are inverse and what their multiplier is): each configured underlying's index,
 // its limit, and the instruments that count towards it.
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/fixed_point.hpp"
 #include "fastmm/core/fixed_string.hpp"
 #include "fastmm/core/instrument.hpp"
@@ -28,7 +29,8 @@
 
 namespace fastmm {
 
-inline constexpr std::size_t kMaxUnderlyings = 8;
+// Underlyings are indexed by a byte (1 + the index, 0 for none).
+inline constexpr std::size_t kMaxUnderlyings = 255;
 using UnderlyingName = FixedString<8>;
 
 // [risk.underlying.<BASE>] (or [gateway.underlying.<BASE>]): max_net per base asset, a decimal
@@ -77,19 +79,48 @@ struct UnderlyingSpec {
   return max_net > 0 && abs_worst > max_net && abs_worst > abs_net;
 }
 
+// Inserts `id` at the end of underlying `u`'s members (the CSR arrays of UnderlyingPlan and
+// RiskEngine).
+inline bool add_underlying_member(FixedArray<std::uint8_t>& of,
+                                  FixedArray<InstrumentId>& members,
+                                  std::array<std::uint32_t, kMaxUnderlyings + 1>& begin,
+                                  std::size_t count,
+                                  InstrumentId id,
+                                  std::size_t u) noexcept {
+  if (u >= count || id.value >= of.size() || of[id.value] != 0) return false;
+  const std::uint32_t total = begin[count];
+  if (total >= members.size()) return false;
+  const std::uint32_t at = begin[u + 1];
+  for (std::uint32_t k = total; k > at; --k) members[k] = members[k - 1];
+  members[at] = id;
+  for (std::size_t w = u + 1; w <= count; ++w) ++begin[w];
+  of[id.value] = static_cast<std::uint8_t>(u + 1);
+  return true;
+}
+
 struct UnderlyingPlan {
-  std::uint8_t count = 0;  // configured underlyings
+  // The key of [risk.underlying."*"]: every base asset no other table names is an underlying of its
+  // own with that max_net, the session's instruments' at start and a listed one's as it is listed.
+  static constexpr std::string_view kWildcard = "*";
+
+  std::uint8_t count = 0;  // configured underlyings, and those the wildcard made
   std::array<UnderlyingName, kMaxUnderlyings> names{};
-  std::array<Qty, kMaxUnderlyings> max_net{};      // base units; 0: tracked, no limit
-  std::array<std::uint8_t, kMaxInstruments> of{};  // 1 + the underlying of each instrument; 0: none
+  std::array<Qty, kMaxUnderlyings> max_net{};  // base units; 0: tracked, no limit
+  // 1 + the underlying of each instrument; 0: none.
+  FixedArray<std::uint8_t> of{max_instruments()};
   // The instruments of underlying u are members[begin[u] .. begin[u + 1]).
-  std::array<InstrumentId, kMaxInstruments> members{};
-  std::array<std::uint16_t, kMaxUnderlyings + 1> begin{};
+  FixedArray<InstrumentId> members{max_instruments()};
+  std::array<std::uint32_t, kMaxUnderlyings + 1> begin{};
+  bool wildcard = false;  // [risk.underlying."*"]
+  Qty wildcard_max{};
+
+  // An underlying may count instruments: one is configured, or the wildcard may make one.
+  [[nodiscard]] bool tracks() const noexcept { return count > 0 || wildcard; }
 
   [[nodiscard]] bool active() const noexcept { return count > 0; }
   // The underlying `id` counts towards, or -1.
   [[nodiscard]] int underlying_of(InstrumentId id) const noexcept {
-    return id.value < kMaxInstruments ? static_cast<int>(of[id.value]) - 1 : -1;
+    return id.value < of.size() ? static_cast<int>(of[id.value]) - 1 : -1;
   }
   [[nodiscard]] std::span<const InstrumentId> instruments(std::size_t u) const noexcept {
     return u < count ? std::span<const InstrumentId>(members.data() + begin[u],
@@ -98,6 +129,31 @@ struct UnderlyingPlan {
   }
   // The index of the underlying `name` (case-insensitive), or -1.
   [[nodiscard]] int find(std::string_view name) const noexcept;
+  // The underlying an instrument listed while the session runs counts towards: the one named by
+  // its base, unless it does not count (an option); -1: none.
+  [[nodiscard]] int underlying_for(const Instrument& inst) const noexcept {
+    return counts_toward_underlying(inst) ? find(inst.base.view()) : -1;
+  }
+  // As underlying_for(), and with the wildcard a base no underlying names yet becomes the next
+  // underlying, with no instrument yet and the wildcard's max_net. -1: none (it does not count,
+  // has no base, or every underlying is taken).
+  int place(const Instrument& inst) noexcept {
+    if (!counts_toward_underlying(inst)) return -1;
+    if (const int u = find(inst.base.view()); u >= 0) return u;
+    if (!wildcard || inst.base.empty() || inst.base.size() > UnderlyingName::kCapacity ||
+        count >= kMaxUnderlyings)
+      return -1;
+    const std::uint8_t u = count++;
+    names[u] = UnderlyingName(inst.base.view());
+    max_net[u] = wildcard_max;
+    begin[u + 1U] = begin[u];
+    return u;
+  }
+  // `id` counts towards underlying `u` from now on (an instrument listed while the session runs).
+  // False: no room, or it counts already.
+  bool add(InstrumentId id, std::size_t u) noexcept {
+    return add_underlying_member(of, members, begin, count, id, u);
+  }
 };
 
 // Builds the plan for `table`. Every configured underlying needs an instrument of the table whose

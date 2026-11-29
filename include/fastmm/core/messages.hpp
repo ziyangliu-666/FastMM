@@ -10,6 +10,7 @@
 #include "fastmm/core/enums.hpp"
 #include "fastmm/core/fixed_point.hpp"
 #include "fastmm/core/fixed_string.hpp"
+#include "fastmm/core/instrument.hpp"
 #include "fastmm/core/risk_limits.hpp"
 #include "fastmm/core/strong_id.hpp"
 #include "fastmm/core/time.hpp"
@@ -506,6 +507,34 @@ struct InstrumentRulesMsg {
 static_assert(sizeof(InstrumentRulesMsg) == 128 && offsetof(InstrumentRulesMsg, tick) == 64 &&
               offsetof(InstrumentRulesMsg, status) == 112);
 
+// An instrument joins the table while the session runs (EventType::InstrumentList). A venue that
+// lists instruments (VenueCaps::listing) read the rules of a symbol an operator asked for
+// (ControlCommand::ListInstrument) and sends them on the order ring, which drops nothing, with no
+// id: hdr.instrument and inst.id are invalid. The engine gives the instrument the next id of its
+// table (ids are never reused within a session), journals its own copy with that id (kSynthetic)
+// and tells the venue (ControlCommand::InstrumentListed). A replay lists it again under the same id
+// from the venue's record; the engine's copy lets a later part of a journal, whose header table
+// was written before it, and a reader of the journal, know the id. A listing whose table is not the
+// engine's names its id in hdr.instrument and inst.id (a gateway's, which every strategy attached
+// to it lists alike; a simulator's): the engine takes it at that id or not at all.
+//   tier   the Tier it starts at (ControlInstrumentMsg::arg, the [[universe]] rule's)
+//   cause  kRequested: an operator's ListInstrument; kDiscovered: a [[universe]] rule matched it on
+//          the venue's instrument list; kFirstData: a backtest's [[universe]] rule, at the
+//          instrument's first market data
+struct InstrumentListMsg {
+  static constexpr std::uint8_t kRequested = 0;
+  static constexpr std::uint8_t kDiscovered = 1;
+  static constexpr std::uint8_t kFirstData = 2;
+  EventHeader hdr;
+  Instrument inst;        // 64
+  Tier tier;              // 192
+  std::uint8_t cause;     // 193
+  std::uint8_t pad_[62];  // -> 256
+};
+static_assert(sizeof(InstrumentListMsg) == 256 && offsetof(InstrumentListMsg, inst) == 64 &&
+              offsetof(InstrumentListMsg, tier) == 192 &&
+              std::is_trivially_copyable_v<InstrumentListMsg>);
+
 // A funding id in the list of venue ids a restarted session's store already holds
 // (store::Recovery::VenueResume::known_exec_ids, next to the trade ids): the prefix keeps the two
 // id spaces apart.
@@ -559,6 +588,30 @@ struct ControlLimitsMsg {
 static_assert(sizeof(ControlLimitsMsg) == 192 && std::is_trivially_copyable_v<ControlLimitsMsg>);
 static_assert(offsetof(ControlLimitsMsg, command) == offsetof(ControlMsg, command) &&
               offsetof(ControlLimitsMsg, arg) == offsetof(ControlMsg, arg));
+
+// ControlCommand::ListInstrument: a ControlMsg naming a venue's symbol (hdr.venue; the pool's
+// primary for a pooled venue) and, in `arg`, the Tier it starts at.
+struct ControlInstrumentMsg {
+  EventHeader hdr;
+  ControlCommand command;
+  std::uint8_t pad0_[7];
+  std::uint64_t arg;
+  Symbol symbol;
+  std::uint8_t pad_[27];
+};
+static_assert(sizeof(ControlInstrumentMsg) == sizeof(ControlMsg) &&
+              std::is_trivially_copyable_v<ControlInstrumentMsg>);
+static_assert(offsetof(ControlInstrumentMsg, command) == offsetof(ControlMsg, command) &&
+              offsetof(ControlInstrumentMsg, arg) == offsetof(ControlMsg, arg));
+
+// ControlCommand::MdDemand's arg for a level: 0 none, 1 the whole book (what every journal before
+// the levels says for "needed"), 2 the top of book and trades.
+[[nodiscard]] constexpr std::uint64_t md_demand_arg(MdLevel l) noexcept {
+  return l == MdLevel::Full ? 1 : l == MdLevel::Top ? 2 : 0;
+}
+[[nodiscard]] constexpr MdLevel md_demand_level(std::uint64_t arg) noexcept {
+  return arg == 1 ? MdLevel::Full : arg == 2 ? MdLevel::Top : MdLevel::None;
+}
 
 // ControlCommand::SetUnderlyingLimit: a ControlMsg whose `arg` is the new max_net (raw Qty, base
 // units; 0 lifts the limit) of the underlying at index `underlying` of the session's plan
@@ -966,6 +1019,7 @@ static_assert(FixedSizeMessage<TradeMsg> && FixedSizeMessage<BookTickerMsg> &&
               FixedSizeMessage<PositionUpdateMsg> && FixedSizeMessage<FundingMsg> &&
               FixedSizeMessage<AccountFlowMsg> && FixedSizeMessage<BalanceMsg> &&
               FixedSizeMessage<PerpStateMsg> && FixedSizeMessage<InstrumentRulesMsg> &&
+              FixedSizeMessage<InstrumentListMsg> && FixedSizeMessage<ControlInstrumentMsg> &&
               FixedSizeMessage<TimerMsg> && FixedSizeMessage<ControlMsg> &&
               FixedSizeMessage<ConnectionStateMsg> && FixedSizeMessage<ReconcileMsg> &&
               FixedSizeMessage<LatencySampleMsg> && FixedSizeMessage<EngineTimeMsg> &&

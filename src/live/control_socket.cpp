@@ -6,6 +6,8 @@
 #include "fastmm/core/time.hpp"
 #include "fastmm/core/underlying.hpp"
 
+#include <fmt/format.h>
+
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -61,6 +63,16 @@ constexpr std::string_view kUsage =
     "  handoff                                  shut down for the process waiting on the\n"
     "                                           instance lock (fastmm-live --standby)\n"
     "  log-reopen                               open the log file again (SIGUSR1)\n"
+    "  universe add VENUE:SYM [--tier T]        list a symbol while the session runs: the venue\n"
+    "                                           reads its rules and the engine takes it at the\n"
+    "                                           next id ([engine] max_instruments); T is known,\n"
+    "                                           watched or quoted (the default)\n"
+    "  universe tier SYM T                      the instrument's tier: known (no market data, no\n"
+    "                                           orders), watched (top of book and trades, no new\n"
+    "                                           orders) or quoted\n"
+    "  universe retire SYM                      reduce-only, the orders that add cancelled; the\n"
+    "                                           tier is known once no position or order is left\n"
+    "  universe list                            the instrument table, one per line\n"
     "  status                                   one line per topic\n"
     "  help                                     this text\n";
 
@@ -78,6 +90,11 @@ std::vector<std::string_view> tokenize(std::string_view s) {
 
 std::string error(std::string_view what) {
   return "error " + std::string(what) + "\n";
+}
+template <class Tag>
+std::string decimal(Fixed<Tag> v) {
+  char buf[kMaxDecimalChars];
+  return {buf, v.to_decimal(buf)};
 }
 std::string ok(std::string_view what) {
   return "ok " + std::string(what) + "\n";
@@ -523,6 +540,80 @@ std::string control_command(std::string_view request, ControlPlane& plane) {
       plane.underlyings[u].second = max_net;
     }
     return ok("limits queued (" + std::to_string(scope.values.size()) + " key(s))");
+  }
+  if (verb == "universe") {
+    if (args.empty() ||
+        (args[0] != "add" && args[0] != "tier" && args[0] != "retire" && args[0] != "list"))
+      return error(
+          "usage: universe add VENUE:SYM [--tier T] | universe tier SYM T | universe retire SYM "
+          "| universe list");
+    if (plane.instruments == nullptr) return error("this session has no instrument table");
+    if (args[0] == "list") {
+      std::string out = fmt::format("ok {} instruments\n", plane.instruments->size());
+      for (const Instrument& i : *plane.instruments) {
+        std::string_view venue_name = "?";
+        if (plane.venue_names != nullptr && i.venue.value < plane.venue_names->size())
+          venue_name = (*plane.venue_names)[i.venue.value];
+        out += fmt::format("{} {}:{} {} tick={} lot={} min_qty={} min_notional={}\n",
+                           i.id.value,
+                           venue_name,
+                           i.symbol.view(),
+                           to_string(i.status),
+                           decimal(i.tick),
+                           decimal(i.lot),
+                           decimal(i.min_qty),
+                           decimal(i.min_notional));
+      }
+      return out;
+    }
+    if (args[0] == "tier") {
+      Tier tier{};
+      if (args.size() != 3 || !parse_tier(args[2], tier))
+        return error("usage: universe tier SYM known|watched|quoted");
+      Scope scope;
+      std::string err;
+      if (!find_instrument(plane, args[1], scope.instrument, err)) return error(err);
+      return submit_control(plane,
+                            ControlCommand::SetTier,
+                            scope,
+                            static_cast<std::uint64_t>(tier),
+                            fmt::format("tier {}", to_string(tier)));
+    }
+    if (args[0] == "retire") {
+      if (args.size() != 2) return error("usage: universe retire SYM");
+      Scope scope;
+      std::string err;
+      if (!find_instrument(plane, args[1], scope.instrument, err)) return error(err);
+      return submit_control(plane, ControlCommand::Retire, scope, 0, "retire");
+    }
+    // add VENUE:SYM [--tier T]
+    if (args.size() != 2 && args.size() != 4)
+      return error("usage: universe add VENUE:SYM [--tier known|watched|quoted]");
+    Tier tier = Tier::Quoted;
+    if (args.size() == 4 && (args[2] != "--tier" || !parse_tier(args[3], tier)))
+      return error("usage: universe add VENUE:SYM [--tier known|watched|quoted]");
+    const std::size_t colon = args[1].find(':');
+    if (colon == std::string_view::npos || colon == 0 || colon + 1 == args[1].size())
+      return error("name the venue: universe add VENUE:SYM");
+    const std::string_view venue_name = args[1].substr(0, colon);
+    const std::string_view symbol = args[1].substr(colon + 1);
+    VenueId venue = VenueId::invalid();
+    if (!plane.venue || !plane.venue(venue_name, venue))
+      return error("no venue named '" + std::string(venue_name) + "'");
+    if (!plane.listing) return error("this session lists no instruments while it runs");
+    if (const std::string why = plane.listing(venue); !why.empty()) return error(why);
+    if (!plane.submit) return error("this session has no control ring");
+    ControlInstrumentMsg m{};
+    init_header(m, EventType::Control, InstrumentId{}, venue);
+    m.command = ControlCommand::ListInstrument;
+    m.arg = static_cast<std::uint64_t>(tier);
+    if (!m.symbol.assign(symbol)) return error("the symbol is too long");
+    m.hdr.recv_ts = wall_now();
+    if (!plane.submit(m.hdr)) return error("the control ring is full; try again");
+    return ok(fmt::format("{}:{} asked for as {}; `universe list` shows it once listed",
+                          venue_name,
+                          symbol,
+                          to_string(tier)));
   }
   if (verb == "kill") {
     if (!args.empty()) return error("kill takes no arguments");

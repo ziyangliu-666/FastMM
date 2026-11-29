@@ -597,3 +597,51 @@ TEST_CASE("backtest.multi_venue: cancel latency and order service time per venue
       doctest::Contains("order_service_us must be >= 0"),
       ConfigError);
 }
+
+TEST_CASE("backtest.multi_venue: a [[universe]] rule lists its instrument at its first data") {
+  const Feeds feeds = write_feeds("universe");
+  BacktestConfig cfg =
+      two_venue_config("\n[[universe]]\nvenue = \"b\"\nmatch = \"B*\"\ntier = \"quoted\"\n");
+  CHECK(cfg.listed_at_start == 1);
+  REQUIRE(cfg.deferred_tiers.size() == 1);
+  CHECK(cfg.deferred_tiers[0] == Tier::Quoted);
+  CHECK(cfg.engine.max_instruments >= 2);
+  cfg.journal_out = tmp_file("multi_venue_universe.fmj").string();
+  const BacktestResult r = run(cfg, feeds);
+
+  // The journal starts with venue a's instrument alone; BBB is listed when its data begins, 7 ms
+  // later, before any of its market data, and is traded from then on.
+  JournalReader jr;
+  REQUIRE(jr.open(cfg.journal_out));
+  CHECK(jr.instruments().size() == 1);
+  std::int64_t listed_at = 0;
+  std::int64_t first_md = 0;
+  std::size_t listings = 0;
+  jr.for_each([&](const EventHeader* e) {
+    // The listing the simulated venue made; the engine's own record of it follows (kSynthetic).
+    if (e->type == EventType::InstrumentList && (e->flags & EventHeader::kSynthetic) == 0) {
+      ++listings;
+      const auto& m = msg_cast<InstrumentListMsg>(e);
+      CHECK(m.inst.symbol == "BBB");
+      CHECK(m.cause == InstrumentListMsg::kFirstData);
+      if (listed_at == 0) listed_at = e->recv_ts.ns;
+    }
+    if ((e->flags & EventHeader::kOutbound) == 0 && is_md(e->type) && e->instrument.value == 1 &&
+        first_md == 0)
+      first_md = e->recv_ts.ns;
+  });
+  CHECK(listings == 1);
+  REQUIRE(listed_at != 0);
+  CHECK(listed_at <= first_md);
+  CHECK(listed_at >= kStartNs + 7'000'000);
+  std::size_t bbb_orders = 0;
+  for (std::size_t i = 0; i < r.orders.size(); ++i)
+    bbb_orders += r.orders.instrument[i] == 1 ? 1 : 0;
+  CHECK(bbb_orders > 10);
+}
+
+TEST_CASE("backtest.multi_venue: the instruments a [[universe]] rule lists come last") {
+  CHECK_THROWS_WITH_AS(two_venue_config("\n[[universe]]\nvenue = \"a\"\nmatch = \"AAA\"\n"),
+                       doctest::Contains("put the instruments the rules match last"),
+                       ConfigError);
+}

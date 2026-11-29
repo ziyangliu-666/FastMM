@@ -98,7 +98,7 @@ An option is quoted only while its book is two-sided, because the stale-market-d
 | `premium_adjusted_delta` | true | coin-quoted options: delta minus the coin premium |
 | `pull_on_stale_ms` | 5000 | pull an option's quotes when its ticker is older (0 = never) |
 
-`configs/deribit-testnet.toml` runs OptionsMM on three BTC options and BTC-PERPETUAL with testnet-sized limits. Option names embed their expiry, so replace the `[[instruments]]` once they expire: `load_reference_data` refuses an expired symbol.
+`configs/deribit-testnet.toml` runs OptionsMM on three BTC options and BTC-PERPETUAL with testnet-sized limits. Option names embed their expiry: `[engine] expiry_pull_s` retires an option that long before it expires and leaves it gone after ([Expiry](strategy-api.md#expiry)), so the session runs on past it. At the next start, replace the expired `[[instruments]]`: `load_reference_data` refuses an expired symbol.
 
 ### Limits
 

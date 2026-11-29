@@ -53,6 +53,28 @@ class StrategyContext {
     return e_->instruments().contains(id);
   }
 
+  // ---- the instrument table while the session runs ([engine] max_instruments) ----------------
+  // How many instruments the table may hold, those listed while the session runs included: size
+  // per-instrument arrays for it in on_start.
+  [[nodiscard]] std::size_t max_instruments() const noexcept { return e_->max_listed(); }
+  // The instrument's tier (Tier): Quoted takes its whole book and orders, Watched its top of book
+  // and trades, Known neither.
+  [[nodiscard]] Tier tier(InstrumentId id) const noexcept { return e_->tier(id); }
+  // Moves the instrument to `tier` (no on_instrument call: the strategy knows). Below Quoted its
+  // quotes are pulled and new orders refused; its market data follows. A retire in progress ends.
+  // False for an id not in the table, or one expiring or gone ([engine] expiry_pull_s).
+  bool admit(InstrumentId id, Tier tier) noexcept { return e_->admit(id, tier); }
+  // Retires the instrument: reduce-only holds it and its orders that add to the position are
+  // cancelled; orders that reduce it still go, whatever the tier. Once nothing is left to trade and
+  // no order is open, its tier is Known and on_instrument(Retired) runs (a hook of its own, after
+  // the event that asked). False for an id not in the table, or gone.
+  bool retire(InstrumentId id) noexcept { return e_->retire(id); }
+  [[nodiscard]] bool retiring(InstrumentId id) const noexcept { return e_->retiring(id); }
+  // Past its expiry and retired: the id stays, ctx.admit refuses it.
+  [[nodiscard]] bool gone(InstrumentId id) const noexcept { return e_->gone(id); }
+  // The instrument's group in [risk.underlying] (its base asset), -1 for none.
+  [[nodiscard]] int underlying(InstrumentId id) const noexcept { return e_->underlying_of(id); }
+
   // ---- market data --------------------------------------------------------------------------
 
   [[nodiscard]] const Book& book(InstrumentId id) const noexcept { return e_->book(id); }

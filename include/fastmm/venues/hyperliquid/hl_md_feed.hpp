@@ -7,6 +7,7 @@
 // touch, pushed when it changes) and trades, each switchable. Every l2Book push is a snapshot, so
 // the sync never sees a gap; it still re-subscribes a coin whose book has not come within its
 // snapshot timeout, or whose push overflowed the ring.
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/time.hpp"
 #include "fastmm/venues/book_sync.hpp"
 #include "fastmm/venues/event_sink.hpp"
@@ -74,9 +75,8 @@ class HlMdFeed {
 
   // `coin` is the venue's name of the instrument, exact case ("xyz:NVDA").
   bool add_instrument(InstrumentId id, std::string coin) {
-    if (!symbols_.contains(id) || id.value >= kMaxInstruments || index_[id.value] >= 0)
-      return false;
-    index_[id.value] = static_cast<std::int16_t>(syncs_.size());
+    if (!symbols_.contains(id) || id.value >= index_.size() || index_[id.value] >= 0) return false;
+    index_[id.value] = static_cast<std::int32_t>(syncs_.size());
     syncs_.push_back(std::make_unique<HlBookSync>(id, venue_, sink_, requester_, min_interval_));
     coins_.push_back(std::move(coin));
     ids_.push_back(id);
@@ -94,7 +94,7 @@ class HlMdFeed {
   // Unsubscribe and subscribe the coin's book again (a book that did not come in time).
   [[nodiscard]] std::vector<std::string> resubscribe_payloads(InstrumentId id) const {
     std::vector<std::string> out;
-    if (id.value >= kMaxInstruments || index_[id.value] < 0 || !channels_.l2_book) return out;
+    if (id.value >= index_.size() || index_[id.value] < 0 || !channels_.l2_book) return out;
     const std::string& coin = coins_[static_cast<std::size_t>(index_[id.value])];
     out.push_back(frame(false, "l2Book", coin));
     out.push_back(frame(true, "l2Book", coin));
@@ -162,7 +162,7 @@ class HlMdFeed {
   }
 
   [[nodiscard]] HlBookSync* sync(InstrumentId id) noexcept {
-    if (id.value >= kMaxInstruments || index_[id.value] < 0) return nullptr;
+    if (id.value >= index_.size() || index_[id.value] < 0) return nullptr;
     return syncs_[static_cast<std::size_t>(index_[id.value])].get();
   }
   [[nodiscard]] std::uint32_t synced_count() const noexcept {
@@ -203,7 +203,7 @@ class HlMdFeed {
   MdChannels channels_;
   std::int64_t min_interval_;
   HlMdParser parser_;
-  std::array<std::int16_t, kMaxInstruments> index_{};
+  FixedArray<std::int32_t> index_{max_instruments()};
   std::vector<std::unique_ptr<HlBookSync>> syncs_;
   std::vector<std::string> coins_;
   std::vector<InstrumentId> ids_;

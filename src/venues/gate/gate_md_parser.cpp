@@ -1,5 +1,6 @@
 #include "fastmm/venues/gate/gate_md_parser.hpp"
 
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/venues/decimal.hpp"
 #include "fastmm/venues/perp_state.hpp"
 
@@ -30,7 +31,7 @@ GateMdParser::~GateMdParser() = default;
 void GateMdParser::set_funding(InstrumentId inst,
                                Duration interval,
                                std::int64_t next_ms) noexcept {
-  if (inst.value >= kMaxInstruments) return;
+  if (inst.value >= interval_.size()) return;
   interval_[inst.value] = interval;
   next_funding_ms_[inst.value] = next_ms;
 }
@@ -408,12 +409,11 @@ struct DecodeCtx {
 }
 
 // futures.tickers: result [{contract, mark_price, index_price, funding_rate, t, ...}]
-[[gnu::noinline]] MdDecodeResult decode_tickers(
-    const DecodeCtx& c,
-    od::object& root,
-    const std::array<Duration, kMaxInstruments>& ival,
-    const std::array<std::int64_t, kMaxInstruments>& nxt,
-    MdDecodeResult r) noexcept {
+[[gnu::noinline]] MdDecodeResult decode_tickers(const DecodeCtx& c,
+                                                od::object& root,
+                                                const FixedArray<Duration>& ival,
+                                                const FixedArray<std::int64_t>& nxt,
+                                                MdDecodeResult r) noexcept {
   MdParserStats& stats = *c.stats;
   od::array arr;
   if (root["result"].get_array().get(arr) != sj::SUCCESS) return malformed(stats, r);

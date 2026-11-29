@@ -128,6 +128,9 @@ struct LivePerp {
 };
 static_assert(sizeof(LivePerp) == 88);
 inline constexpr std::size_t kMaxLivePerps = 32;
+// Rows of the published quote table (EngineLiveStats::quotes, the status file's): the first
+// instruments of the table, in id order.
+inline constexpr std::size_t kMaxLiveQuotes = 256;
 
 // Fills `out` from one row of a PerpBook at `now`.
 inline void fill_live_perp(
@@ -185,10 +188,10 @@ struct EngineLiveStats {
   // Parameter updates (ParamUpdateMsg) the engine has applied; the last one (its publisher's
   // sequence number, origin and source, and the engine time it was applied at); and the
   // publish_seq of the last one from the control socket, which fastmm-ctl param --wait waits on.
-  // Every instrument of the table in id order (the first kMaxInstruments): its position, mid and,
+  // Every instrument of the table in id order (the first kMaxLiveQuotes): its position, mid and,
   // per side, what the strategy asked for against what works there and why (core/quote_diag.hpp).
   std::uint32_t quote_count = 0;
-  std::array<LiveQuoteInstrument, kMaxInstruments> quotes{};
+  std::array<LiveQuoteInstrument, kMaxLiveQuotes> quotes{};
   // The strategy's named numbers (ctx.metric), in the order it first set them.
   std::uint32_t metric_count = 0;
   std::array<LiveMetric, kMaxStrategyMetrics> metrics{};

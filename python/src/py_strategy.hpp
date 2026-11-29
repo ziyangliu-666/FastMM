@@ -54,6 +54,13 @@ void py_on_instrument_rules(PyRun& run,
                             InstrumentId id,
                             const Instrument& inst,
                             bool call) noexcept;
+// An instrument joined the table (the run hands out an Instrument, a book and a position for it)
+// or changed tier; with `call` the class's on_instrument(ctx, inst, kind, tier) runs.
+void py_on_instrument(PyRun& run,
+                      InstrumentId id,
+                      const Instrument& inst,
+                      const InstrumentEvent& e,
+                      bool call) noexcept;
 // The strategy's `state(self)` (bytes or str; None: nothing) and `restore(self, data)` -> bool,
 // when the class defines them; else empty and true.
 std::string_view py_state(PyRun& run) noexcept;
@@ -149,6 +156,10 @@ class PyStrategy {
   void on_instrument_rules(Ctx& ctx, InstrumentId id, const InstrumentRulesMsg&) noexcept {
     if (run_ != nullptr)
       py_on_instrument_rules(*run_, id, ctx.instrument(id), on(Hook::InstrumentRules));
+  }
+  template <class Ctx>
+  void on_instrument(Ctx& ctx, InstrumentId id, const InstrumentEvent& e) noexcept {
+    if (run_ != nullptr) py_on_instrument(*run_, id, ctx.instrument(id), e, on(Hook::Listing));
   }
 
   // [strategy] state_file (strategies/hooks.hpp KeepsState): forwarded to the Python class's

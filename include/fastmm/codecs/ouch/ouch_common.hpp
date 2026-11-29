@@ -88,9 +88,9 @@ using OrderTable = OpenHashMap<std::uint64_t, OrderEntry, kOrderSlots>;
 
 class SymbolMap {
  public:
-  static constexpr std::size_t kMaxInstruments = 4096;
+  // Room for the process's instrument capacity (core/capacity.hpp).
   SymbolMap();
-  // 1..8 characters; id.value < kMaxInstruments.
+  // 1..8 characters; id.value below the capacity.
   bool add(std::string_view symbol, InstrumentId id) noexcept;
   // The 8-byte space-padded field, nullptr when the instrument has no symbol.
   [[nodiscard]] const char* symbol8(InstrumentId id) const noexcept;
@@ -100,6 +100,7 @@ class SymbolMap {
  private:
   std::unique_ptr<char[]> names_;
   std::unique_ptr<std::uint8_t[]> known_;
+  std::size_t capacity_;
   OpenHashMap<std::uint64_t, InstrumentId, 8192> by_symbol_;
 };
 

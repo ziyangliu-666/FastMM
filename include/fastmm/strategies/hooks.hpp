@@ -8,6 +8,7 @@
 //   on_order_update(ctx, u)  on_timer(ctx, timer_id, tag)  on_connection(ctx, m)
 //   on_quoting(ctx, enabled)  on_params(ctx)  on_balance(ctx, m)  on_perp_state(ctx, id, m)
 //   on_risk_reject(ctx, r)  on_batch_end(ctx)  on_instrument_rules(ctx, id, m)
+//   on_instrument(ctx, id, e)
 //
 // The engine checks every hook name when it is instantiated. If the strategy has a member with a
 // hook's name (function, template, data member, static, inherited or private) and the engine's
@@ -83,6 +84,53 @@ struct RiskReject {
   ClientOrderId order;
   Timestamp time;
 };
+
+// What changed about an instrument of the table (on_instrument). `tier` is its tier after the event
+// and `from` before it; `status` its trading status.
+//   Listed       it joined the table while the session ran (fastmm-ctl universe add); `tier` is
+//                the tier it starts at. ctx.instrument(id) has its rules.
+//   TierChanged  an operator changed its tier (fastmm-ctl universe tier). The strategy's own
+//                ctx.admit is not reported back.
+//   Halted       the venue stopped trading it (TradingStatus Halted or Closed); nothing is sent for
+//                it until Resumed
+//   Resumed      the venue trades it again
+//   Expiring     [engine] expiry_pull_s before its expiry: the engine retires it (ctx.retire)
+//   Retired      a retire is done: no position left to trade and no order open; its tier is Known
+//   Gone         past its expiry and retired: it keeps its id, and ctx.admit refuses it
+struct InstrumentEvent {
+  enum class Kind : std::uint8_t {
+    Listed = 0,
+    TierChanged = 1,
+    Halted = 2,
+    Resumed = 3,
+    Expiring = 4,
+    Retired = 5,
+    Gone = 6,
+  };
+  Kind kind = Kind::Listed;
+  Tier tier = Tier::Quoted;
+  Tier from = Tier::Known;
+  TradingStatus status = TradingStatus::Trading;
+};
+[[nodiscard]] constexpr std::string_view to_string(InstrumentEvent::Kind k) noexcept {
+  switch (k) {
+    case InstrumentEvent::Kind::Listed:
+      return "listed";
+    case InstrumentEvent::Kind::TierChanged:
+      return "tier";
+    case InstrumentEvent::Kind::Halted:
+      return "halted";
+    case InstrumentEvent::Kind::Resumed:
+      return "resumed";
+    case InstrumentEvent::Kind::Expiring:
+      return "expiring";
+    case InstrumentEvent::Kind::Retired:
+      return "retired";
+    case InstrumentEvent::Kind::Gone:
+      return "gone";
+  }
+  return "?";
+}
 
 // The hook table. X(Enum, name, word, (parameters), (arguments), "expected signature"). The
 // parameters name the engine's call; `Ctx` and `Book` are the engine's context and book types.
@@ -168,7 +216,13 @@ struct RiskReject {
     "instrument_rules",                                                                      \
     (Ctx & ctx, InstrumentId id, const InstrumentRulesMsg& m),                               \
     (ctx, id, m),                                                                            \
-    "void on_instrument_rules(auto& ctx, InstrumentId id, const InstrumentRulesMsg& m)")
+    "void on_instrument_rules(auto& ctx, InstrumentId id, const InstrumentRulesMsg& m)")     \
+  X(Listing,                                                                                 \
+    on_instrument,                                                                           \
+    "instrument",                                                                            \
+    (Ctx & ctx, InstrumentId id, const InstrumentEvent& e),                                  \
+    (ctx, id, e),                                                                            \
+    "void on_instrument(auto& ctx, InstrumentId id, const InstrumentEvent& e)")
 
 // Optional state the engine keeps across sessions ([strategy] state_file): `std::string_view
 // state()` returns the bytes to save (valid until the strategy's next hook; the engine copies them

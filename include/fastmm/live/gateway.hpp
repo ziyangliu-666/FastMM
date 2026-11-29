@@ -49,6 +49,15 @@
 // orders refused, TripVenueKill to every attachment, every order at every venue cancelled, attaches
 // refused, the trip latched until --clear-kill.
 //
+// The instrument table while the gateway runs: a venue lists an instrument (an operator's `universe
+// add` on the control socket, a [[universe]] rule). The main thread gives it the table's next id,
+// tells the venue and sends every attachment an InstrumentListMsg naming that id, the instrument
+// not enabled: its engine lists it at the same id. A strategy claims an instrument it wants to
+// trade (ControlCommand::Claim on its outbound ring, from ctx.admit to quoted or a listing at
+// quoted); the main thread grants it unless another attachment trades it ([gateway.shared] aside)
+// and answers with the same command on the order ring (arg 1: granted), after which the account
+// guards take the strategy's orders for it.
+//
 // Detach is the connection closing, which the kernel does when the strategy process dies, kill -9
 // included: no heartbeat, no timeout. The gateway takes the attachment out of the routers, cancels
 // the orders of its epoch one by one (the connectors' venue-wide cancel_all would take every other
@@ -95,7 +104,7 @@ namespace gw {
 static_assert(std::endian::native == std::endian::little);
 
 inline constexpr std::uint32_t kMagic = 0x57474d46;  // "FMGW"
-inline constexpr std::uint16_t kVersion = 7;
+inline constexpr std::uint16_t kVersion = 8;
 
 enum class MsgType : std::uint16_t {
   AttachRequest = 1,
@@ -218,7 +227,10 @@ struct AttachReply {
   std::uint32_t flags;
   std::uint16_t session_epoch;  // the epoch of this attachment's client order ids
   std::uint16_t reserved;
-  char error[480];
+  // The most instruments the gateway's table holds ([engine] max_instruments): the strategy's has
+  // room for as many, the instruments the gateway lists while it runs taking the same ids there.
+  std::uint32_t instrument_room;
+  char error[476];
 };
 static_assert(sizeof(AttachReply) == 528);
 
@@ -252,13 +264,17 @@ ssize_t send_with_fds(int sock, const void* data, std::size_t len, std::span<con
 ssize_t recv_with_fds(
     int sock, void* data, std::size_t len, int* fds, std::size_t max_fds, std::size_t* nfds);
 
-inline constexpr std::size_t kMaxDatagram =
-    sizeof(AttachReply) + 8 * sizeof(VenueInfo) + kMaxInstruments * sizeof(Instrument);
-inline constexpr std::size_t kMaxRequest =
-    sizeof(AttachRequest) + kMaxKnownExecIds * sizeof(ExecId) +
-    kMaxInstruments * sizeof(InstrumentClaim) + kMaxInstruments * sizeof(PositionSeed) +
-    kMaxVenuesConfig * sizeof(VenueResume) + kMaxPastEpochs * sizeof(std::uint16_t) +
-    kMaxPastOrders * sizeof(PastOrder);
+// The largest attach reply and request, for the process's instrument capacity
+// (core/capacity.hpp).
+[[nodiscard]] inline std::size_t max_datagram() noexcept {
+  return sizeof(AttachReply) + 8 * sizeof(VenueInfo) + max_instruments() * sizeof(Instrument);
+}
+[[nodiscard]] inline std::size_t max_request() noexcept {
+  return sizeof(AttachRequest) + kMaxKnownExecIds * sizeof(ExecId) +
+         max_instruments() * sizeof(InstrumentClaim) + max_instruments() * sizeof(PositionSeed) +
+         kMaxVenuesConfig * sizeof(VenueResume) + kMaxPastEpochs * sizeof(std::uint16_t) +
+         kMaxPastOrders * sizeof(PastOrder);
+}
 // Strategies attached to one gateway at once.
 inline constexpr std::size_t kMaxAttachments = 16;
 
@@ -355,6 +371,8 @@ class GatewayClient {
   ~GatewayClient();
 
   [[nodiscard]] const InstrumentTable& instruments() const noexcept { return instruments_; }
+  // AttachReply::instrument_room.
+  [[nodiscard]] std::size_t instrument_room() const noexcept { return instrument_room_; }
   [[nodiscard]] std::vector<GatewayVenue>& venues() noexcept { return venues_; }
   [[nodiscard]] std::uint32_t attach_id() const noexcept { return attach_id_; }
   // The session epoch the gateway gave this attachment: the engine's client order ids carry it.
@@ -384,6 +402,7 @@ class GatewayClient {
   int wake_fds_[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
   std::size_t wake_count_ = 0;
   bool gateway_blocks_ = false;
+  std::size_t instrument_room_ = 0;
   InstrumentTable instruments_;
   std::vector<GatewayVenue> venues_;
 };
