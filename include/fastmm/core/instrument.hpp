@@ -168,17 +168,17 @@ class InstrumentTable {
   explicit InstrumentTable(std::size_t capacity) noexcept
       : capacity_(std::min(capacity, kInstrumentLimit)) {}
   InstrumentTable(const InstrumentTable& o)
-      : capacity_(o.capacity_),
-        by_id_(o.begin(), o.end()),
+      : by_id_(o.begin(), o.end()),
+        size_(by_id_.size()),
+        capacity_(o.capacity_),
         by_symbol_(o.by_symbol_),
-        indexed_(o.indexed_),
-        size_(by_id_.size()) {}
+        indexed_(o.indexed_) {}
   InstrumentTable(InstrumentTable&& o) noexcept
-      : capacity_(o.capacity_),
-        by_id_(std::move(o.by_id_)),
+      : by_id_(std::move(o.by_id_)),
+        size_(by_id_.size()),
+        capacity_(o.capacity_),
         by_symbol_(std::move(o.by_symbol_)),
-        indexed_(o.indexed_),
-        size_(by_id_.size()) {
+        indexed_(o.indexed_) {
     o.clear();
   }
   InstrumentTable& operator=(const InstrumentTable& o) {
@@ -321,11 +321,12 @@ class InstrumentTable {
     return nullptr;
   }
 
-  std::size_t capacity_ = kInstrumentLimit;
+  // by_id_ and size_ first, on one cache line: the hot path's contains() and get() read them.
   std::vector<Instrument> by_id_;
+  std::atomic<std::size_t> size_{0};
+  std::size_t capacity_ = kInstrumentLimit;
   std::vector<Entry> by_symbol_;  // sorted by key: the ids below indexed_
   std::size_t indexed_ = 0;       // ids [0, indexed_) are in by_symbol_
-  std::atomic<std::size_t> size_{0};
 };
 
 }  // namespace fastmm
