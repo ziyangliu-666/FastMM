@@ -2815,8 +2815,13 @@ class Gateway {
     ++listings_;
     // What every network thread reads of the account: its underlying (the currency is the
     // venue's thread's alone).
-    if (const int u = acct_.und.underlying_for(inst); u >= 0)
-      with_net_threads_held(slots_, [&] { acct_.und.add(id, static_cast<std::size_t>(u)); });
+    // [gateway.underlying."*"] may make its base an underlying of its own.
+    if (acct_.und.underlying_for(inst) >= 0 || acct_.und.wildcard) {
+      with_net_threads_held(slots_, [&] {
+        if (const int u = acct_.und.place(inst); u >= 0)
+          static_cast<void>(acct_.und.add(id, static_cast<std::size_t>(u)));
+      });
+    }
     const MdLevel level = m.tier == Tier::Quoted    ? MdLevel::Full
                           : m.tier == Tier::Watched ? MdLevel::Top
                                                     : MdLevel::None;

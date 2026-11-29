@@ -369,6 +369,11 @@ std::string_view universe_asset_class(AssetClass a) noexcept {
   return "spot";
 }
 
+// A [risk.underlying] key as TOML spells it: the wildcard quoted.
+std::string underlying_key(const std::string& k) {
+  return k == UnderlyingPlan::kWildcard ? "\"*\"" : k;
+}
+
 // [[universe]] (core/universe.hpp): after [venues] and the pools, whose names a rule gives. A pool
 // member lists nothing of its own: its rules name the primary.
 void parse_universe(const toml::node& node, Config& cfg) {
@@ -2086,7 +2091,7 @@ std::string Config::redacted() const {
   if (risk.allow_unlimited) kv("allow_unlimited", risk.allow_unlimited);
   if (risk.reduce_only) kv("reduce_only", risk.reduce_only);
   for (const auto& [k, v] : risk.underlying.max_net) {
-    fmt::format_to(std::back_inserter(out), "\n[risk.underlying.{}]\n", k);
+    fmt::format_to(std::back_inserter(out), "\n[risk.underlying.{}]\n", underlying_key(k));
     kq("max_net", v);
   }
   for (const HazardSection& g : risk.hazard) {
@@ -2151,7 +2156,7 @@ std::string Config::redacted() const {
     if (!gateway.max_net_notional.empty()) kq("max_net_notional", gateway.max_net_notional);
     if (!gateway.check_balance) kv("check_balance", gateway.check_balance);
     for (const auto& [k, v] : gateway.underlying.max_net) {
-      fmt::format_to(std::back_inserter(out), "\n[gateway.underlying.{}]\n", k);
+      fmt::format_to(std::back_inserter(out), "\n[gateway.underlying.{}]\n", underlying_key(k));
       kq("max_net", v);
     }
     for (const auto& [k, v] : gateway.shared) {

@@ -99,7 +99,11 @@ inline bool add_underlying_member(FixedArray<std::uint8_t>& of,
 }
 
 struct UnderlyingPlan {
-  std::uint8_t count = 0;  // configured underlyings
+  // The key of [risk.underlying."*"]: every base asset no other table names is an underlying of its
+  // own with that max_net, the session's instruments' at start and a listed one's as it is listed.
+  static constexpr std::string_view kWildcard = "*";
+
+  std::uint8_t count = 0;  // configured underlyings, and those the wildcard made
   std::array<UnderlyingName, kMaxUnderlyings> names{};
   std::array<Qty, kMaxUnderlyings> max_net{};  // base units; 0: tracked, no limit
   // 1 + the underlying of each instrument; 0: none.
@@ -107,6 +111,11 @@ struct UnderlyingPlan {
   // The instruments of underlying u are members[begin[u] .. begin[u + 1]).
   FixedArray<InstrumentId> members{max_instruments()};
   std::array<std::uint32_t, kMaxUnderlyings + 1> begin{};
+  bool wildcard = false;  // [risk.underlying."*"]
+  Qty wildcard_max{};
+
+  // An underlying may count instruments: one is configured, or the wildcard may make one.
+  [[nodiscard]] bool tracks() const noexcept { return count > 0 || wildcard; }
 
   [[nodiscard]] bool active() const noexcept { return count > 0; }
   // The underlying `id` counts towards, or -1.
@@ -124,6 +133,21 @@ struct UnderlyingPlan {
   // its base, unless it does not count (an option); -1: none.
   [[nodiscard]] int underlying_for(const Instrument& inst) const noexcept {
     return counts_toward_underlying(inst) ? find(inst.base.view()) : -1;
+  }
+  // As underlying_for(), and with the wildcard a base no underlying names yet becomes the next
+  // underlying, with no instrument yet and the wildcard's max_net. -1: none (it does not count,
+  // has no base, or every underlying is taken).
+  int place(const Instrument& inst) noexcept {
+    if (!counts_toward_underlying(inst)) return -1;
+    if (const int u = find(inst.base.view()); u >= 0) return u;
+    if (!wildcard || inst.base.empty() || inst.base.size() > UnderlyingName::kCapacity ||
+        count >= kMaxUnderlyings)
+      return -1;
+    const std::uint8_t u = count++;
+    names[u] = UnderlyingName(inst.base.view());
+    max_net[u] = wildcard_max;
+    begin[u + 1U] = begin[u];
+    return u;
   }
   // `id` counts towards underlying `u` from now on (an instrument listed while the session runs).
   // False: no room, or it counts already.

@@ -270,6 +270,16 @@ class RiskEngine {
     for (std::size_t u = 0; u < kMaxUnderlyings; ++u) und_max_[u] = plan.max_net[u].raw;
     update_flags();
   }
+  // A new underlying at the next index, with no instrument yet ([risk.underlying."*"]: the
+  // plan's place() made it). Its index, or -1 when every one is taken.
+  int add_underlying(Qty max_net) noexcept {
+    if (und_count_ >= kMaxUnderlyings || max_net.raw < 0) return -1;
+    const std::size_t u = und_count_++;
+    und_max_[u] = max_net.raw;
+    und_begin_[u + 1] = und_begin_[u];
+    update_flags();
+    return static_cast<int>(u);
+  }
   // An instrument listed while the session runs counts towards underlying `u` from now on.
   bool add_underlying_member(InstrumentId id, std::size_t u) noexcept {
     return fastmm::add_underlying_member(und_of_, und_members_, und_begin_, und_count_, id, u);
