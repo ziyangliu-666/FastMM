@@ -1,6 +1,8 @@
 #include "test_support.hpp"
 
+#include "fastmm/core/containers/bucket_bits.hpp"
 #include "fastmm/core/containers/counter_key_map.hpp"
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/containers/flat_map.hpp"
 #include "fastmm/core/containers/open_hash_map.hpp"
 #include "fastmm/core/containers/pool.hpp"
@@ -246,4 +248,69 @@ TEST_CASE("core.recent_map: a full map evicts the oldest key, never refuses") {
   CHECK(m.size() == 4);
   CHECK(m.contains(9'999));
   CHECK_FALSE(m.contains(9'995));
+}
+
+// The containers sized at start-up ([engine] order_slots, the instrument table).
+TEST_CASE("core.containers: FixedArray is sized once, value-initialised and aligned") {
+  FixedArray<std::int64_t> a(1000);
+  CHECK(a.size() == 1000);
+  CHECK(reinterpret_cast<std::uintptr_t>(a.data()) % 64 == 0);
+  CHECK(std::all_of(a.begin(), a.end(), [](std::int64_t v) { return v == 0; }));
+  FixedArray<bool> b(5, true);
+  CHECK(std::all_of(b.begin(), b.end(), [](bool v) { return v; }));
+  a[999] = 7;
+  FixedArray<std::int64_t> c = a;  // a deep copy
+  c[999] = 8;
+  CHECK(a[999] == 7);
+  CHECK_FALSE(a == c);
+  c[999] = 7;
+  CHECK(a == c);
+}
+
+TEST_CASE("core.containers: FixedRing keeps FIFO order to its capacity") {
+  FixedRing<std::uint16_t> r(300);
+  CHECK(r.capacity() >= 300);
+  for (std::uint16_t i = 0; i < r.capacity(); ++i) REQUIRE(r.try_push(i));
+  CHECK(r.full());
+  CHECK_FALSE(r.try_push(1));
+  for (std::uint16_t i = 0; i < 10; ++i) {
+    CHECK(r.front() == i);
+    r.pop();
+  }
+  CHECK(r.try_push(9999));
+  CHECK(r.size() == r.capacity() - 9);
+}
+
+TEST_CASE("core.containers: Pool, OpenHashMap and BucketBits sized at run time") {
+  Pool<int, 64> pool(10'000);
+  CHECK(pool.capacity() == 10'000);
+  std::vector<Handle<int>> hs;
+  for (int i = 0; i < 10'000; ++i) {
+    const Handle<int> h = pool.allocate();
+    REQUIRE(h.valid());
+    hs.push_back(h);
+  }
+  CHECK_FALSE(pool.allocate().valid());
+  pool.free(hs[5000]);
+  CHECK(pool.allocate().idx == hs[5000].idx);
+
+  OpenHashMap<std::uint64_t, std::uint32_t, 16> map(1 << 15);
+  CHECK(map.capacity() == (1 << 15));
+  for (std::uint32_t i = 0; i < 20'000; ++i) REQUIRE(map.insert(i * 7919u, i).first != nullptr);
+  for (std::uint32_t i = 0; i < 20'000; ++i) REQUIRE(*map.find(i * 7919u) == i);
+
+  BucketBits bits(10'000, BucketBits::buckets_for(5000));
+  CHECK(BucketBits::buckets_for(5000) == BucketBits::kMaxBuckets);
+  CHECK(BucketBits::buckets_for(300) == 512);
+  // 4097 and 4097 + 1024 share a bucket: a visit sees both and filters by key.
+  bits.set(bits.bucket(4097), 9999);
+  bits.set(bits.bucket(4097 + 1024), 3);
+  bits.set(bits.bucket(4098), 4);
+  std::vector<std::uint32_t> seen;
+  bits.for_each(bits.bucket(4097), [&](std::uint32_t s) { seen.push_back(s); });
+  CHECK(seen == std::vector<std::uint32_t>{3, 9999});
+  bits.clear(bits.bucket(4097), 9999);
+  seen.clear();
+  bits.for_each(bits.bucket(4097), [&](std::uint32_t s) { seen.push_back(s); });
+  CHECK(seen == std::vector<std::uint32_t>{3});
 }

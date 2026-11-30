@@ -113,8 +113,16 @@ FeeTable fee_table(const Config& cfg,
     return FeeRates::from_bps(is.maker_bps.value_or(vf.maker_bps),
                               is.taker_bps.value_or(vf.taker_bps));
   };
+  // Each venue's own, for the instruments listed on it later.
+  for (std::size_t k = 0; k < (venue_names != nullptr ? venue_names->size() : cfg.venues.size());
+       ++k) {
+    const VenueSection* v = venue_names != nullptr ? cfg.venue((*venue_names)[k]) : &cfg.venues[k];
+    if (v != nullptr)
+      t.set_venue(VenueId{static_cast<std::uint8_t>(k)},
+                  FeeRates::from_bps(v->fees.maker_bps, v->fees.taker_bps));
+  }
   if (table == nullptr) {
-    for (std::size_t k = 0; k < cfg.instruments.size() && k < kMaxInstruments; ++k)
+    for (std::size_t k = 0; k < cfg.instruments.size() && k < max_instruments(); ++k)
       t.set_instrument(InstrumentId{static_cast<std::uint32_t>(k)}, rates(cfg.instruments[k]));
     return t;
   }
@@ -156,7 +164,7 @@ BalanceConfig balance_config(const Config& cfg,
     return *r;
   };
   if (table == nullptr) {
-    for (std::size_t k = 0; k < cfg.instruments.size() && k < kMaxInstruments; ++k)
+    for (std::size_t k = 0; k < cfg.instruments.size() && k < max_instruments(); ++k)
       b.initial_margin[k] = rate(cfg.instruments[k]);
     return b;
   }

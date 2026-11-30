@@ -7,6 +7,7 @@
 // in its base coin, and only the venue says which contracts are inverse): each instrument's
 // currency index, and for each currency the instrument whose mid prices it. Index 0 is the
 // reporting currency. A plan with fewer than two currencies converts nothing.
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/fixed_point.hpp"
 #include "fastmm/core/fixed_string.hpp"
 #include "fastmm/core/instrument.hpp"
@@ -74,17 +75,24 @@ struct FxPlan {
   std::uint8_t count = 0;  // currencies; < 2: nothing is converted
   std::array<Currency, kMaxCurrencies> names{};
   std::array<FxSource, kMaxCurrencies> sources{};
-  std::array<std::uint8_t, kMaxInstruments> ccy{};     // each instrument's currency index
-  std::array<std::uint8_t, kMaxInstruments> prices{};  // 1 + the currency it prices; 0: none
+  FixedArray<std::uint8_t> ccy{max_instruments()};     // each instrument's currency index
+  FixedArray<std::uint8_t> prices{max_instruments()};  // 1 + the currency it prices; 0: none
   // [accounting] stale_fx_ms: a rate whose source's book is older than this is not current; 0: a
   // valid book is enough.
   Duration stale{};
 
   [[nodiscard]] bool active() const noexcept { return count > 1; }
+  // The index of currency `name`, or -1 when the plan does not convert it.
+  [[nodiscard]] int index_of(std::string_view name) const noexcept {
+    for (std::size_t c = 0; c < count; ++c) {
+      if (same_currency(names[c].view(), name)) return static_cast<int>(c);
+    }
+    return -1;
+  }
   [[nodiscard]] std::string_view reporting() const noexcept { return names[0].view(); }
   // The currency `id` is an FX source of, or -1.
   [[nodiscard]] int priced_by(InstrumentId id) const noexcept {
-    return id.value < kMaxInstruments ? static_cast<int>(prices[id.value]) - 1 : -1;
+    return id.value < prices.size() ? static_cast<int>(prices[id.value]) - 1 : -1;
   }
 };
 

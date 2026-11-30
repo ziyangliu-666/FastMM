@@ -433,6 +433,26 @@ inline constexpr KeySpec kConfigSchema[] = {
      false,
      "md_on_demand: how long an instrument goes unneeded before its market data is released, s of "
      "engine time (default 60)"},
+    {"engine",
+     "order_slots",
+     KeyType::Int,
+     false,
+     "orders the engine holds open at once, 64 to 1048576; an order past them is refused "
+     "(PoolExhausted) (default 4096)"},
+    {"engine",
+     "expiry_pull_s",
+     KeyType::Int,
+     false,
+     "how long before an instrument's expiry the engine retires it: reduce-only, the orders that "
+     "add cancelled, its tier known once nothing is left; past the expiry it is gone, s of "
+     "engine time (default 0: off)"},
+    {"engine",
+     "max_instruments",
+     KeyType::Int,
+     false,
+     "instruments the session holds, those listed while it runs (fastmm-ctl universe add, "
+     "[[universe]]) included, up to 65536; the configured ones count, and 0 leaves room for none "
+     "more (default 0)"},
     // [venues.<name>]
     {"venues.*",
      "kind",
@@ -1228,6 +1248,44 @@ inline constexpr KeySpec kConfigSchema[] = {
      "fastmm-gateway: [engine] name of the strategy that books this instrument's events naming no "
      "order (funding, liquidation fills, executions of orders placed elsewhere); default none: "
      "the account alone books them"},
+    // [[universe]]
+    {"universe[]",
+     "venue",
+     KeyType::String,
+     true,
+     "the [venues.<name>] that lists the instruments the rule matches while the session runs"},
+    {"universe[]",
+     "match",
+     KeyType::String,
+     false,
+     "the venue's symbol: * any run of characters, ? one, case ignored (default \"*\")"},
+    {"universe[]",
+     "asset_class",
+     KeyType::String,
+     false,
+     "spot | perpetual (perp) | future (futures) | option (default any)"},
+    {"universe[]", "base", KeyType::String, false, "the base asset, for example BTC (default any)"},
+    {"universe[]",
+     "quote",
+     KeyType::String,
+     false,
+     "the quote asset, for example USDT (default any)"},
+    {"universe[]",
+     "expiry_within_d",
+     KeyType::Int,
+     false,
+     "only instruments expiring within this many days, d (default 0: any)"},
+    {"universe[]",
+     "tier",
+     KeyType::String,
+     false,
+     "the tier a listed instrument starts at: known, watched or quoted (default known)"},
+    {"universe[]",
+     "refresh_s",
+     KeyType::Int,
+     false,
+     "how often the venue's instrument list is read, s, at least 10; a venue reads at its "
+     "rules' shortest (default 60)"},
     // [[windows]]
     {"windows[]",
      "name",

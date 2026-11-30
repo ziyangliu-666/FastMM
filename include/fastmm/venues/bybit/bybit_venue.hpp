@@ -38,6 +38,7 @@
 // Amend (Replace) keeps the venue's orderLinkId: the engine gets an ack for its new client
 // id and later order/execution events for the original orderLinkId are translated to it.
 #include "fastmm/config/config.hpp"
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/containers/open_hash_map.hpp"
 #include "fastmm/core/seqlock.hpp"
 #include "fastmm/net/connection.hpp"
@@ -321,9 +322,9 @@ class BybitVenue final : public Venue, private ReconcileHooks {
     std::int64_t last_event_ns = 0;
     bool pending = false;  // a position-topic value has not been compared yet
   };
-  std::array<PositionCheck, kMaxInstruments> positions_{};
+  FixedArray<PositionCheck> positions_{max_instruments()};
   // Linear: instruments-info fundingInterval per instrument (the feed's fallback interval).
-  std::array<Duration, kMaxInstruments> funding_interval_{};
+  FixedArray<Duration> funding_interval_{max_instruments()};
 
   // A row of GET /v5/execution/list. Bybit's history has no ascending id: the replay's watermark is
   // a time, and the rows read at or after it are known by execId.

@@ -14,6 +14,7 @@
 // previous one plus one resyncs every book of the connection (SyncReason::SequenceGap): Resyncing,
 // then an unsubscribe and subscribe of level2 for each product for new snapshots, at most every
 // 2 s per product (StreamBookSync).
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/time.hpp"
 #include "fastmm/venues/coinbase/advanced_md_parser.hpp"
 #include "fastmm/venues/coinbase/coinbase_book_sync.hpp"
@@ -58,9 +59,8 @@ class AdvancedMdFeed {
   }
 
   bool add_instrument(InstrumentId id) {
-    if (!symbols_.contains(id) || id.value >= kMaxInstruments || index_[id.value] >= 0)
-      return false;
-    index_[id.value] = static_cast<std::int16_t>(books_.size());
+    if (!symbols_.contains(id) || id.value >= index_.size() || index_[id.value] >= 0) return false;
+    index_[id.value] = static_cast<std::int32_t>(books_.size());
     books_.push_back(std::make_unique<Book>(id, venue_, sink_, requester_, min_interval_));
     books_.back()->sync.set_log_names(log_name_, symbols_.venue_symbol(id));
     ids_.push_back(id);
@@ -180,7 +180,7 @@ class AdvancedMdFeed {
   };
 
   [[nodiscard]] Book* book(InstrumentId id) noexcept {
-    if (id.value >= kMaxInstruments || index_[id.value] < 0) return nullptr;
+    if (id.value >= index_.size() || index_[id.value] < 0) return nullptr;
     return books_[static_cast<std::size_t>(index_[id.value])].get();
   }
   void resync_instrument(InstrumentId id, SyncReason reason, std::int64_t now) noexcept {
@@ -221,7 +221,7 @@ class AdvancedMdFeed {
   ResubscribeRequester requester_;
   std::int64_t min_interval_;
   AdvancedMdParser parser_;
-  std::array<std::int16_t, kMaxInstruments> index_{};
+  FixedArray<std::int32_t> index_{max_instruments()};
   std::vector<std::unique_ptr<Book>> books_;
   std::vector<InstrumentId> ids_;
   std::vector<std::string> payloads_;

@@ -41,7 +41,7 @@ class AccountBook {
               VenueId venue,
               const FxPlan& fx = {},
               const PerpConfig& perp = {})
-      : insts_(&insts), seen_(std::make_unique<Seen>()), books_(kMaxInstruments) {
+      : insts_(&insts), seen_(std::make_unique<Seen>()), books_(max_instruments()) {
     for (const Instrument& i : insts) {
       if (i.venue == venue) books_[i.id.value] = std::make_unique<Book>();
     }
@@ -50,6 +50,13 @@ class AccountBook {
   }
 
   [[nodiscard]] const PositionTracker& positions() const noexcept { return pos_; }
+  // An instrument listed while the gateway runs (on `venue`, in currency `ccy` of the FxPlan): it
+  // gets its book. Allocates; the venue's network thread.
+  void list(const Instrument& inst, VenueId venue, std::uint8_t ccy) {
+    if (inst.venue != venue || inst.id.value >= books_.size() || books_[inst.id.value]) return;
+    books_[inst.id.value] = std::make_unique<Book>();
+    pos_.set_currency(inst.id, ccy);
+  }
 
   // Has this execution been booked? Remembers it if not, with `tag` (the gateway's attribution of
   // it). An execution without an id cannot be recognised again and counts as new, as in the OMS.
@@ -150,7 +157,7 @@ class AccountBook {
   // mark does (`now`: the clock the venue marks are aged on). Returns true when the book is valid.
   bool on_book(const BookDeltaMsg& d, Timestamp now = {}) noexcept {
     const InstrumentId id = d.hdr.instrument;
-    if (id.value >= kMaxInstruments || books_[id.value] == nullptr) return false;
+    if (id.value >= books_.size() || books_[id.value] == nullptr) return false;
     Book& b = *books_[id.value];
     b.apply_delta(d);
     if (!b.is_valid()) return false;
@@ -161,7 +168,7 @@ class AccountBook {
   // when its mark values the position from now on.
   bool on_perp_state(const PerpStateMsg& m, Timestamp now) noexcept {
     const InstrumentId id = m.hdr.instrument;
-    if (id.value >= kMaxInstruments || books_[id.value] == nullptr) return false;
+    if (id.value >= books_.size() || books_[id.value] == nullptr) return false;
     if (!perp_.on_report(m, now)) return false;
     pos_.mark(id, m.mark_price, insts_->get(id));
     return true;

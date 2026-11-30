@@ -41,6 +41,10 @@ class BinanceMdFeed : public BasicBinanceMdFeed<BinanceMdParser, BinanceDepthSyn
   [[nodiscard]] StreamSubscriptions stream_subscriptions() const {
     return subscriptions_for(stream_suffixes());
   }
+  // An instrument listed after the connection opened: its streams, subscribed by frames alone.
+  void add_listed_subscription(StreamSubscriptions& subs, InstrumentId id) const {
+    add_subscription(subs, id, stream_suffixes(), false);
+  }
 
   // "/stream?streams=btcusdt@bookTicker": a redundant connection's streams (md_copies, JSON).
   [[nodiscard]] std::string ticker_target(std::string_view base_path = "/stream") const {
@@ -58,7 +62,7 @@ class BinanceMdFeed : public BasicBinanceMdFeed<BinanceMdParser, BinanceDepthSyn
     bool overflow = false;
     const ParseStatus st =
         sbe_.decode(frame, recv, t0, scratch_, [&](EventHeader& h, MdKind kind) noexcept {
-          if (FASTMM_UNLIKELY(demand_->count() != 0) && demand_->released(h.instrument)) {
+          if (FASTMM_UNLIKELY(demand_->count() != 0) && dropped(h.instrument, kind)) {
             ++stats_.released;
             return;
           }

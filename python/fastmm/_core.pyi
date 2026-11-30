@@ -1280,6 +1280,10 @@ class Context:
         """
         The account's order link is live and its kill switch is not engaged.
         """
+    def admit(self, inst: typing.Any, tier: str = 'quoted') -> bool:
+        """
+        Moves the instrument to the tier (below quoted its quotes are pulled and new orders refused); a retire in progress ends. False for one expiring or gone.
+        """
     def balance(self, venue: typing.SupportsInt | typing.SupportsIndex, asset: str) -> Balance:
         """
         One asset of a venue's account: the venue's last report (on_balance) moved by this engine's orders and fills since. known is False until the venue reports it.
@@ -1331,6 +1335,10 @@ class Context:
     def funding_need(self, inst: typing.Any) -> float:
         """
         The funding need set_funding_need last declared for the instrument.
+        """
+    def gone(self, inst: typing.Any) -> bool:
+        """
+        Past its expiry and retired ([engine] expiry_pull_s): admit refuses it.
         """
     def holding(self, inst: typing.Any, venue: typing.SupportsInt | typing.SupportsIndex) -> float:
         """
@@ -1432,6 +1440,14 @@ class Context:
         """
         End the backtest after the current event.
         """
+    def retire(self, inst: typing.Any) -> bool:
+        """
+        Retires the instrument: reduce-only, its orders that add cancelled; once nothing is left to trade it is known and on_instrument runs with "retired". False for one gone.
+        """
+    def retiring(self, inst: typing.Any) -> bool:
+        """
+        A retire runs on the instrument: reduce-only holds it until nothing is left to trade.
+        """
     def risk_headroom(self, inst: typing.Any) -> RiskHeadroom:
         """
         What each [risk] limit still admits on the instrument now; an order of exactly a room passes that limit.
@@ -1462,6 +1478,10 @@ class Context:
         """
         The pool sweeps now ([venues.<primary>.pool] sweep): its pieces go home by internal transfer and its spot sells go to the home. False in a dry run, while its breaker is open and once the day's transfers are used.
         """
+    def tier(self, inst: typing.Any) -> str:
+        """
+        The instrument's tier: "known", "watched" or "quoted".
+        """
     def venue_health(self, venue: typing.SupportsInt | typing.SupportsIndex = 0) -> VenueHealth:
         """
         Feed lag, order round trip and the feed-lag gate of a venue.
@@ -1482,6 +1502,11 @@ class Context:
     @property
     def killed(self) -> bool:
         ...
+    @property
+    def max_instruments(self) -> int:
+        """
+        How many instruments the table may hold, those listed while the session runs included ([engine] max_instruments).
+        """
     @property
     def now_ns(self) -> int:
         """

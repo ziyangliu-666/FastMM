@@ -1,5 +1,6 @@
 #include "fastmm/venues/binance_usdm/binance_usdm_md_parser.hpp"
 
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/venues/decimal.hpp"
 #include "fastmm/venues/level_spill.hpp"
 #include "fastmm/venues/perp_state.hpp"
@@ -26,7 +27,7 @@ struct FundingState {
 struct BinanceUsdmMdParser::Impl {
   od::parser parser;
   LevelSpill spill;
-  std::array<FundingState, kMaxInstruments> funding{};
+  FixedArray<FundingState> funding{max_instruments()};
   explicit Impl(std::size_t capacity) {
     if (parser.allocate(capacity) != sj::SUCCESS) std::abort();
   }
@@ -39,10 +40,12 @@ BinanceUsdmMdParser::BinanceUsdmMdParser(const SymbolTable& symbols,
 BinanceUsdmMdParser::~BinanceUsdmMdParser() = default;
 
 void BinanceUsdmMdParser::set_funding_interval(InstrumentId id, Duration interval) noexcept {
-  if (id.value < kMaxInstruments && interval.ns > 0) impl_->funding[id.value].interval = interval;
+  if (id.value < impl_->funding.size() && interval.ns > 0)
+    impl_->funding[id.value].interval = interval;
 }
 Duration BinanceUsdmMdParser::funding_interval(InstrumentId id) const noexcept {
-  return id.value < kMaxInstruments ? impl_->funding[id.value].interval : kDefaultFundingInterval;
+  return id.value < impl_->funding.size() ? impl_->funding[id.value].interval
+                                          : kDefaultFundingInterval;
 }
 
 namespace {
@@ -326,7 +329,7 @@ bool note_next_funding(FundingState& f, std::int64_t event_ms, std::int64_t next
 }
 
 [[gnu::noinline]] DecodeResult decode_mark_price(const DecodeCtx& c,
-                                                 std::array<FundingState, kMaxInstruments>& funding,
+                                                 FixedArray<FundingState>& funding,
                                                  od::object& data,
                                                  DecodeResult r) noexcept {
   MdParserStats& stats = *c.stats;
@@ -355,7 +358,7 @@ bool note_next_funding(FundingState& f, std::int64_t event_ms, std::int64_t next
   auto* m = reinterpret_cast<PerpStateMsg*>(c.out.data());
   PerpStateBuilder b(*m, inst, c.venue, event_ms, c.recv_ts, c.t0);
   b.mark(*mp).index(*ip);
-  if (has_rate && inst.value < kMaxInstruments) {
+  if (has_rate && inst.value < funding.size()) {
     FundingState& f = funding[inst.value];
     if (next_ms > 0 && note_next_funding(f, event_ms, next_ms)) ++stats.funding_rollovers;
     b.funding(funding_rate, f.interval, next_ms);

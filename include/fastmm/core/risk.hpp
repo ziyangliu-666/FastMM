@@ -6,6 +6,7 @@
 // Kill switch: bit 0 = global, bit (1 + venue) = per venue; settable from any thread.
 // Cancels are always allowed, even when killed.
 #include "fastmm/core/config_macros.hpp"
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/enums.hpp"
 #include "fastmm/core/fixed_point.hpp"
 #include "fastmm/core/fx.hpp"
@@ -204,7 +205,7 @@ class RiskEngine {
 
   // ---- market state (engine thread) -----------------------------------------------------
   void on_book(InstrumentId id, Price mid, Timestamp ts) noexcept {
-    if (FASTMM_UNLIKELY(id.value >= kMaxInstruments)) return;
+    if (FASTMM_UNLIKELY(id.value >= md_.size())) return;
     auto& m = md_[id.value];
     m.book_ts = ts;
     m.mid = mid;
@@ -220,7 +221,7 @@ class RiskEngine {
     }
   }
   void on_trade(InstrumentId id, Price px) noexcept {
-    if (FASTMM_UNLIKELY(id.value >= kMaxInstruments)) return;
+    if (FASTMM_UNLIKELY(id.value >= md_.size())) return;
     auto& m = md_[id.value];
     m.last_trade = px;
     m.ff_lo = m.ff_hi = Price{};
@@ -239,11 +240,16 @@ class RiskEngine {
   // [risk] stale_md_ms: a quiet FX book updates seldom) set, no older than that. Without a usable
   // rate an order that opens exposure in that currency is refused (FxRateUnknown) while max_loss
   // or an exposure cap is set; one that only takes its position towards zero passes.
+  // The currency index (FxPlan::ccy) of an instrument listed while the session runs.
+  void set_currency(InstrumentId id, std::uint8_t c) noexcept {
+    if (id.value < fx_ccy_.size()) fx_ccy_[id.value] = c;
+  }
   void set_fx(const FxPlan& plan) noexcept {
     fx_on_ = plan.active();
     fx_stale_ = plan.stale;
     update_flags();
-    for (std::size_t i = 0; i < kMaxInstruments; ++i) fx_ccy_[i] = plan.ccy[i];
+    for (std::size_t i = 0; i < fx_ccy_.size() && i < plan.ccy.size(); ++i)
+      fx_ccy_[i] = plan.ccy[i];
     for (std::size_t c = 0; c < kMaxCurrencies; ++c) {
       fx_src_[c] = plan.sources[c];
       fx_valid_[c] = false;
@@ -256,11 +262,27 @@ class RiskEngine {
   // which passes no position, is not checked.
   void set_underlying(const UnderlyingPlan& plan) noexcept {
     und_count_ = plan.count;
-    for (std::size_t i = 0; i < kMaxInstruments; ++i) und_of_[i] = plan.of[i];
-    und_members_ = plan.members;
+    for (std::size_t i = 0; i < und_of_.size() && i < plan.of.size(); ++i) {
+      und_of_[i] = plan.of[i];
+      und_members_[i] = plan.members[i];
+    }
     und_begin_ = plan.begin;
     for (std::size_t u = 0; u < kMaxUnderlyings; ++u) und_max_[u] = plan.max_net[u].raw;
     update_flags();
+  }
+  // A new underlying at the next index, with no instrument yet ([risk.underlying."*"]: the
+  // plan's place() made it). Its index, or -1 when every one is taken.
+  int add_underlying(Qty max_net) noexcept {
+    if (und_count_ >= kMaxUnderlyings || max_net.raw < 0) return -1;
+    const std::size_t u = und_count_++;
+    und_max_[u] = max_net.raw;
+    und_begin_[u + 1] = und_begin_[u];
+    update_flags();
+    return static_cast<int>(u);
+  }
+  // An instrument listed while the session runs counts towards underlying `u` from now on.
+  bool add_underlying_member(InstrumentId id, std::size_t u) noexcept {
+    return fastmm::add_underlying_member(und_of_, und_members_, und_begin_, und_count_, id, u);
   }
   // A new limit for underlying `u` (0 lifts it). Returns false for an index the plan does not have.
   bool set_underlying_limit(std::size_t u, Qty max_net) noexcept {
@@ -276,7 +298,7 @@ class RiskEngine {
   [[nodiscard]] bool underlying_on() const noexcept { return und_on_; }
   // The mark an inverse contract is converted at, or zero when it has no current one.
   [[nodiscard]] Price underlying_mark(InstrumentId id, Timestamp now) const noexcept {
-    if (id.value >= kMaxInstruments) return {};
+    if (id.value >= md_.size()) return {};
     const MdState& md = md_[id.value];
     if (!md.mid.is_positive()) return {};
     if (limits_.stale_md.ns > 0 && (!md.book_ts.valid() || now - md.book_ts > limits_.stale_md))
@@ -315,7 +337,7 @@ class RiskEngine {
                                                    PositionOf&& position_of,
                                                    OpenOf&& open_of) const noexcept {
     UnderlyingInputs r;
-    if (id.value >= kMaxInstruments || und_of_[id.value] == 0) return r;
+    if (id.value >= md_.size() || und_of_[id.value] == 0) return r;
     const std::size_t u = und_of_[id.value] - 1U;
     if (und_max_[u] <= 0) return r;
     r.limited = true;
@@ -401,7 +423,7 @@ class RiskEngine {
       h.net_buy_notional = Notional::from_raw(b > 0 ? b : 0);
       h.net_sell_notional = Notional::from_raw(s > 0 ? s : 0);
     }
-    if (portfolio_ && buy.position != nullptr && inst.id.value < kMaxInstruments) {
+    if (portfolio_ && buy.position != nullptr && inst.id.value < md_.size()) {
       const std::int64_t q = buy.position->qty.raw;
       const std::uint8_t c = fx_ccy_[inst.id.value];
       const Price mid = md_[inst.id.value].mid;
@@ -431,7 +453,7 @@ class RiskEngine {
     }
     if (limits_.max_loss.is_positive())
       h.loss_budget = Notional::from_raw(limits_.max_loss.raw + net_pnl.raw);
-    if (buy.underlying.limited && inst.id.value < kMaxInstruments) {
+    if (buy.underlying.limited && inst.id.value < md_.size()) {
       const std::int64_t m = und_max_[und_of_[inst.id.value] - 1U];
       const Price mark = underlying_mark(inst.id, buy.now);
       // The same arithmetic as max_position, in base units, then back to contracts.
@@ -502,7 +524,7 @@ class RiskEngine {
     const std::uint32_t kill = kill_.load(std::memory_order_acquire);
     if (FASTMM_UNLIKELY((kill & 1U) != 0) && !in.flatten) return RejectReason::KillSwitch;
     if (FASTMM_UNLIKELY((kill & venue_bit(o.venue)) != 0)) return RejectReason::VenueKilled;
-    if (FASTMM_UNLIKELY(!inst.enabled() || o.instrument.value >= kMaxInstruments))
+    if (FASTMM_UNLIKELY(!inst.enabled() || o.instrument.value >= md_.size()))
       return RejectReason::InstrumentDisabled;
     if (o.type != OrderType::Market && !inst.valid_price(o.price)) return RejectReason::InvalidTick;
     if (!inst.valid_qty(o.qty)) return RejectReason::InvalidLot;
@@ -653,7 +675,7 @@ class RiskEngine {
   TokenBucket bucket_{};
   RiskStats stats_{};
   alignas(kCacheLine) std::atomic<std::uint32_t> kill_{0};
-  MdState md_[kMaxInstruments] = {};
+  FixedArray<MdState> md_{max_instruments()};
   // [accounting], after md_: its layout is the hot path's.
   bool portfolio_ = false;  // an exposure cap or fx_gate_: the portfolio block runs
   bool fx_gate_ = false;    // fx_on_ and a limit that reads the totals
@@ -662,13 +684,13 @@ class RiskEngine {
   bool und_on_ = false;  // [risk.underlying]: some underlying has a limit
   std::array<bool, kMaxCurrencies> fx_valid_{};
   std::array<FxSource, kMaxCurrencies> fx_src_{};
-  std::array<std::uint8_t, kMaxInstruments> fx_ccy_{};
+  FixedArray<std::uint8_t> fx_ccy_{max_instruments()};
   // [risk.underlying], after the rest for the same reason (und_on_ sits with the flags above).
   std::uint8_t und_count_ = 0;
   std::array<std::int64_t, kMaxUnderlyings> und_max_{};  // raw base units; 0: no limit
-  std::array<std::uint8_t, kMaxInstruments> und_of_{};   // 1 + underlying index; 0: none
-  std::array<InstrumentId, kMaxInstruments> und_members_{};
-  std::array<std::uint16_t, kMaxUnderlyings + 1> und_begin_{};
+  FixedArray<std::uint8_t> und_of_{max_instruments()};   // 1 + underlying index; 0: none
+  FixedArray<InstrumentId> und_members_{max_instruments()};
+  std::array<std::uint32_t, kMaxUnderlyings + 1> und_begin_{};
 };
 
 }  // namespace fastmm

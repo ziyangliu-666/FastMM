@@ -18,7 +18,7 @@ constexpr std::size_t kReservedRows = 1024;
 ReconcileDriver::ReconcileDriver(ReconcileHooks& hooks, SentWatermark& sent)
     : hooks_(hooks), sent_(sent) {
   orders_.reserve(kReservedRows);
-  positions_.reserve(kMaxInstruments);
+  positions_.reserve(max_instruments());
   named_.reserve(kReservedRows);
   shadows_.reserve(kReservedRows);
   balances_.reserve(64);

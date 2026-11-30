@@ -8,6 +8,7 @@
 // (trades) connection.
 //
 // Everything here runs on the venue's reactor thread; after add_instrument() nothing allocates.
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/log.hpp"
 #include "fastmm/core/time.hpp"
 #include "fastmm/venues/binance/binance_depth_sync.hpp"
@@ -61,11 +62,16 @@ class BasicBinanceMdFeed {
     index_.fill(-1);
   }
 
-  // Startup only.
-  bool add_instrument(InstrumentId id) {
-    if (!symbols_.contains(id) || id.value >= kMaxInstruments || index_[id.value] >= 0)
-      return false;
-    index_[id.value] = static_cast<std::int16_t>(syncs_.size());
+  // Startup, or an instrument listed while the session runs (allocates). `level`: what of its data
+  // is wanted from the start (an instrument listed later starts with none).
+  bool add_instrument(InstrumentId id, MdLevel level = MdLevel::Full) {
+    if (!add_sync(id)) return false;
+    if (level != MdLevel::Full) set_level(id, level, false, 0);
+    return true;
+  }
+  bool add_sync(InstrumentId id) {
+    if (!symbols_.contains(id) || id.value >= index_.size() || index_[id.value] >= 0) return false;
+    index_[id.value] = static_cast<std::int32_t>(syncs_.size());
     syncs_.push_back(std::make_unique<Sync>(id, venue_, sink_, requester_, min_interval_));
     syncs_.back()->set_log_names(log_name_, symbols_.venue_symbol(id));
     ids_.push_back(id);
@@ -92,15 +98,22 @@ class BasicBinanceMdFeed {
   // (`connected`), the sync starts over: buffer, snapshot, book. False: not one of the feed's, or
   // unchanged.
   bool set_released(InstrumentId id, bool released, bool connected, std::int64_t now_ns) noexcept {
+    return set_level(id, released ? MdLevel::None : MdLevel::Full, connected, now_ns);
+  }
+  // The same with the top of book between: at Top the book sync stops and the depth messages are
+  // dropped, while the best bid and ask and the trades go on.
+  bool set_level(InstrumentId id, MdLevel level, bool connected, std::int64_t now_ns) noexcept {
     Sync* s = sync(id);
-    if (s == nullptr || !demand_->set_released(id, released)) return false;
-    if (released) {
-      s->release();
+    const MdLevel was = demand_->level(id);
+    if (s == nullptr || !demand_->set_level(id, level)) return false;
+    if (level != MdLevel::Full) {
+      if (was == MdLevel::Full) s->release();
     } else if (connected) {
       s->start(now_ns);
     }
     return true;
   }
+  [[nodiscard]] MdLevel level(InstrumentId id) const noexcept { return demand_->level(id); }
   [[nodiscard]] bool released(InstrumentId id) const noexcept { return demand_->released(id); }
   [[nodiscard]] std::uint32_t released_count() const noexcept { return demand_->count(); }
   // Shared with the md copies, which follow it on their own threads.
@@ -129,7 +142,7 @@ class BasicBinanceMdFeed {
         return r.status;
     }
     auto* h = reinterpret_cast<EventHeader*>(scratch_);
-    if (FASTMM_UNLIKELY(demand_->count() != 0) && demand_->released(h->instrument)) {
+    if (FASTMM_UNLIKELY(demand_->count() != 0) && dropped(h->instrument, r.kind)) {
       ++stats_.released;
       return ParseStatus::Ok;
     }
@@ -194,10 +207,15 @@ class BasicBinanceMdFeed {
   }
 
   [[nodiscard]] Sync* sync(InstrumentId id) noexcept {
-    if (id.value >= kMaxInstruments || index_[id.value] < 0) return nullptr;
+    if (id.value >= index_.size() || index_[id.value] < 0) return nullptr;
     return syncs_[static_cast<std::size_t>(index_[id.value])].get();
   }
-  // The books expected: every instrument's but the released ones'.
+  // A message of an instrument below Full: none of its data wanted, or depth at the top of book.
+  [[nodiscard]] bool dropped(InstrumentId id, MdKind kind) const noexcept {
+    const MdLevel l = demand_->level(id);
+    return l == MdLevel::None || (l == MdLevel::Top && kind == MdKind::BookDelta);
+  }
+  // The books expected: every instrument's but those below Full.
   [[nodiscard]] std::uint32_t book_count() const noexcept {
     return static_cast<std::uint32_t>(syncs_.size()) - demand_->count();
   }
@@ -253,15 +271,29 @@ class BasicBinanceMdFeed {
   // the demand (StreamSubscriptions).
   [[nodiscard]] StreamSubscriptions subscriptions_for(std::span<const char* const> suffixes) const {
     StreamSubscriptions subs;
-    for (InstrumentId id : ids_) {
-      const std::string sym(symbols_.lower_symbol(id));
-      std::vector<std::string> streams;
-      for (const char* suffix : suffixes) streams.push_back(sym + suffix);
-      subs.add(id, std::move(streams));
-    }
+    for (InstrumentId id : ids_) add_subscription(subs, id, suffixes, true);
     return subs;
   }
 
+ public:
+  // `id`'s streams with `suffixes` into `subs`: a depth stream is wanted at Full, the others at
+  // Top. `in_url`: the connection's URL names them (false for an instrument listed after it
+  // opened).
+  void add_subscription(StreamSubscriptions& subs,
+                        InstrumentId id,
+                        std::span<const char* const> suffixes,
+                        bool in_url) const {
+    const std::string sym(symbols_.lower_symbol(id));
+    std::vector<std::string> streams;
+    std::vector<MdLevel> need;
+    for (const char* suffix : suffixes) {
+      streams.push_back(sym + suffix);
+      need.push_back(std::string_view(suffix).starts_with("@depth") ? MdLevel::Full : MdLevel::Top);
+    }
+    subs.add(id, std::move(streams), std::move(need), in_url);
+  }
+
+ protected:
   const SymbolTable& symbols_;
   VenueId venue_;
   EventSink& sink_;
@@ -270,7 +302,7 @@ class BasicBinanceMdFeed {
   std::string_view log_name_ = "binance";
   std::uint64_t truncated_logged_ = 0;
   Parser parser_;
-  std::array<std::int16_t, kMaxInstruments> index_{};
+  FixedArray<std::int32_t> index_{max_instruments()};
   std::vector<std::unique_ptr<Sync>> syncs_;
   std::vector<InstrumentId> ids_;
   UpdateFilter* filter_ = nullptr;

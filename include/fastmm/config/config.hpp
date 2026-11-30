@@ -2,7 +2,7 @@
 // Typed configuration (8.7). TOML parsing lives in src/core/config.cpp (toml++ is a
 // private dependency of fastmm_core); this header exposes only plain structs.
 //
-// Sections: [engine] [venues.<x>] [venues.<x>.fees] [[instruments]] [strategy]
+// Sections: [engine] [venues.<x>] [venues.<x>.fees] [[instruments]] [[universe]] [strategy]
 //           [strategy.params] [risk] [[windows]] [gateway] [accounting] [accounting.fx] [logging]
 //           [sim] [backtest] [storage]
 // A [venues.<x>] key the generic parser does not read is kept verbatim in VenueSection::extra:
@@ -25,6 +25,7 @@
 #include "fastmm/core/thread_utils.hpp"
 #include "fastmm/core/treasury.hpp"
 #include "fastmm/core/underlying.hpp"
+#include "fastmm/core/universe.hpp"
 #include "fastmm/core/windows.hpp"
 #include "fastmm/strategies/params.hpp"
 
@@ -161,6 +162,14 @@ struct EngineSection {
   // long an instrument goes unneeded before it is released.
   bool md_on_demand = false;
   int md_release_s = 60;
+  // The orders the engine holds open at once (EngineConfig::order_slots).
+  std::int64_t order_slots = 4096;
+  // Instruments the session holds, those listed while it runs included (EngineConfig::
+  // max_instruments); 0: the configured ones.
+  std::int64_t max_instruments = 0;
+  // Seconds before an instrument's expiry that the engine retires it (EngineConfig::expiry_pull);
+  // 0: off.
+  std::int64_t expiry_pull_s = 0;
 };
 
 struct FeesSection {
@@ -513,6 +522,9 @@ class Config {
   EngineSection engine;
   std::vector<VenueSection> venues;  // VenueId == index
   std::vector<InstrumentSection> instruments;
+  // [[universe]] (core/universe.hpp): the rules the venues list instruments by while the session
+  // runs, in the order written.
+  std::vector<UniverseRule> universe;
   StrategySection strategy;
   AbSection ab;
   RiskSection risk;

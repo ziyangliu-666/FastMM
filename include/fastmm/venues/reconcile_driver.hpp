@@ -65,7 +65,8 @@ struct SentShadow {
 //
 // Size: the table holds the orders working at the venue plus the replaces in flight, over every
 // engine behind the connector; the shadow sweep keeps it to that. One engine has at most
-// kMaxOpenOrders (4096) working orders, and the venues cap open orders per symbol at 200 to 500.
+// [engine] order_slots (4096 by default) working orders, and the venues cap open orders per symbol
+// at 200 to 500.
 inline constexpr std::size_t kShadowSlots = 8192;
 
 class ShadowOverflow {

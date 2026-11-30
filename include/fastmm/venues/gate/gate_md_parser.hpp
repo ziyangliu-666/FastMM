@@ -20,6 +20,7 @@
 // as strings that may carry decimals; both are read. Prices are strings. Quantities are contracts
 // (Instrument::contract_multiplier = quanto_multiplier). simdjson On-Demand lives in the .cpp;
 // frames need kJsonPadding readable bytes behind them.
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/messages.hpp"
 #include "fastmm/core/time.hpp"
 #include "fastmm/venues/feed.hpp"
@@ -87,8 +88,8 @@ class GateMdParser {
   const SymbolTable& symbols_;
   VenueId venue_;
   MdParserStats stats_;
-  std::array<Duration, kMaxInstruments> interval_{};
-  std::array<std::int64_t, kMaxInstruments> next_funding_ms_{};
+  FixedArray<Duration> interval_{max_instruments()};
+  FixedArray<std::int64_t> next_funding_ms_{max_instruments()};
 };
 
 }  // namespace fastmm::venues::gate

@@ -269,7 +269,7 @@ TEST_CASE("core.perp_state: mark = mid keeps the book's mid") {
 
 TEST_CASE("core.perp_state: PerpBook ignores an id out of range and a message without a mark") {
   PerpBook b;
-  PerpStateMsg m = mark_msg(InstrumentId{kMaxInstruments + 3}, "1");
+  PerpStateMsg m = mark_msg(InstrumentId{static_cast<std::uint32_t>(max_instruments() + 3)}, "1");
   CHECK_FALSE(b.on_report(m, Timestamp{1}));
   CHECK(b.stats().unknown_instrument == 1);
   CHECK(b.instruments() == 0);

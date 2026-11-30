@@ -89,7 +89,11 @@ struct ControlPlane {
   // `pool home`: why `account` cannot be the instrument's home (empty: it can). Unset: the
   // engine alone decides.
   std::function<std::string(InstrumentId, VenueId)> home_refusal;
+  // `universe add`: why the venue cannot list a symbol now (empty: it can). Unset: the session
+  // lists nothing while it runs (attached to fastmm-gateway, whose table it shares).
+  std::function<std::string(VenueId)> listing;
   const InstrumentTable* instruments = nullptr;
+  const std::vector<std::string>* venue_names = nullptr;  // by VenueId (`universe list`)
   // The limits the session runs with. `limits` edits this copy and sends the whole struct, so the
   // keys a command does not name keep the values the session started with.
   RiskLimits limits;

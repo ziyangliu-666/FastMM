@@ -63,7 +63,7 @@ inline constexpr std::uint32_t kStatusVersion = 30;
 inline constexpr std::size_t kStatusMaxArms = 16;  // kMaxAbArms
 inline constexpr std::size_t kStatusMaxVenues = 8;
 inline constexpr std::size_t kStatusMaxRejectReasons = 6;  // per kind (risk, venue)
-inline constexpr std::size_t kStatusMaxUnderlyings = 8;    // kMaxUnderlyings
+inline constexpr std::size_t kStatusMaxUnderlyings = 8;    // the first 8 of kMaxUnderlyings
 inline constexpr std::size_t kStatusMaxBalances = 32;      // kMaxLiveBalances
 inline constexpr std::size_t kStatusMaxPerps = 32;         // kMaxLivePerps
 
@@ -252,7 +252,7 @@ static_assert(sizeof(StatusPerp) == 104);
 // ---- fastmm-gateway ---------------------------------------------------------------------------
 
 inline constexpr std::size_t kStatusMaxAttachments = 16;  // gw::kMaxAttachments
-inline constexpr std::size_t kStatusMaxPositions = 256;   // kMaxInstruments
+inline constexpr std::size_t kStatusMaxPositions = 256;   // the first 256 instruments
 // The gateway's refusals, counted per attachment and per venue in this order.
 inline constexpr std::size_t kStatusGatewayRefusals = 11;
 inline constexpr RejectReason kStatusGatewayRefusalReasons[kStatusGatewayRefusals] = {
@@ -361,7 +361,7 @@ struct StatusQuote {
   char symbol[24] = {};
   LiveQuoteInstrument q;
 };
-inline constexpr std::size_t kStatusMaxQuotes = 256;  // kMaxInstruments
+inline constexpr std::size_t kStatusMaxQuotes = 256;  // kMaxLiveQuotes
 
 struct StatusSnapshot {
   std::uint64_t magic = kStatusMagic;

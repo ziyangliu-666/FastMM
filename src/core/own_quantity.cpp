@@ -1,6 +1,7 @@
 #include "fastmm/core/own_quantity.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <charconv>
 #include <limits>
 #include <string_view>
@@ -91,12 +92,14 @@ struct OwnQuantity::Index {
   std::vector<Qty> qty;
 };
 
-OwnQuantity::OwnQuantity(bool keep_all, Duration retention)
+OwnQuantity::OwnQuantity(bool keep_all, Duration retention, std::size_t slots)
     : keep_all_(keep_all),
       retention_(retention),
-      lives_(std::make_unique<Pool<Life, kMaxOpenOrders>>()),
-      by_id_(std::make_unique<OpenHashMap<ClientOrderId, Handle<Life>, kMaxOpenOrders * 2>>()) {
-  scratch_.reserve(kMaxOpenOrders);
+      lives_(std::make_unique<Pool<Life, kDefaultOrderSlots>>(slots)),
+      by_id_(std::make_unique<OpenHashMap<ClientOrderId, Handle<Life>, kDefaultOrderSlots * 2>>(
+          std::bit_ceil(slots * 2))),
+      by_inst_(slots, BucketBits::buckets_for(max_instruments())) {
+  scratch_.reserve(slots);
 }
 
 void OwnQuantity::warm_up() noexcept {
@@ -140,8 +143,8 @@ OwnQuantity::Life* OwnQuantity::add(const Life& l) noexcept {
   if (const Handle<Life>* h = by_id_->find(l.id)) {
     Life& s = lives_->get(*h);
     if (s.inst != l.inst) {
-      by_inst_.clear(InstBits::bucket(s.inst.value), h->idx);
-      by_inst_.set(InstBits::bucket(l.inst.value), h->idx);
+      by_inst_.clear(by_inst_.bucket(s.inst.value), h->idx);
+      by_inst_.set(by_inst_.bucket(l.inst.value), h->idx);
     }
     s = l;
     return &s;
@@ -169,7 +172,7 @@ OwnQuantity::Life* OwnQuantity::add(const Life& l) noexcept {
   Life& s = lives_->get(h);
   s = l;
   s.born = born_++;
-  by_inst_.set(InstBits::bucket(s.inst.value), h.idx);
+  by_inst_.set(by_inst_.bucket(s.inst.value), h.idx);
   return &s;
 }
 
@@ -183,7 +186,7 @@ void OwnQuantity::drop(ClientOrderId id) noexcept {
       dropped_.push_back(Segment{a, b, q, s.px, s.inst, s.side});
     });
   }
-  by_inst_.clear(InstBits::bucket(s.inst.value), hh.idx);
+  by_inst_.clear(by_inst_.bucket(s.inst.value), hh.idx);
   by_id_->erase(id);
   lives_->free(hh);
 }
@@ -469,7 +472,7 @@ Qty OwnQuantity::own_at(InstrumentId inst, Side side, Price px, Timestamp t) con
     return q;
   }
   Qty q;
-  by_inst_.for_each(InstBits::bucket(inst.value), [&](std::uint32_t slot) {
+  by_inst_.for_each(by_inst_.bucket(inst.value), [&](std::uint32_t slot) {
     const Life& s = lives_->get(Handle<Life>{slot});
     if (s.px != px || s.side != side || s.inst != inst) return;
     for_each_segment(s, [&](std::int64_t start, std::int64_t end, Qty leaves) {

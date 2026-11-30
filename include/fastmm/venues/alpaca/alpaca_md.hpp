@@ -16,6 +16,7 @@
 //
 // AlpacaMdFeed: the MarketDataFeed. Every quote is a whole book, so a book never has a gap; it is
 // synced from its first quote and stays synced until the connection goes.
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/messages.hpp"
 #include "fastmm/core/time.hpp"
 #include "fastmm/venues/book_sync.hpp"
@@ -117,9 +118,8 @@ class AlpacaMdFeed {
   }
 
   bool add_instrument(InstrumentId id) {
-    if (!symbols_.contains(id) || id.value >= kMaxInstruments || index_[id.value] >= 0)
-      return false;
-    index_[id.value] = static_cast<std::int16_t>(syncs_.size());
+    if (!symbols_.contains(id) || id.value >= index_.size() || index_[id.value] >= 0) return false;
+    index_[id.value] = static_cast<std::int32_t>(syncs_.size());
     syncs_.push_back(std::make_unique<AlpacaBookSync>(id,
                                                       venue_,
                                                       sink_,
@@ -175,7 +175,7 @@ class AlpacaMdFeed {
   }
 
   [[nodiscard]] AlpacaBookSync* sync(InstrumentId id) noexcept {
-    if (id.value >= kMaxInstruments || index_[id.value] < 0) return nullptr;
+    if (id.value >= index_.size() || index_[id.value] < 0) return nullptr;
     return syncs_[static_cast<std::size_t>(index_[id.value])].get();
   }
   [[nodiscard]] std::uint32_t synced_count() const noexcept {
@@ -214,7 +214,7 @@ class AlpacaMdFeed {
   EventSink& sink_;
   bool trades_;
   AlpacaMdParser parser_;
-  std::array<std::int16_t, kMaxInstruments> index_{};
+  FixedArray<std::int32_t> index_{max_instruments()};
   std::vector<std::unique_ptr<AlpacaBookSync>> syncs_;
   std::vector<std::string> payloads_;
   MdDecodeResult last_{};

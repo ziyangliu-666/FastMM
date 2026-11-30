@@ -77,6 +77,7 @@
 //     are in, against Spot's single openOrders reply;
 //   * cancel_all(): Spot treats the -2011 "no open orders" reply as success, this one does not.
 #include "fastmm/config/config.hpp"
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/containers/open_hash_map.hpp"
 #include "fastmm/core/containers/recent_map.hpp"
 #include "fastmm/core/log.hpp"
@@ -93,6 +94,7 @@
 #include "fastmm/venues/blocking_http.hpp"
 #include "fastmm/venues/connection_slot.hpp"
 #include "fastmm/venues/dead_mans_switch.hpp"
+#include "fastmm/venues/discovery.hpp"
 #include "fastmm/venues/execution_audit.hpp"
 #include "fastmm/venues/order_commands.hpp"
 #include "fastmm/venues/rate_limiter.hpp"
@@ -198,6 +200,7 @@ class BinanceUsdmVenue final : public Venue, private ReconcileHooks {
   [[nodiscard]] std::string_view name() const noexcept override { return cfg_.name; }
   [[nodiscard]] VenueCaps caps() const noexcept override;
   Result<void, std::string> load_reference_data(InstrumentTable& instruments) override;
+  void set_universe(std::vector<UniverseRule> rules) override;
   [[nodiscard]] bool refused_account_settings() const noexcept override {
     return refused_account_settings_;
   }
@@ -239,6 +242,7 @@ class BinanceUsdmVenue final : public Venue, private ReconcileHooks {
   // ---- introspection (tests / stats) --------------------------------------------------------
   [[nodiscard]] const BinanceUsdmMdFeed* md_feed() const noexcept { return md_feed_.get(); }
   [[nodiscard]] const RateLimiter& rate_limiter() const noexcept { return rate_; }
+  [[nodiscard]] const Discovery& discovery() const noexcept { return discovery_; }
   [[nodiscard]] std::int64_t clock_offset_ms() const noexcept { return clock_offset_ms_; }
   [[nodiscard]] const BinanceUsdmVenueConfig& config() const noexcept { return cfg_; }
   [[nodiscard]] bool fatal() const noexcept { return fatal_; }
@@ -311,8 +315,17 @@ class BinanceUsdmVenue final : public Venue, private ReconcileHooks {
   void open_rest();
   void report_channel_state(Channel ch, ConnState state, std::int32_t reason = 0);
   void on_trades_open();
-  // ControlCommand::MdDemand: the engine needs `id`'s market data, or no longer does.
-  void on_md_demand(InstrumentId id, bool needed);
+  // ControlCommand::MdDemand: what of `id`'s market data the engine needs.
+  void on_md_demand(InstrumentId id, MdLevel level);
+  // fastmm-ctl universe add (ControlCommand::ListInstrument): reads the symbol's rules and hands
+  // the instrument to the engine, which lists it (InstrumentListed) and asks for its data.
+  void on_list_request(const ControlInstrumentMsg& m);
+  void on_list_reply(const net::HttpResponse& r, const Symbol& symbol, std::uint64_t tier);
+  // [[universe]]: the venue's whole list (GET /fapi/v1/exchangeInfo), the matching perpetuals
+  // offered.
+  void discover();
+  void on_discovery_reply(const net::HttpResponse& r);
+  void on_instrument_listed(InstrumentId id);
   // The next SUBSCRIBE / UNSUBSCRIBE frames the md and trades connections owe the demand, if due.
   void follow_md_demand();
   void drain_outbound();
@@ -455,12 +468,13 @@ class BinanceUsdmVenue final : public Venue, private ReconcileHooks {
   RawRecorder raw_order_;
 
   std::vector<InstrumentId> subscribed_;
+  Discovery discovery_;  // [[universe]]
 
   int depth_limit_ = 1000;  // the snapshot depth in use (cfg_.depth_limit or auto_depth_limit)
   // GET /fapi/v1/fundingInfo's interval of each listed instrument (load_reference_data()).
   std::vector<std::pair<InstrumentId, Duration>> funding_intervals_;
   CountdownDriver dms_;
-  std::array<PositionCheck, kMaxInstruments> positions_{};
+  FixedArray<PositionCheck> positions_{max_instruments()};
   // The snapshot's two REST replies, collected before anything is emitted.
   int snapshot_replies_ = 0;
   bool snapshot_failed_ = false;

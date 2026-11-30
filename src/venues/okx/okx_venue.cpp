@@ -777,7 +777,7 @@ void OkxVenue::on_private_text(std::string_view t, std::int64_t ts) {
           // Compared with the fills in check_positions(), not forwarded as is: the positions and
           // orders channels are not ordered against each other.
           const auto& p = *reinterpret_cast<const PositionUpdateMsg*>(h);
-          if (cfg_.position_from_stream && p.hdr.instrument.value < kMaxInstruments) {
+          if (cfg_.position_from_stream && p.hdr.instrument.value < positions_.size()) {
             PositionCheck& pc = positions_[p.hdr.instrument.value];
             if (!pc.pending || pc.venue != p.qty) pc.last_event_ns = now_ns();
             pc.venue = p.qty;
@@ -1938,7 +1938,7 @@ void OkxVenue::on_timer(std::int64_t now) {
 }
 
 void OkxVenue::note_fill(const OrderFillMsg& f) noexcept {
-  if (f.hdr.instrument.value >= kMaxInstruments) return;
+  if (f.hdr.instrument.value >= positions_.size()) return;
   PositionCheck& p = positions_[f.hdr.instrument.value];
   p.tracked = f.side == Side::Buy ? p.tracked + f.qty : p.tracked - f.qty;
   p.last_event_ns = now_ns();

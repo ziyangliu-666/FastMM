@@ -7,6 +7,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <type_traits>
 
 namespace fastmm {
@@ -86,6 +87,44 @@ class RingBuffer {
   std::uint64_t head_ = 0;
   std::uint64_t tail_ = 0;
   T buf_[N];
+};
+
+// FixedRing<T>: a FIFO with RingBuffer's try_push/pop, whose capacity (rounded up to a power of
+// two) is given when it is built, on the heap. For queues as long as the process's instrument
+// capacity (core/capacity.hpp).
+template <class T>
+class FixedRing {
+  static_assert(std::is_trivially_copyable_v<T>);
+
+ public:
+  FixedRing() = default;
+  explicit FixedRing(std::size_t n)
+      : buf_(std::make_unique<T[]>(std::bit_ceil(n < 1 ? std::size_t{1} : n))),
+        mask_(std::bit_ceil(n < 1 ? std::size_t{1} : n) - 1) {}
+
+  [[nodiscard]] std::size_t size() const noexcept { return tail_ - head_; }
+  [[nodiscard]] std::size_t capacity() const noexcept { return mask_ + 1; }
+  [[nodiscard]] bool empty() const noexcept { return head_ == tail_; }
+  [[nodiscard]] bool full() const noexcept { return size() == capacity(); }
+  void clear() noexcept { head_ = tail_ = 0; }
+  bool try_push(const T& v) noexcept {
+    if (full()) return false;
+    buf_[tail_ & mask_] = v;
+    ++tail_;
+    return true;
+  }
+  void pop() noexcept {
+    FASTMM_ASSERT(!empty());
+    ++head_;
+  }
+  [[nodiscard]] T& front() noexcept { return buf_[head_ & mask_]; }
+  [[nodiscard]] const T& front() const noexcept { return buf_[head_ & mask_]; }
+
+ private:
+  std::unique_ptr<T[]> buf_;
+  std::size_t mask_ = 0;
+  std::uint64_t head_ = 0;
+  std::uint64_t tail_ = 0;
 };
 
 }  // namespace fastmm

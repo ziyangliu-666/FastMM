@@ -55,9 +55,10 @@ def test_every_hook_name_and_order_matches_the_cpp_table():
         def on_perp_state(self, ctx, inst, msg): ...
         def on_risk_reject(self, ctx, reject): ...
         def on_instrument_rules(self, ctx, inst): ...
+        def on_instrument(self, ctx, inst, kind, tier): ...
 
     assert All.hooks() == tuple(fastmm.strategy.HOOKS)
-    assert All.hooks()[0] == "on_start" and All.hooks()[-1] == "on_instrument_rules"
+    assert All.hooks()[0] == "on_start" and All.hooks()[-1] == "on_instrument"
 
 
 def test_an_instrument_says_whether_the_venue_trades_it(example_config):
@@ -847,6 +848,30 @@ def test_reduce_only_refuses_an_order_that_adds(example_config):
     r = fastmm.run_backtest(_reduce_only_config(), data=FIXTURE_FMJ, strategy=s)
     assert s.held == (True, True)
     assert "ReduceOnly" in s.refused  # flat: every order adds
+    assert len(r.fills["ts"]) == 0
+
+
+def test_retire_and_admit(example_config):
+    class Retirer(Strategy):
+        def on_start(self, ctx):
+            (inst,) = ctx.instruments
+            self.events = []
+            self.start = (ctx.tier(inst), ctx.max_instruments >= 1, ctx.retire(inst),
+                          ctx.retiring(inst), ctx.reduce_only(inst))
+            with pytest.raises(ValueError):
+                ctx.admit(inst, "listed")
+
+        def on_instrument(self, ctx, inst, kind, tier):
+            self.events.append((kind, tier, ctx.tier(inst), ctx.retiring(inst), ctx.gone(inst)))
+            if kind == "retired":
+                self.admitted = ctx.admit(inst, "watched")
+                self.after = (ctx.tier(inst), ctx.reduce_only(inst))
+
+    s = Retirer()
+    r = fastmm.run_backtest(_cfg(example_config), data=FIXTURE_FMJ, strategy=s)
+    assert s.start == ("quoted", True, True, True, True)
+    assert s.events == [("retired", "known", "known", False, False)]
+    assert s.admitted and s.after == ("watched", False)
     assert len(r.fills["ts"]) == 0
 
 

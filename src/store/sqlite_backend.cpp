@@ -214,10 +214,10 @@ class SqliteBackend final : public Backend {
 
   [[nodiscard]] Result<void, std::string> instruments(std::uint64_t session_id,
                                                       std::span<const Instrument> table) override {
-    symbols_.assign(kMaxInstruments, std::string());
-    ccy_.assign(kMaxInstruments, std::string());
-    accounts_.assign(kMaxInstruments, std::string());
-    prev_.assign(kMaxInstruments, Prev{});
+    symbols_.assign(max_instruments(), std::string());
+    ccy_.assign(max_instruments(), std::string());
+    accounts_.assign(max_instruments(), std::string());
+    prev_.assign(max_instruments(), Prev{});
     if (auto r = exec(db_, "BEGIN"); !r) return fail(r.error());
     for (const Instrument& i : table) {
       if (i.id.value < symbols_.size()) {

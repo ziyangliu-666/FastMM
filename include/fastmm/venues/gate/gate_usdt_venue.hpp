@@ -41,6 +41,7 @@
 // for its new client id and later orders/usertrades events for the original text are translated
 // to it.
 #include "fastmm/config/config.hpp"
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/containers/open_hash_map.hpp"
 #include "fastmm/core/seqlock.hpp"
 #include "fastmm/net/connection.hpp"
@@ -272,8 +273,8 @@ class GateUsdtVenue final : public Venue, private ReconcileHooks {
 
   std::vector<InstrumentId> subscribed_;
   // Reference data for the tickers channel, per instrument (contract table).
-  std::array<Duration, kMaxInstruments> funding_interval_{};
-  std::array<std::int64_t, kMaxInstruments> funding_next_ms_{};
+  FixedArray<Duration> funding_interval_{max_instruments()};
+  FixedArray<std::int64_t> funding_next_ms_{max_instruments()};
   // The private channels subscribed after the login: orders, usertrades, positions, balances.
   static constexpr std::uint32_t kPrivateChannels = 4;
   std::uint32_t private_subscribed_ = 0;  // acks received on this connection
@@ -305,7 +306,7 @@ class GateUsdtVenue final : public Venue, private ReconcileHooks {
     std::int64_t last_event_ns = 0;
     bool pending = false;
   };
-  std::array<PositionCheck, kMaxInstruments> positions_{};
+  FixedArray<PositionCheck> positions_{max_instruments()};
 
   // A row of GET /my_trades_timerange.
   struct TradeRow {

@@ -89,6 +89,7 @@ HOOKS: Dict[str, Tuple[str, ...]] = {
     "on_perp_state": ("ctx", "inst", "msg"),
     "on_risk_reject": ("ctx", "reject"),
     "on_instrument_rules": ("ctx", "inst"),
+    "on_instrument": ("ctx", "inst", "kind", "tier"),
 }
 
 # Likely misspellings, as in the C++ checker: a warning, because a helper may use such a name.

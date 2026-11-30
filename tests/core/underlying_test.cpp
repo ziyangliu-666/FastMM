@@ -480,3 +480,78 @@ TEST_CASE("core.underlying: risk_headroom reports what the net limit admits, in 
   CHECK(r.order(kInverse, Side::Sell, "50000", "351") == RejectReason::MaxUnderlyingNet);
   CHECK(r.order(kInverse, Side::Sell, "50000", "350") == RejectReason::None);
 }
+
+TEST_CASE("core.underlying: the wildcard makes each other base asset an underlying of its own") {
+  const InstrumentTable t = make_table();
+  UnderlyingSpec s = spec("0.5");
+  s.max_net[std::string(UnderlyingPlan::kWildcard)] = "2";
+  UnderlyingPlan p = plan_of(t, s);
+  REQUIRE(p.count == 2);
+  CHECK(p.wildcard);
+  const int btc = p.find("BTC");
+  const int eth = p.find("ETH");
+  REQUIRE(btc == 0);
+  REQUIRE(eth == 1);
+  CHECK(p.max_net[0] == qt("0.5"));  // named: its own limit
+  CHECK(p.max_net[1] == qt("2"));    // the wildcard's
+  CHECK(p.underlying_of(kEth) == eth);
+  CHECK(p.underlying_of(kOption) == -1);
+  const auto members = p.instruments(0);
+  CHECK(std::vector<InstrumentId>(members.begin(), members.end()) ==
+        std::vector<InstrumentId>{kUsdm, kBybit, kOkx, kInverse});
+
+  // A base listed later becomes the next underlying, once.
+  Instrument sol = make("SOLUSDT", "SOL", 0);
+  sol.id = InstrumentId{6};
+  const int u = p.place(sol);
+  CHECK(u == 2);
+  CHECK(p.count == 3);
+  CHECK(p.place(sol) == 2);
+  CHECK(p.max_net[2] == qt("2"));
+  CHECK(p.instruments(2).empty());
+  REQUIRE(p.add(sol.id, 2));
+  CHECK(p.underlying_of(sol.id) == 2);
+  CHECK(p.instruments(1).size() == 1);  // ETH's members did not move
+
+  // Without the wildcard a new base counts towards nothing.
+  UnderlyingPlan plain = plan_of(t, spec("0.5"));
+  CHECK(plain.place(sol) == -1);
+  CHECK(plain.count == 1);
+
+  // The wildcard alone, and a bad wildcard limit.
+  UnderlyingSpec only;
+  only.max_net["*"] = "1";
+  const UnderlyingPlan q = plan_of(t, only);
+  CHECK(q.count == 2);
+  CHECK(q.max_net[0] == qt("1"));
+  CHECK(q.instruments(0).size() == 4);
+  only.max_net["*"] = "-1";
+  const auto bad = build_underlying_plan(t, only);
+  REQUIRE_FALSE(bad.has_value());
+  CHECK(bad.error().find("not a non-negative decimal") != std::string::npos);
+}
+
+TEST_CASE("core.underlying: an instrument listed on a new base is limited by the wildcard") {
+  EngineConfig cfg;
+  cfg.max_instruments = 16;
+  UnderlyingSpec s;
+  s.max_net["*"] = "1";
+  Rig r(cfg, s);
+  REQUIRE(r.engine->risk().underlying_on());
+  InstrumentListMsg m{};
+  init_header(m, EventType::InstrumentList, InstrumentId{}, VenueId{0});
+  m.inst = make("SOLUSDT", "SOL", 0);
+  m.tier = Tier::Quoted;
+  r.push(m);
+  const InstrumentId sol{6};
+  REQUIRE(r.engine->instruments().size() == 7);
+  REQUIRE(r.engine->instruments()[sol].symbol.view() == "SOLUSDT");
+  CHECK(r.engine->underlying_of(sol) == 2);
+  r.table = r.engine->instruments();  // book() names the venue from the rig's table
+  r.book(sol, "99.9", "100.1");
+  CHECK(r.order(sol, Side::Buy, "99", "1.001") == RejectReason::MaxUnderlyingNet);
+  CHECK(r.order(sol, Side::Buy, "99", "1") == RejectReason::None);
+  // The other bases keep their own: BTC is not held back by SOL's order.
+  r.book(kUsdm, "49999.9", "50000.1");
+  CHECK(r.order(kUsdm, Side::Buy, "49000", "1") == RejectReason::None);
+}

@@ -49,6 +49,7 @@
 // does not refuse anything.
 #include "fastmm/core/account_pool.hpp"
 #include "fastmm/core/config_macros.hpp"
+#include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/containers/ring_buffer.hpp"
 #include "fastmm/core/enums.hpp"
 #include "fastmm/core/fees.hpp"
@@ -75,7 +76,7 @@ namespace fastmm {
 // initial_margin, a fraction of the notional; zero: none configured).
 struct BalanceConfig {
   bool check = true;
-  std::array<Ratio, kMaxInstruments> initial_margin{};
+  FixedArray<Ratio> initial_margin{max_instruments()};
 };
 
 // One asset on one venue now (BalanceBook::balance, StrategyContext::balance). free, locked and
@@ -157,7 +158,7 @@ class BalanceBook {
     for (VenueState& v : venues_) v = VenueState{};
     check_ = cfg.check;
     for (const Instrument& i : insts) {
-      if (i.id.value >= kMaxInstruments) continue;
+      if (i.id.value >= inst_.size()) continue;
       Inst& in = inst_[i.id.value];
       place(in, i, i.venue, fees, cfg);
       if (pools == nullptr || !pools->pooled(i.venue)) continue;
@@ -167,6 +168,34 @@ class BalanceBook {
         place(members_.emplace_back(), i, m[k], fees, cfg);
         ++in.n_members;
       }
+    }
+  }
+
+  // Room for `instruments` instruments, each traded through up to `accounts` accounts (a pool's
+  // primary and members; 1 without pools), so that add() does not allocate: an instrument brings
+  // at most two rows (base and quote, or its margin asset) on each of its accounts, and a copy of
+  // its state per member.
+  void reserve(std::size_t instruments, std::size_t accounts) {
+    accounts = std::max<std::size_t>(accounts, 1);
+    rows_.reserve(rows_.size() + (2 * instruments * accounts) + 16);
+    if (accounts > 1) members_.reserve(members_.size() + (instruments * (accounts - 1)));
+  }
+  // An instrument listed while the session runs: its rows and rates, as build() makes them. An
+  // asset no row kept yet is unreported until the venue's next report names it. Allocates only past
+  // reserve().
+  void add(const Instrument& i,
+           const FeeTable& fees = {},
+           const BalanceConfig& cfg = {},
+           const PoolPlan* pools = nullptr) {
+    if (i.id.value >= inst_.size()) return;
+    Inst& in = inst_[i.id.value];
+    place(in, i, i.venue, fees, cfg);
+    if (pools == nullptr || !pools->pooled(i.venue)) return;
+    const PoolMembers m = pools->members(i.venue);
+    in.first_member = static_cast<std::uint16_t>(members_.size());
+    for (std::size_t k = 1; k < m.size(); ++k) {
+      place(members_.emplace_back(), i, m[k], fees, cfg);
+      ++in.n_members;
     }
   }
 
@@ -248,7 +277,7 @@ class BalanceBook {
                                   Qty leaves,
                                   bool reduce_only,
                                   VenueId account = {}) const noexcept {
-    if (id.value >= kMaxInstruments || !leaves.is_positive()) return 0;
+    if (id.value >= inst_.size() || !leaves.is_positive()) return 0;
     const Inst& in = slot(id, account);
     if (!in.derivative) {
       if (side == Side::Sell) return leaves.raw;
@@ -268,7 +297,7 @@ class BalanceBook {
                  Timestamp venue_ts,
                  bool unacked,
                  VenueId account = {}) noexcept {
-    if (id.value >= kMaxInstruments || before == after) return;
+    if (id.value >= inst_.size() || before == after) return;
     Inst& in = slot(id, account);
     std::uint16_t r = kNone;
     std::int64_t delta = after - before;
@@ -298,7 +327,7 @@ class BalanceBook {
                    std::int64_t amount,
                    Timestamp venue_ts,
                    VenueId account = {}) noexcept {
-    if (id.value >= kMaxInstruments || amount == 0) return;
+    if (id.value >= inst_.size() || amount == 0) return;
     Inst& in = slot(id, account);
     const std::uint16_t r = row_of(in, side);
     const std::int64_t before = r == kNone ? 0 : in_flight(in, side, r);
@@ -326,7 +355,7 @@ class BalanceBook {
                std::int64_t pos_after,
                Timestamp venue_ts,
                VenueId account = {}) noexcept {
-    if (id.value >= kMaxInstruments) return;
+    if (id.value >= inst_.size()) return;
     const Inst& in = slot(id, account);
     if (!in.derivative) {
       std::int64_t base = side == Side::Buy ? qty.raw : -qty.raw;
@@ -369,7 +398,7 @@ class BalanceBook {
                     Qty qty,
                     Timestamp venue_ts,
                     VenueId account = {}) noexcept {
-    if (id.value >= kMaxInstruments || !qty.is_positive() || estimate == px) return;
+    if (id.value >= inst_.size() || !qty.is_positive() || estimate == px) return;
     const Inst& in = slot(id, account);
     if (in.derivative) return;
     const std::int64_t d = inst.notional(px, qty).raw - inst.notional(estimate, qty).raw;
@@ -387,7 +416,7 @@ class BalanceBook {
                             bool reduce_only,
                             bool reduces,
                             VenueId account = {}) const noexcept {
-    if (id.value >= kMaxInstruments) return true;
+    if (id.value >= inst_.size()) return true;
     const Inst& in = slot(id, account);
     const std::uint16_t r = in.derivative ? in.margin : side == Side::Buy ? in.quote : in.base;
     if (r == kNone || !rows_[r].reported) return true;
@@ -414,7 +443,7 @@ class BalanceBook {
                          Side side,
                          Price px,
                          VenueId account = {}) const noexcept {
-    if (id.value >= kMaxInstruments) return Qty::max();
+    if (id.value >= inst_.size()) return Qty::max();
     const Inst& in = slot(id, account);
     const std::uint16_t r = in.derivative ? in.margin : side == Side::Buy ? in.quote : in.base;
     if (r == kNone || !rows_[r].reported) return Qty::max();
@@ -458,7 +487,7 @@ class BalanceBook {
   // The base asset's total (free plus locked, raw) of spot instrument `id` on `account` (invalid:
   // its own venue); kUnreported for a derivative and while the row is not reported.
   [[nodiscard]] std::int64_t base_total(InstrumentId id, VenueId account = {}) const noexcept {
-    if (id.value >= kMaxInstruments) return kUnreported;
+    if (id.value >= inst_.size()) return kUnreported;
     const Inst& in = slot(id, account);
     if (in.derivative || in.base == kNone || !rows_[in.base].reported) return kUnreported;
     return rows_[in.base].total;
@@ -543,7 +572,10 @@ class BalanceBook {
     in.venue = venue;
     in.derivative = i.is_derivative();
     in.taker_cbps = std::max<std::int32_t>(fees.schedule(i.id).taker_cbps, 0);
-    in.im_raw = cfg.initial_margin[i.id.value].raw > 0 ? cfg.initial_margin[i.id.value].raw : 0;
+    const std::size_t k = i.id.value;
+    in.im_raw = k < cfg.initial_margin.size() && cfg.initial_margin[k].raw > 0
+                    ? cfg.initial_margin[k].raw
+                    : 0;
     if (!in.derivative) {
       in.base = row_for(venue, i.base.view(), false);
       in.quote = row_for(venue, i.quote.view(), false);
@@ -709,7 +741,7 @@ class BalanceBook {
   }
 
   std::vector<Row> rows_;
-  std::array<Inst, kMaxInstruments> inst_{};
+  FixedArray<Inst> inst_{max_instruments()};
   RingBuffer<Move, kMaxMoves> moves_;  // oldest first
   std::vector<Inst> members_;  // pool members' copies of the instrument state (Inst::first_member)
   std::array<VenueState, kMaxVenueSlots> venues_{};

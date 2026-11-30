@@ -190,6 +190,40 @@ void JournalFileWriter::follow_clock(const EventHeader& h) noexcept {
   }
 }
 
+void JournalFileWriter::note_listed(const EventHeader& h) {
+  if (h.len < sizeof(InstrumentListMsg)) return;
+  Instrument inst;
+  std::memcpy(static_cast<void*>(&inst),
+              reinterpret_cast<const std::byte*>(&h) + offsetof(InstrumentListMsg, inst),
+              sizeof inst);
+  inst.id = h.instrument;
+  listed_.push_back(inst);
+}
+
+// The header's table is followed by the configuration, the parameters and the metadata: the
+// listed instruments go between, and the header's sizes and checksum follow.
+void JournalFileWriter::grow_prologue() {
+  if (listed_.empty()) return;
+  JournalFileHeader h{};
+  std::memcpy(&h, prologue_.data(), sizeof h);
+  const std::size_t table_end = sizeof h + std::size_t{h.instrument_count} * sizeof(Instrument);
+  const std::size_t add = listed_.size() * sizeof(Instrument);
+  h.instrument_count += static_cast<std::uint32_t>(listed_.size());
+  h.header_bytes += static_cast<std::uint32_t>(add);
+  h.crc32c = crc32c(&h, offsetof(JournalFileHeader, crc32c));
+  std::vector<std::byte> next;
+  next.reserve(prologue_.size() + add);
+  put_bytes(next, &h, sizeof h);
+  const auto at = [&](std::size_t off) {
+    return prologue_.begin() + static_cast<std::ptrdiff_t>(off);
+  };
+  next.insert(next.end(), at(sizeof h), at(table_end));
+  put_bytes(next, listed_.data(), add);
+  next.insert(next.end(), at(table_end), prologue_.end());
+  prologue_.swap(next);
+  listed_.clear();
+}
+
 // A part is rolled over only between blocks, so no message straddles two files.
 void JournalFileWriter::rotate() noexcept {
   write_trailer();
@@ -197,6 +231,13 @@ void JournalFileWriter::rotate() noexcept {
   total_bytes_ += file_size_;
   ++part_;
   path_ = part_path(base_path_, part_);
+  try {
+    grow_prologue();
+  } catch (...) {
+    // Without memory the part keeps the table it had; its records of those instruments name ids
+    // its table does not have, which a reader skips.
+    listed_.clear();
+  }
   static_cast<void>(open_part());
 }
 
@@ -277,6 +318,8 @@ std::size_t JournalFileWriter::drain_once() {
     std::memcpy(block_.get() + sizeof(JournalBlockHeader) + block_used_, p, len);
     block_used_ += len;
     follow_clock(*h);
+    if (h->type == EventType::InstrumentList && (h->flags & EventHeader::kSynthetic) != 0)
+      note_listed(*h);
     ++block_count_;
     ++messages_;
     ++n;

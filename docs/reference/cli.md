@@ -596,6 +596,16 @@ commands (one per datagram; the reply starts with ok or error)
   handoff                                  shut down for the process waiting on the
                                            instance lock (fastmm-live --standby)
   log-reopen                               open the log file again (SIGUSR1)
+  universe add VENUE:SYM [--tier T]        list a symbol while the session runs: the venue
+                                           reads its rules and the engine takes it at the
+                                           next id ([engine] max_instruments); T is known,
+                                           watched or quoted (the default)
+  universe tier SYM T                      the instrument's tier: known (no market data, no
+                                           orders), watched (top of book and trades, no new
+                                           orders) or quoted
+  universe retire SYM                      reduce-only, the orders that add cancelled; the
+                                           tier is known once no position or order is left
+  universe list                            the instrument table, one per line
   status                                   one line per topic
   help                                     this text
 
@@ -609,6 +619,10 @@ gateway commands (one per datagram; the reply starts with ok or error)
   clear-kill                               clear it and arm the loss budget again;
                                            refused while a strategy is attached
   attachments                              one line per attached strategy
+  universe add VENUE:SYM [--tier T]        list a symbol while the gateway runs: every
+                                           strategy lists it, a strategy claims it to
+                                           trade it; T: known, watched, quoted (default)
+  universe list                            the instrument table and who trades each
   log-reopen                               open the log file again (SIGUSR1)
   status                                   the fastmm-top frame
   help                                     this text
@@ -622,6 +636,7 @@ examples:
   fastmm-ctl --name mm flatten --max-slippage-bps 15
   fastmm-ctl --name mm reduce-only on --venue binance
   fastmm-ctl --name mm pool home BTCUSDT binance_b
+  fastmm-ctl --name mm universe add binance:SOLUSDT --tier watched
   fastmm-ctl --name mm pool sweep pause binance
   fastmm-ctl --gateway gw attachments
   fastmm-ctl --gateway gw pull --venue binance
