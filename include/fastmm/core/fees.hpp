@@ -115,11 +115,12 @@ class FeeTable {
 
  private:
   static constexpr std::size_t kVenues = 64;
+  // What schedule() reads first; the venues' rates, read only as an instrument is listed, after.
   FeeRates default_{};
-  std::array<FeeRates, kVenues> venue_{};
-  std::uint64_t venue_set_ = 0;
   FixedArray<FeeRates> per_{max_instruments()};
   FixedArray<std::uint64_t> has_{(max_instruments() + 63) / 64};
+  std::uint64_t venue_set_ = 0;
+  FixedArray<FeeRates> venue_{kVenues};
 };
 
 }  // namespace fastmm
