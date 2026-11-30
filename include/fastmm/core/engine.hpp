@@ -680,7 +680,7 @@ class Engine {
     return killed_open_.load(std::memory_order_relaxed);
   }
   [[nodiscard]] bool quoting_enabled() const noexcept {
-    return quoting_enabled_ && !reconciling() && !params_stale_ && !risk_.killed();
+    return quoting_enabled_ && !lease_lost_ && !reconciling() && !params_stale_ && !risk_.killed();
   }
   // ... and this instrument was not pulled on its own, nor its venue (ControlCommand::PullQuotes
   // with a scope, an engine-owned flatten, an open [[windows]] window).
@@ -717,6 +717,8 @@ class Engine {
   [[nodiscard]] std::uint32_t awaiting_reconcile() const noexcept { return awaiting_; }
   // max_param_age is set and no ParamUpdate was applied within it (or none yet).
   [[nodiscard]] bool params_stale() const noexcept { return params_stale_; }
+  // The session's sentinel lease is lost or not granted yet (ControlCommand::Lease).
+  [[nodiscard]] bool lease_lost() const noexcept { return lease_lost_; }
   // The first reason the global kill switch was set for (None while it is not set).
   [[nodiscard]] KillReason kill_reason() const noexcept { return kill_reason_; }
   // Engine time the global kill switch was set (0 while it is not set).
@@ -3356,7 +3358,25 @@ class Engine {
       case ControlCommand::ResetLossBudget:
         reset_loss_budget();
         break;
+      case ControlCommand::Lease:
+        set_lease(c.arg != 0);
+        break;
     }
+  }
+
+  // ControlCommand::Lease. Lost: what the sentinel is about to cancel is cancelled here first, the
+  // quotes through the quote manager and every other working order (a strategy's own sends) with
+  // a mass cancel; nothing is quoted until the lease is held again.
+  FASTMM_NOINLINE void set_lease(bool held) noexcept {
+    if (held == !lease_lost_) return;
+    lease_lost_ = !held;
+    if (held) {
+      FASTMM_LOG_WARN("sentinel lease held: quoting may resume");
+      return;
+    }
+    FASTMM_LOG_WARN("sentinel lease lost: quotes pulled and working orders cancelled");
+    pull_all_quotes();
+    mass_cancel();
   }
 
   // ControlCommand::Transfer with kHeld (a pool treasury with reserve = true): the payout held out
@@ -6785,6 +6805,7 @@ class Engine {
   // is the venue's own and nothing in it has to be estimated (ReconcileMsg::kExecutionsExact).
   bool reconcile_exact_ = false;
   bool params_stale_;                  // max_param_age passed, or no ParamUpdate yet
+  bool lease_lost_ = false;            // ControlCommand::Lease: the sentinel's lease is not held
   bool param_deadline_armed_ = false;  // param_deadline_ applies (max_param_age set, fresh)
   Timestamp param_deadline_{};
   TimerId param_timer_{};            // the engine's one-shot max_param_age timer
