@@ -21,6 +21,7 @@
 #include "fastmm/live/live_backend.hpp"
 #include "fastmm/live/restart_check.hpp"
 #include "fastmm/live/sd_notify.hpp"
+#include "fastmm/live/sentinel.hpp"
 #include "fastmm/live/shutdown_guard.hpp"
 #include "fastmm/live/thread_affinity.hpp"
 #include "fastmm/live/treasury_thread.hpp"
@@ -90,6 +91,8 @@ std::string state_version_error(const IEngineRunner& runner,
       runner.strategy_state_version());
 }
 
+// How often a session without its sentinel's lease says so.
+constexpr std::int64_t kLeaseReminderNs = 10'000'000'000;
 // The shutdown's venue cancel-all waits this long at most for the engine to take the kill switch.
 constexpr std::int64_t kKillTakenWaitNs = 2'000'000'000;
 // After the cancel-all, the engine runs on until the venues have confirmed every cancel and
@@ -1479,6 +1482,51 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
   if (gateway && cfg.spin_mode() == SpinMode::Adaptive) feed.waker().share(gateway->engine_flag());
   MsgRing control_ring(1U << 18);
   static_cast<void>(feed.add_ring(&control_ring));
+  // [engine] sentinel: the lease is not held before the first grant, and the engine knows it
+  // before its first event (journaled, so a replay starts the same way).
+  std::unique_ptr<SentinelClient> sentinel;
+  if (!cfg.engine.sentinel.empty()) {
+    if (via_gateway) {
+      std::fprintf(stderr,
+                   "%s: [engine] sentinel: a strategy behind a gateway has none of its own (the "
+                   "sentinel cancels whole accounts)\n",
+                   prog);
+      return kExitConfig;
+    }
+    if (opts.dry_run) {
+      FASTMM_LOG_INFO("dry run: [engine] sentinel {} not used", cfg.engine.sentinel);
+    } else {
+      SentinelClientConfig sc;
+      sc.address = cfg.engine.sentinel;
+      sc.lease_ms = static_cast<std::uint32_t>(cfg.engine.sentinel_lease_ms);
+      sc.name = cfg.engine.name;
+      if (!cfg.engine.sentinel_key.empty()) {
+        auto key = substitute_env(cfg.engine.sentinel_key);
+        if (!key) {
+          std::fprintf(stderr,
+                       "%s: [engine] sentinel_key: environment variable '%s' is not set\n",
+                       prog,
+                       key.error().c_str());
+          return kExitUsage;
+        }
+        sc.key = std::move(*key);
+      }
+      auto opened = SentinelClient::open(std::move(sc));
+      if (!opened) {
+        std::fprintf(stderr, "%s: %s\n", prog, opened.error().c_str());
+        return kExitConfig;
+      }
+      sentinel = std::move(*opened);
+      if (!push_control(control_ring, ControlCommand::Lease, VenueId::invalid(), 0)) {
+        std::fprintf(stderr, "%s: control ring full\n", prog);
+        return kExitRuntime;
+      }
+      FASTMM_LOG_INFO("sentinel {}: lease {} ms{}; quoting waits for the first grant",
+                      cfg.engine.sentinel,
+                      cfg.engine.sentinel_lease_ms,
+                      cfg.engine.sentinel_key.empty() ? ", no key" : "");
+    }
+  }
   // Pool treasuries ([venues.<primary>.treasury]): their records reach the engine (and so the
   // journal) on a ring of their own, whose only producer is fm-treasury.
   // The home planners ([venues.<primary>.pool] plan_interval_s) run on the same thread and ring.
@@ -2825,6 +2873,20 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
         plane.check_balance);
     for (const auto& [name, max_net] : plane.underlyings)
       out += fmt::format("limits     underlying.{}.max_net={}\n", name, dec(max_net));
+    if (sentinel) {
+      const SentinelClient::Counters c = sentinel->counters();
+      const std::int64_t left = sentinel->until() - steady_now().ns;
+      out += fmt::format(
+          "sentinel   {} lease={} left_ms={} sent={} granted={} pending={} dropped={} rtt_us={}\n",
+          cfg.engine.sentinel,
+          left > 0 ? "held" : "lost",
+          left > 0 ? left / 1'000'000 : 0,
+          c.sent,
+          c.granted,
+          c.pending,
+          c.dropped,
+          c.last_rtt_ns / 1000);
+    }
     return out;
   };
   // `params`: the control socket's sequence numbers as the engine reports them now, then the
@@ -3056,6 +3118,7 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
     if (const int rc = make_store(); rc != 0) return rc;
     if (const int rc = start_store(); rc != 0) return rc;
     owner = true;
+    if (sentinel) sentinel->start();
     overrides_sent = 0;
     publish_overrides();
     open_status();
@@ -3087,6 +3150,11 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
         opts.takeover ? " (the handoff is asked for once the books are synced)"
                       : std::string_view(" (fastmm-ctl handoff to the running session)"));
   int standby_rc = 0;  // why a warm standby gave up before taking over
+  // The sentinel's lease as the engine was last told (it starts lost), and when a lease still
+  // missing was last logged.
+  bool lease_held = false;
+  std::int64_t next_lease_reminder = steady_now().ns + kLeaseReminderNs;
+  if (sentinel && owner) sentinel->start();
 
   // The loop's period bounds how late it notices what nobody announces (a kill switch the engine
   // tripped, a failed journal, the standby's lock); a command on the control socket and a signal
@@ -3193,6 +3261,37 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
     }
     // The engine publishes its kill-switch state as soon as a flag changes.
     const EngineLiveStats live = runner->live_stats();
+    // The sentinel's lease, held or lost, reaches the engine through the control ring (journaled).
+    // fm-lease decides; this loop's period (50 ms) is part of the sentinel's grace.
+    if (sentinel && owner) {
+      const bool held = sentinel->held(now);
+      if (held != lease_held &&
+          push_control(control_ring, ControlCommand::Lease, VenueId::invalid(), held ? 1 : 0)) {
+        feed.notify();
+        lease_held = held;
+        if (held) {
+          FASTMM_LOG_WARN("sentinel {}: lease granted: quoting allowed", cfg.engine.sentinel);
+        } else {
+          FASTMM_LOG_ERROR(
+              "sentinel {}: lease lost (no grant for {} ms): quotes pulled and orders cancelled; "
+              "the sentinel cancels whatever is left after its grace",
+              cfg.engine.sentinel,
+              cfg.engine.sentinel_lease_ms);
+        }
+        next_lease_reminder = now + kLeaseReminderNs;
+      } else if (!lease_held && now >= next_lease_reminder) {
+        next_lease_reminder = now + kLeaseReminderNs;
+        const SentinelClient::Counters c = sentinel->counters();
+        FASTMM_LOG_ERROR(
+            "sentinel {}: no lease ({} renewals sent, {} granted, {} pending, {} dropped): not "
+            "quoting",
+            cfg.engine.sentinel,
+            c.sent,
+            c.granted,
+            c.pending,
+            c.dropped);
+      }
+    }
     if (const std::uint32_t new_venue_kills = live.kill_flags & ~1U & ~reported_venue_kills;
         new_venue_kills != 0) {
       reported_venue_kills |= new_venue_kills;
@@ -3373,6 +3472,20 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
       FASTMM_LOG_WARN("fastmm-live: {} order(s) still open {} ms after the cancel-all",
                       open,
                       kSettleWaitNs / 1'000'000);
+    // The sentinel goes idle without a sweep only when nothing is left for it: every venue's
+    // cancel_all succeeded and no order is open. Otherwise the lease runs out and it sweeps.
+    if (sentinel) {
+      const bool clean = owner && cancel_ok && open == 0;
+      const bool released = sentinel->stop(clean);
+      if (clean)
+        FASTMM_LOG_INFO("sentinel {}: lease {}",
+                        cfg.engine.sentinel,
+                        released ? std::string_view("released")
+                                 : std::string_view("release not confirmed: it sweeps"));
+      else if (owner)
+        FASTMM_LOG_WARN("sentinel {}: lease not released: the sentinel sweeps after its grace",
+                        cfg.engine.sentinel);
+    }
   }
   runner->stop();
   engine_thread.join();

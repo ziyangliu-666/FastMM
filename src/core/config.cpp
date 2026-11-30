@@ -921,6 +921,16 @@ Config Config::parse(std::string_view text, const LoadOptions& opts, std::string
     }
     get(*t, "stall_ms", e.stall_ms);
     if (e.stall_ms < 0) fail_at(*t->get("stall_ms"), "stall_ms must be >= 0 (0 disables)");
+    get(*t, "sentinel", e.sentinel);
+    if (!e.sentinel.empty() && e.sentinel.rfind(':') == std::string::npos)
+      fail_at(*t->get("sentinel"), "sentinel must be \"host:port\"");
+    get(*t, "sentinel_lease_ms", e.sentinel_lease_ms);
+    if (e.sentinel_lease_ms < 50 || e.sentinel_lease_ms > 60'000)
+      fail_at(*t->get("sentinel_lease_ms"), "sentinel_lease_ms must be 50 to 60000");
+    get(*t, "sentinel_key", e.sentinel_key);
+    if (!e.sentinel_key.empty() && !has_env_reference(e.sentinel_key) && !opts.allow_inline_secrets)
+      fail_at(*t->get("sentinel_key"),
+              "sentinel_key is a secret: use ${ENV_VAR} or --allow-inline-secrets");
     get(*t, "rng_seed", e.rng_seed);
     get(*t, "md_ring_bytes", e.md_ring_bytes);
     get(*t, "order_ring_bytes", e.order_ring_bytes);
@@ -1797,6 +1807,11 @@ std::string Config::redacted() const {
     out += "markout_ms = [" + list + "]\n";
   }
   kv("stall_ms", engine.stall_ms);
+  if (!engine.sentinel.empty()) {
+    kq("sentinel", engine.sentinel);
+    kv("sentinel_lease_ms", engine.sentinel_lease_ms);
+    if (!engine.sentinel_key.empty()) kq("sentinel_key", "***");
+  }
   kv("rng_seed", engine.rng_seed);
   kv("max_events_per_step", engine.max_events_per_step);
   kv("feed_budget_per_ring", engine.feed_budget_per_ring);
