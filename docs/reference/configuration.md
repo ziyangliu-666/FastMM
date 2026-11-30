@@ -899,8 +899,9 @@ max_net = 0.5
 ```
 
 - A contract counts `qty * contract_multiplier` base units, an inverse one `qty * multiplier / mark` at its current mark. Options do not count. [Risk model](../explanation/risk-model.md#net-position-per-underlying) has the check and when it refuses.
-- The base asset is matched against each instrument's `base` without regard to case, once the venues' reference data has loaded; a base asset no instrument has (other than options) exits with code 3. At most 8.
+- The base asset is matched against each instrument's `base` without regard to case, once the venues' reference data has loaded; a base asset no instrument has (other than options) exits with code 3. At most 255.
 - `max_net = 0` tracks the underlying (status, metrics) without a limit, so `fastmm-ctl limits underlying.BTC.max_net=...` can set one at run time.
+- `[risk.underlying."*"]` gives every other base asset a limit of its own: each base no table names, of the session's instruments at start and of an instrument listed while the session runs ([`[[universe]]`](#universe), `fastmm-ctl universe add`) as it is listed, is an underlying with this `max_net`. One made while the session runs is not in `fastmm-ctl limits`.
 
 <!-- BEGIN config-keys risk.underlying.* -->
 | Key | Type | Required | Meaning |
@@ -1012,7 +1013,7 @@ Read by `fastmm-gateway` only: account guards over every attached strategy, chec
 
 ### `[gateway.underlying.<BASE>]`
 
-`[risk.underlying]` for the account: the net position in one base asset over every instrument of the gateway, every venue and every attached strategy, with the orders working at the venues. Not adjustable at run time.
+`[risk.underlying]` for the account: the net position in one base asset over every instrument of the gateway, every venue and every attached strategy, with the orders working at the venues. `[gateway.underlying."*"]` covers the other base assets as `[risk.underlying."*"]` does. Not adjustable at run time.
 
 <!-- BEGIN config-keys gateway.underlying.* -->
 | Key | Type | Required | Meaning |

@@ -615,6 +615,24 @@ TEST_CASE("core.config: [risk.underlying] and [gateway.underlying] parse and rou
   CHECK(plain.redacted().find("underlying") == std::string::npos);
 }
 
+TEST_CASE("core.config: [risk.underlying.\"*\"] parses, round-trips and spans the other bases") {
+  const Config cfg = Config::parse(two_currencies(
+      "[risk.underlying.BTC]\nmax_net = 0.5\n[risk.underlying.\"*\"]\nmax_net = 3\n"));
+  CHECK(cfg.warnings.empty());
+  CHECK(cfg.risk.underlying.max_net.at("*") == "3");
+  const Config again = Config::parse(cfg.effective_toml());
+  CHECK(again.risk.underlying.max_net == cfg.risk.underlying.max_net);
+  CHECK(again.effective_hash() == cfg.effective_hash());
+  CHECK(cfg.redacted().find("[risk.underlying.\"*\"]\nmax_net = \"3\"") != std::string::npos);
+  const auto plan = build_underlying_plan(load_instruments(cfg), cfg.risk.underlying);
+  REQUIRE(plan.has_value());
+  CHECK(plan->wildcard);
+  CHECK(plan->wildcard_max == Qty::from_decimal("3").value());
+  REQUIRE(plan->find("BTC") >= 0);
+  CHECK(plan->max_net[static_cast<std::size_t>(plan->find("BTC"))] ==
+        Qty::from_decimal("0.5").value());
+}
+
 TEST_CASE("core.config: [risk.underlying] errors") {
   const auto err = [](const std::string& text) -> std::string {
     try {

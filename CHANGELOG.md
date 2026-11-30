@@ -73,6 +73,7 @@ All notable changes are recorded here (Keep a Changelog format).
 - live: a strategy under `fastmm-gateway` claims an instrument to trade it; the gateway grants it unless another strategy trades it.
 - backtest: an `[[instruments]]` entry a `[[universe]]` rule matches is listed when the data first names it.
 - tools: `journal_dump.py` prints a listing's cause and the `Claim` command.
+- core: `[risk.underlying."*"]` and `[gateway.underlying."*"]` give every other base asset a net limit of its own, a listed instrument's included.
 
 ### Changed
 - core: the instrument tables are sized at start-up from the instrument table, no longer capped at 256.

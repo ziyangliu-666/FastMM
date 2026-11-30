@@ -320,8 +320,8 @@ class Engine {
       // The instruments listed while the session runs, each on every account of its venue's pool.
       std::size_t accounts = 1;
       for (std::size_t v = 0; pools_on_ && v < kMaxVenues; ++v) {
-        accounts = std::max(accounts,
-                            cfg_.pools.members(VenueId{static_cast<std::uint8_t>(v)}).size());
+        accounts =
+            std::max(accounts, cfg_.pools.members(VenueId{static_cast<std::uint8_t>(v)}).size());
       }
       balances_->reserve(list_cap_ - instruments_.size(), accounts);
     }
@@ -2190,9 +2190,18 @@ class Engine {
       positions_.set_currency(id, c);
       risk_.set_currency(id, c);
     }
-    if (const int u = cfg_.underlying.underlying_for(inst); u >= 0) {
-      cfg_.underlying.add(id, static_cast<std::size_t>(u));
-      risk_.add_underlying_member(id, static_cast<std::size_t>(u));
+    const std::uint8_t underlyings = cfg_.underlying.count;
+    if (const int u = cfg_.underlying.place(inst); u >= 0) {
+      // A base the wildcard made an underlying of: the risk check's plan follows.
+      if (cfg_.underlying.count != underlyings &&
+          risk_.add_underlying(cfg_.underlying.max_net[static_cast<std::size_t>(u)]) != u) {
+        FASTMM_LOG_ERROR("{}: the risk check has no room for underlying {}",
+                         inst.symbol.view(),
+                         cfg_.underlying.names[static_cast<std::size_t>(u)].view());
+      } else {
+        cfg_.underlying.add(id, static_cast<std::size_t>(u));
+        risk_.add_underlying_member(id, static_cast<std::size_t>(u));
+      }
     }
     if (homes_on_ && cfg_.pools.pooled(inst.venue)) {
       const bool swept_sells = !cfg_.homes.of(inst.venue).homes() &&
