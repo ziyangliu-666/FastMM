@@ -86,6 +86,7 @@ The log reads `venue <id> kill switch engaged (<reason>, flags=0x2)`, then `<n> 
 - Market data lost or stale: the engine pulls that venue's quotes and requotes once the book is valid again.
 - Order channel lost: with `cancel_on_order_channel_loss = true`, the default, the connector cancels over REST, reconnects with backoff and reconciles. Repeated authentication failure ends in `VenueFatal`.
 - A venue rejecting one order: counted per reason ([Troubleshooting](troubleshooting.md#orders-and-reconciliation)).
+- The [sentinel](run-a-sentinel.md)'s lease lost: the engine pulls its quotes and cancels its orders, and quotes again once the lease is granted.
 
 ## After a kill the engine trips itself
 
@@ -208,6 +209,8 @@ fastmm-live: exit code 0
 | `cancel_all FAILED` | at least one venue's cancel-all failed; the exit code is 5 whatever stopped the session ([Exit codes](../../reference/cli.md#exit-codes)) |
 
 ## When cancel_all failed
+
+With a [sentinel](run-a-sentinel.md), a session whose cancel-all failed does not release its lease, so the sentinel cancels on every account after its grace.
 
 1. Cancel the open orders on the venue's website or app.
 2. Find the cause in the ERROR lines before the shutdown line:

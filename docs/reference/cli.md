@@ -156,6 +156,54 @@ Exit codes:
 ```
 <!-- END cli-help -->
 
+## fastmm-sentinel
+
+Holds the leases of `fastmm-live` sessions on other hosts and cancels every order of a session's accounts when its lease runs out ([Run a sentinel](../how-to/operations/run-a-sentinel.md)).
+
+<!-- BEGIN cli-help fastmm-sentinel -->
+```text
+Cancels the orders of fastmm-live sessions whose lease has run out.
+
+usage: fastmm-sentinel [OPTIONS]
+
+OPTIONS:
+  -h, --help                  print this help and exit
+  --version                   print the version and exit
+  --config <file>             a session to guard (repeatable; at least one)
+  --listen <host:port>        UDP address the sessions renew at (default 0.0.0.0:7400)
+  --grace-ms <ms>             wait this long after a lease before the first cancel, ms
+                              (default 500)
+  --repeat-ms <ms>            cancel again this often, ms (default 1000)
+  --repeat-for-s <s>          and for this long after the lease ran out, s; 0: until renewed
+                              (default 30)
+  --venue <name>              cancel on this venue only (repeatable; default: every one)
+  --log <path>                write the log to a file (warnings are mirrored to stderr)
+  --allow-inline-secrets      accept literal API secrets in the config files
+  --check                     load the configurations and the venues' reference data, print
+                              what would be guarded and exit
+
+Each --config is a session to guard, the same file its fastmm-live reads: [engine]
+name and sentinel_key, [venues.*] and [[instruments]]. The API keys come from the
+environment here, as there: give this host keys of the same accounts with trading
+permission, bound to its own address. A venue with public_only = true is left out.
+
+A session renews its lease every quarter of [engine] sentinel_lease_ms. When no renewal
+has come for the lease plus --grace-ms, every venue of the session cancels all its
+orders (the kill switch's cancel-all, each venue on a thread of its own), and again
+every --repeat-ms for --repeat-for-s or until a renewal comes back. A session that
+stops cleanly releases its lease: no cancel. The session stops quoting on its own when
+it cannot renew, at least --grace-ms before this cancels.
+
+SIGINT/SIGTERM stops the sentinel; it cancels nothing on the way out.
+
+Exit codes:
+  0  stopped by SIGINT/SIGTERM, or --check passed
+  2  bad command line, or a venue has no API keys
+  3  bad config, or the address cannot be bound
+  4  venue reference data failed to load
+```
+<!-- END cli-help -->
+
 ## fastmm-backtest
 
 Backtests a registered strategy on synthetic data, a journal, a CSV file or a public archive ([Market-data sources](data-sources.md)).
