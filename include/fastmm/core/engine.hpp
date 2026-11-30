@@ -139,6 +139,7 @@ struct EngineStats {
   std::uint64_t crossed_pulls = 0;
   std::uint64_t unknown_order_cancels = 0;
   std::uint64_t unknown_orders_kept = 0;  // not FastMM's, left alone ([engine] cancel_unknown)
+  std::uint64_t orders_adopted = 0;       // an earlier session's, taken over (adopt_venues)
   std::uint64_t kills = 0;                // global kill switch trips
   std::uint64_t venue_kills = 0;  // per-venue kill switch trips (ControlCommand::TripVenueKill)
   std::uint64_t unconverted_fees = 0;    // fills whose commission asset is neither base nor quote
@@ -304,6 +305,9 @@ class Engine {
           awaiting_ |= venue_mask(v);
       }
     }
+    // An earlier session's orders are adopted only before this one has sent anything there.
+    adopting_ = awaiting_ & cfg.adopt_venues;
+    if (awaiting_ == 0) succession_.store(kSuccessionSettled, std::memory_order_relaxed);
     ro_session_ = cfg.reduce_only;
     ro_venues_ = cfg.reduce_only_venues;
     refresh_reduce_only();
@@ -537,8 +541,11 @@ class Engine {
   // switch engaged the turn also publishes how many orders are still open (killed_open_orders).
   FASTMM_FORCE_INLINE void beat() noexcept {
     beat_.store(beat_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
-    if (FASTMM_UNLIKELY(risk_.killed()))
-      killed_open_.store(oms_.open_count(), std::memory_order_relaxed);
+    if (FASTMM_UNLIKELY(risk_.killed() || handed_over_)) publish_open();
+  }
+  FASTMM_NOINLINE void publish_open() noexcept {
+    if (risk_.killed()) killed_open_.store(oms_.open_count(), std::memory_order_relaxed);
+    if (handed_over_) handover_settling_.store(settling_orders(), std::memory_order_relaxed);
   }
   void stop() noexcept {
     stop_.store(true, std::memory_order_release);
@@ -679,6 +686,21 @@ class Engine {
   [[nodiscard]] std::uint32_t killed_open_orders() const noexcept {
     return killed_open_.load(std::memory_order_relaxed);
   }
+  // After ControlCommand::HandOver: the orders not settled yet as of the engine's last turn, those
+  // still waiting for an ack (a new order, a cancel, a replace) and every open one on a venue whose
+  // orders do not stay; kUnknownOpenOrders before the engine has turned handed over. A session
+  // that hands its orders over waits for 0. Any thread.
+  [[nodiscard]] std::uint32_t handover_settling() const noexcept {
+    return handover_settling_.load(std::memory_order_relaxed);
+  }
+  // Where the session stands with the orders an earlier one left resting: kSuccessionSettled once
+  // every venue's first reconciliation has ended (each such order was adopted or cancelled by
+  // then), and the number adopted in the low 32 bits. Any thread.
+  [[nodiscard]] std::uint64_t succession() const noexcept {
+    return succession_.load(std::memory_order_relaxed);
+  }
+  // The session has handed its orders to a successor (ControlCommand::HandOver).
+  [[nodiscard]] bool handed_over() const noexcept { return handed_over_; }
   [[nodiscard]] bool quoting_enabled() const noexcept {
     return quoting_enabled_ && !lease_lost_ && !reconciling() && !params_stale_ && !risk_.killed();
   }
@@ -1197,6 +1219,7 @@ class Engine {
     return r;
   }
   Result<void, RejectReason> replace_order(ClientOrderId id, Price px, Qty qty) noexcept {
+    if (FASTMM_UNLIKELY(awaiting_ != 0)) return fail(RejectReason::NotReconciled);
     enter_api();
     const Handle<Order> h = oms_.find(id);
     if (!h.valid()) return fail(RejectReason::UnknownOrder);
@@ -3361,7 +3384,53 @@ class Engine {
       case ControlCommand::Lease:
         set_lease(c.arg != 0);
         break;
+      case ControlCommand::HandOver:
+        hand_over(static_cast<std::uint32_t>(c.arg));
+        break;
     }
+  }
+
+  // ControlCommand::HandOver. Nothing new is sent from here: a new order or a replace is refused
+  // as before the first reconciliation (awaiting_ covers every venue again, and no reconciliation
+  // ends it), the strategy's quotes are ignored, and each instrument whose accounts all keep their
+  // orders has its quotes held where they rest. The other instruments' quotes are pulled and every
+  // working order on a venue that does not keep its orders is cancelled. Cancels still go out (a
+  // hazard's or a window's pull): the successor's reconciliation sees what rests when it looks.
+  FASTMM_NOINLINE void hand_over(std::uint32_t kept) noexcept {
+    if (handed_over_) return;
+    handed_over_ = true;
+    handover_kept_ = kept;
+    awaiting_ = ~0U;
+    enter_api();
+    Placer place{this};
+    for (const Instrument& inst : instruments_) {
+      bool keeps = true;
+      for (const VenueId v : cfg_.pools.members(inst.venue))
+        keeps = keeps && (kept & venue_mask(v)) != 0;
+      if (keeps) {
+        quotes_.pause_quotes(inst.id);
+      } else {
+        quotes_.pull_quotes(inst, oms_, place);
+      }
+    }
+    StaticVector<Handle<Order>, kMaxOpenOrders> handles;
+    oms_.for_each_open_order([&](Handle<Order> h, const Order& o) {
+      if ((kept & venue_mask(o.venue)) == 0 && o.is_working())
+        static_cast<void>(handles.push_back(h));
+    });
+    for (Handle<Order> h : handles) static_cast<void>(submit_cancel(h));
+    flush_out();
+    FASTMM_LOG_WARN("handing over: {} open order(s) stay for the successor, {} cancelled",
+                    oms_.open_count() - static_cast<std::uint32_t>(handles.size()),
+                    handles.size());
+    publish_open();
+  }
+  [[nodiscard]] std::uint32_t settling_orders() const noexcept {
+    std::uint32_t n = 0;
+    oms_.for_each_open_order([&](Handle<Order>, const Order& o) {
+      if (is_pending(o.state) || (handover_kept_ & venue_mask(o.venue)) == 0) ++n;
+    });
+    return n;
   }
 
   // ControlCommand::Lease. Lost: what the sentinel is about to cancel is cancelled here first, the
@@ -3549,6 +3618,7 @@ class Engine {
         break;
       }
       case ReconcileMsg::Kind::OpenOrder: {
+        if (FASTMM_UNLIKELY((adopting_ & venue_mask(m.hdr.venue)) != 0) && adopt_order(m)) break;
         const OmsUpdate u = oms_.reconcile_open_order(m);
         after_oms_update(u, m.hdr);
         break;
@@ -3565,12 +3635,22 @@ class Engine {
         // their slots too.
         oms_.reconcile_end([&](const OmsUpdate& u) { after_oms_update(u, m.hdr); }, m.hdr.venue);
         reconciling_ &= ~venue_mask(m.hdr.venue);
+        if (FASTMM_UNLIKELY(handed_over_)) break;  // nothing is sent again
+        if (FASTMM_UNLIKELY((adopting_ & venue_mask(m.hdr.venue)) != 0)) {
+          adopting_ &= ~venue_mask(m.hdr.venue);
+          FASTMM_LOG_INFO("{}: {} order(s) an earlier session left resting adopted so far",
+                          venue_name(m.hdr.venue),
+                          stats_.orders_adopted);
+        }
         if ((awaiting_ & venue_mask(m.hdr.venue)) != 0) {
           awaiting_ &= ~venue_mask(m.hdr.venue);
-          if (awaiting_ == 0)
+          if (awaiting_ == 0) {
             FASTMM_LOG_INFO(
                 "every venue has reconciled its orders and executions since the start; orders "
                 "are sent from now on");
+            succession_.store(kSuccessionSettled | stats_.orders_adopted,
+                              std::memory_order_relaxed);
+          }
         }
         if (reconciling()) break;  // another venue's is still in progress
         resume_quotes();
@@ -3588,6 +3668,10 @@ class Engine {
     for (const Instrument& inst : instruments_) {
       if (!quotes_.resumable(inst.id)) {
         static_cast<void>(quotes_.resume(inst, oms_, now, place));  // ends the pause only
+        // Adopted orders wait for the strategy's next quotes, where it may quote now.
+        if (FASTMM_UNLIKELY(stats_.orders_adopted != 0) && oms_.open_count(inst.id) != 0 &&
+            !quoting_enabled(inst.id))
+          quotes_.pull_quotes(inst, oms_, place);
         continue;
       }
       if (quoting_enabled(inst.id) && books_[inst.id.value].is_valid()) {
@@ -5940,6 +6024,31 @@ class Engine {
     return id.valid() && epoch != 0 && epoch <= cfg_.session_epoch;
   }
 
+  // A reconciliation of a venue being adopted (adopting_) reports an order the OMS does not know:
+  // one with a client order id of an earlier epoch of this engine, on an instrument it trades, is
+  // taken over (Oms::adopt) and joins its side's quote ladder; an order the ladder has no level
+  // for is cancelled. False: not such an order, it goes the way of any unknown one.
+  FASTMM_NOINLINE bool adopt_order(const ReconcileMsg& m) noexcept {
+    const ClientOrderId id = m.cl_ord_id;
+    if (!own_order_id(id) || cl_ord_id_epoch(id) >= cfg_.session_epoch) return false;
+    if (!instruments_.contains(m.hdr.instrument) || not_trading_[m.hdr.instrument.value])
+      return false;
+    if (oms_.classify(id) != OrderClass::Unknown) return false;
+    OmsUpdate u = oms_.adopt(m, 0, now_);
+    if (!u.changed) return false;
+    ++stats_.orders_adopted;
+    const Handle<Order> spare = quotes_.adopt(m.hdr.instrument, u.handle, oms_);
+    u.order = oms_.get(u.handle);
+    after_oms_update(u, m.hdr);
+    if (spare.valid()) {
+      FASTMM_LOG_WARN("adopted order {} has no quote level left: cancelling it",
+                      encode_cl_ord_id(oms_.get(spare).cl_ord_id));
+      static_cast<void>(submit_cancel(spare));
+      flush_out();
+    }
+    return true;
+  }
+
   void cancel_unknown(const EventHeader& h, const OmsUpdate&) noexcept {
     // Never leave an unknown live order at the venue (5.8). We do not have an OMS record,
     // so send a bare cancel keyed by the venue's ids from the message. With [engine]
@@ -6766,6 +6875,8 @@ class Engine {
   // heartbeat(): on a line of its own, which the watching thread reads now and then.
   alignas(kCacheLine) std::atomic<std::uint64_t> beat_{0};
   std::atomic<std::uint32_t> killed_open_{kUnknownOpenOrders};
+  std::atomic<std::uint32_t> handover_settling_{kUnknownOpenOrders};
+  std::atomic<std::uint64_t> succession_{0};
   alignas(kCacheLine) std::byte out_storage_[kOutBatch * kOutSlotBytes] = {};
   StaticVector<const EventHeader*, kOutBatch> out_batch_;
 
@@ -6804,8 +6915,13 @@ class Engine {
   // The reconciliation in progress was preceded by a complete execution replay, so what it reports
   // is the venue's own and nothing in it has to be estimated (ReconcileMsg::kExecutionsExact).
   bool reconcile_exact_ = false;
-  bool params_stale_;                  // max_param_age passed, or no ParamUpdate yet
-  bool lease_lost_ = false;            // ControlCommand::Lease: the sentinel's lease is not held
+  bool params_stale_;        // max_param_age passed, or no ParamUpdate yet
+  bool lease_lost_ = false;  // ControlCommand::Lease: the sentinel's lease is not held
+  // Bit per venue whose first reconciliation adopts an earlier session's orders (adopt_venues).
+  std::uint32_t adopting_ = 0;
+  // ControlCommand::HandOver: the session handed its orders over; the venues whose orders stay.
+  bool handed_over_ = false;
+  std::uint32_t handover_kept_ = 0;
   bool param_deadline_armed_ = false;  // param_deadline_ applies (max_param_age set, fresh)
   Timestamp param_deadline_{};
   TimerId param_timer_{};            // the engine's one-shot max_param_age timer

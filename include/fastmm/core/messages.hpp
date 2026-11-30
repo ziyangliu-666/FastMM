@@ -682,7 +682,12 @@ struct ReconcileMsg {
   Kind kind;
   Side side;
   OrderState state;
-  std::uint8_t pad0_[5];
+  // Kind::OpenOrder: the order's type and time in force as the venue reports them, for an order the
+  // engine adopts ([engine] succession = "adopt"); Limit and Gtc from a connector that does not
+  // say.
+  OrderType type;
+  TimeInForce tif;
+  std::uint8_t pad0_[3];
   ClientOrderId cl_ord_id;
   VenueOrderId venue_order_id;
   std::uint8_t pad1_[7];

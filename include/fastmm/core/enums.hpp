@@ -560,6 +560,12 @@ enum class ControlCommand : std::uint8_t {
   // sentinel is about to do; held again: quoting may resume. fastmm-live sends a lost before the
   // engine starts, so nothing is quoted before the first grant.
   Lease = 21,
+  // The session hands its resting orders to a successor (fastmm-live, a `handoff keep` on the
+  // control socket; arg: bit per venue whose orders stay): nothing new is sent from here (no order,
+  // no replace, no quote), the quotes are held where they rest, and on every other venue they are
+  // pulled and the working orders cancelled. The successor adopts what rests at its first
+  // reconciliation (EngineConfig::adopt_venues).
+  HandOver = 22,
 };
 [[nodiscard]] constexpr std::string_view to_string(ControlCommand c) noexcept {
   switch (c) {
@@ -607,6 +613,8 @@ enum class ControlCommand : std::uint8_t {
       return "MdDemand";
     case ControlCommand::Lease:
       return "Lease";
+    case ControlCommand::HandOver:
+      return "HandOver";
   }
   return "?";
 }

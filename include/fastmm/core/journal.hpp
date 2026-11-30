@@ -114,7 +114,7 @@ struct JournalFileHeader {
   std::uint32_t meta_crc32c;         // of the metadata text
   // ---- zero in older files ----
   std::uint32_t await_reconcile;  // EngineConfig::await_reconcile (kHeaderSession)
-  std::uint32_t reserved_pad;
+  std::uint32_t adopt_venues;     // EngineConfig::adopt_venues (kHeaderSession; zero before it)
   // The engine clock at the end of the previous part, which the first kEngineTime delta of this
   // one continues from (kHeaderEngineClock).
   std::int64_t engine_clock_ns;
@@ -323,6 +323,7 @@ struct JournalSessionInfo {
   bool quoting_enabled = true;
   std::uint64_t replace_venues = 0;     // bit v: venue v used cancel-replace
   std::uint32_t await_reconcile = 0;    // EngineConfig::await_reconcile
+  std::uint32_t adopt_venues = 0;       // EngineConfig::adopt_venues
   bool own_in_feed = false;             // kHeaderOwnInFeed
   std::string_view config_toml;         // effective configuration (Config::effective_toml())
   const ParamSchema* params = nullptr;  // the strategy's parameter schema (v3 parameter table)

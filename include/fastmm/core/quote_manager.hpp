@@ -572,6 +572,48 @@ class QuoteManager {
                /*deferred=*/true);
   }
 
+  // An order the session took over from the one before it (Oms::adopt): it joins its side's ladder
+  // at the level its price ranks at among the side's orders, the one closest to the touch at level
+  // 0, so the next desired quotes keep each order whose level still asks for about its price. The
+  // levels are renumbered (the orders' user_tag with them). Only for an instrument whose ladder
+  // holds adopted orders alone: the venue's first reconciliation, before the session sends
+  // anything. Returns the order the ladder has no level for (invalid: none) for the caller to
+  // cancel.
+  Handle<Order> adopt(InstrumentId id, Handle<Order> h, Oms& oms) noexcept {
+    InstState& st = state_[id.value];
+    const Side side = oms.get(h).side;
+    const auto s = static_cast<std::size_t>(side);
+    std::array<Handle<Order>, kMaxQuoteLevels + 1> ladder{};
+    std::uint32_t n = 0;
+    for (const Slot& slot : st.slots[s]) {
+      if (slot.handle.valid() && oms.is_live(slot.handle) && slot.handle.idx != h.idx)
+        ladder[n++] = slot.handle;
+    }
+    ladder[n++] = h;
+    const auto closer = [&](Handle<Order> a, Handle<Order> b) {
+      const Price pa = oms.get(a).price;
+      const Price pb = oms.get(b).price;
+      return side == Side::Buy ? pa > pb : pa < pb;
+    };
+    std::stable_sort(ladder.begin(), ladder.begin() + n, closer);
+    Handle<Order> spare{};
+    if (n > kMaxQuoteLevels) {
+      spare = ladder[--n];
+      oms.get(spare).user_tag = 0;
+    }
+    for (std::uint32_t lvl = 0; lvl < kMaxQuoteLevels; ++lvl) {
+      Slot& slot = st.slots[s][lvl];
+      slot = Slot{};
+      if (lvl >= n) continue;
+      Order& o = oms.get(ladder[lvl]);
+      o.user_tag = make_tag(side, lvl);
+      slot.handle = ladder[lvl];
+      slot.cl_ord_id = o.cl_ord_id;
+    }
+    st.used[s] = n;
+    return spare;
+  }
+
   [[nodiscard]] Handle<Order> slot_handle(InstrumentId id,
                                           Side s,
                                           std::uint32_t level) const noexcept {

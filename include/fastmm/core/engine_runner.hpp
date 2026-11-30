@@ -232,6 +232,9 @@ using InlinePollFn = std::size_t (*)(void* ctx) noexcept;
 
 // IEngineRunner::killed_open_orders() before the engine has turned with the kill switch engaged.
 inline constexpr std::uint32_t kUnknownOpenOrders = 0xFFFF'FFFFU;
+// IEngineRunner::succession(): every venue's first reconciliation has ended; the low 32 bits count
+// the orders of earlier sessions adopted.
+inline constexpr std::uint64_t kSuccessionSettled = std::uint64_t{1} << 63;
 
 class IEngineRunner {
  public:
@@ -254,6 +257,12 @@ class IEngineRunner {
   [[nodiscard]] virtual std::uint32_t killed_open_orders() const noexcept {
     return kUnknownOpenOrders;
   }
+  // Engine::handover_settling() and Engine::succession(); kUnknownOpenOrders and 0 for a runner
+  // without them.
+  [[nodiscard]] virtual std::uint32_t handover_settling() const noexcept {
+    return kUnknownOpenOrders;
+  }
+  [[nodiscard]] virtual std::uint64_t succession() const noexcept { return 0; }
   [[nodiscard]] virtual std::string_view strategy_name() const = 0;
   // The strategy's state taken since the last call (every EngineConfig::state_interval and at the
   // end), to be written to EngineConfig::state_file; false: none, or the strategy keeps no state.
@@ -302,6 +311,10 @@ class EngineRunner final : public IEngineRunner {
   [[nodiscard]] std::uint32_t killed_open_orders() const noexcept override {
     return engine_->killed_open_orders();
   }
+  [[nodiscard]] std::uint32_t handover_settling() const noexcept override {
+    return engine_->handover_settling();
+  }
+  [[nodiscard]] std::uint64_t succession() const noexcept override { return engine_->succession(); }
   [[nodiscard]] std::string_view strategy_name() const override { return Strategy::name(); }
   bool take_strategy_state(std::string& out) override { return engine_->take_strategy_state(out); }
   void stage_strategy_state(std::string bytes) override {
