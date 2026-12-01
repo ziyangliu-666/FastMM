@@ -1700,6 +1700,20 @@ void BinanceVenue::on_open_orders(std::uint64_t generation,
         if (const auto p = parse_price(o.price)) m.price = *p;
         if (const auto q = parse_qty(o.orig_qty)) m.orig_qty = *q;
         if (const auto q = parse_qty(o.executed_qty)) m.cum_qty = *q;
+        m.type = o.type == "LIMIT_MAKER" ? OrderType::PostOnly
+                 : o.type == "MARKET"    ? OrderType::Market
+                                         : OrderType::Limit;
+        m.tif = o.tif == "IOC"   ? TimeInForce::Ioc
+                : o.tif == "FOK" ? TimeInForce::Fok
+                                 : TimeInForce::Gtc;
+        // An order this process did not send (an earlier session's, which the engine may adopt):
+        // a replace needs what its New would have left here. sent_seq 0: the next snapshot that
+        // does not name it drops it.
+        if (m.cl_ord_id.valid() && shadows_.find(m.cl_ord_id) == nullptr) {
+          OrderShadow s{m.side, m.type, m.tif, inst, m.price, m.orig_qty};
+          if (shadows_.assign(m.cl_ord_id, s) == nullptr)
+            shadow_overflow_.refused(cfg_.name, shadows_.size());
+        }
       });
   if (st != ParseStatus::Ok)
     FASTMM_LOG_WARN("{}: open orders reply could not be parsed", cfg_.name);
