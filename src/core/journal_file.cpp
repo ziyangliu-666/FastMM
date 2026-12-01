@@ -820,7 +820,7 @@ const EventHeader* JournalReader::next() noexcept {
     cur_block_ += sizeof(JournalBlockHeader) + b->byte_len;
     cur_off_ = 0;
   }
-  return nullptr;
+  return FASTMM_UNLIKELY(pull_ != nullptr) ? pull_(pull_ctx_) : nullptr;
 }
 
 }  // namespace fastmm

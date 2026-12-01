@@ -272,6 +272,9 @@ class IEngineRunner {
   // state file, read once it holds the instance lock). Any thread, before the message is pushed.
   // NOLINTNEXTLINE(performance-unnecessary-value-param): by value, an override keeps it
   virtual void stage_strategy_state(std::string /*bytes*/) {}
+  // The strategy's state() as it is now, on the thread that steps the engine, between events (a
+  // replay that follows a journal, at its end). False: the strategy keeps no state, or gave none.
+  virtual bool snapshot_strategy_state(std::string& /*out*/) { return false; }
   // The strategy keeps state (strategies/hooks.hpp KeepsState), and the version of its layout.
   [[nodiscard]] virtual bool keeps_state() const noexcept { return false; }
   [[nodiscard]] virtual std::uint32_t strategy_state_version() const noexcept { return 0; }
@@ -317,6 +320,9 @@ class EngineRunner final : public IEngineRunner {
   [[nodiscard]] std::uint64_t succession() const noexcept override { return engine_->succession(); }
   [[nodiscard]] std::string_view strategy_name() const override { return Strategy::name(); }
   bool take_strategy_state(std::string& out) override { return engine_->take_strategy_state(out); }
+  bool snapshot_strategy_state(std::string& out) override {
+    return engine_->snapshot_strategy_state(out);
+  }
   void stage_strategy_state(std::string bytes) override {
     engine_->stage_strategy_state(std::move(bytes));
   }

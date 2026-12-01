@@ -862,6 +862,19 @@ class Engine {
       staged_state_ = std::move(bytes);
     }
   }
+  // The strategy's state() now. The engine thread, between events: a replay that follows a journal
+  // takes it at the journal's end (backtest/journal_follower.hpp). False: the strategy keeps no
+  // state, or gave no bytes.
+  bool snapshot_strategy_state(std::string& out) {
+    if constexpr (!KeepsState<Strategy>) {
+      return false;
+    } else {
+      const std::string_view bytes = strategy_.state();
+      if (bytes.empty()) return false;
+      out.assign(bytes.data(), bytes.size());
+      return true;
+    }
+  }
   [[nodiscard]] std::uint64_t state_captures() const noexcept { return state_captures_; }
   [[nodiscard]] bool state_restored() const noexcept { return state_restored_; }
 
