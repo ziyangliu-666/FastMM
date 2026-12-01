@@ -235,6 +235,7 @@ ReplayResult replay_impl(const std::string& path,
     deps.engine.quoting_enabled = header.quoting_enabled != 0;
     deps.engine.rng_seed = header.rng_seed;
     deps.engine.await_reconcile = header.await_reconcile;
+    deps.engine.adopt_venues = header.adopt_venues;
   }
   deps.instruments = &instruments;
   deps.params = cfg.params;

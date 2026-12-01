@@ -121,6 +121,7 @@ JournalFileWriter::JournalFileWriter(MsgRing& ring,
     h.quoting_enabled = info.quoting_enabled ? 1 : 0;
     h.replace_venues = info.replace_venues;
     h.await_reconcile = info.await_reconcile;
+    h.adopt_venues = info.adopt_venues;
   }
   if (info.own_in_feed) h.header_flags |= kHeaderOwnInFeed;
   h.config_bytes = static_cast<std::uint32_t>(config_bytes);
