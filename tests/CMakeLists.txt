@@ -191,6 +191,12 @@ if(FASTMM_BUILD_NET)
         FASTMM_CTL_EXE="$<TARGET_FILE:fastmm-ctl>")
       add_dependencies(fastmm_integration_tests fastmm-top fastmm-ctl)
     endif()
+    # sentinel_test.cpp kills fastmm-live sessions guarded by a fastmm-sentinel.
+    if(TARGET fastmm_integration_tests AND TARGET fastmm-live AND TARGET fastmm-sentinel)
+      target_compile_definitions(fastmm_integration_tests PRIVATE
+        FASTMM_SENTINEL_EXE="$<TARGET_FILE:fastmm-sentinel>")
+      add_dependencies(fastmm_integration_tests fastmm-sentinel fastmm-live)
+    endif()
     # shadow_test.cpp follows whole fastmm-live sessions with a fastmm-shadow.
     if(TARGET fastmm_integration_tests AND TARGET fastmm-live AND TARGET fastmm-shadow)
       target_compile_definitions(fastmm_integration_tests PRIVATE

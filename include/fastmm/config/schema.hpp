@@ -164,6 +164,26 @@ inline constexpr KeySpec kConfigSchema[] = {
      "strategy hook that never returns) is given up: every venue cancels all its orders and the "
      "process exits with code 5, ms; 0 = never (default 10000)"},
     {"engine",
+     "sentinel",
+     KeyType::String,
+     false,
+     "fastmm-live: the fastmm-sentinel on another host that holds this session's lease and cancels "
+     "its orders when the lease runs out, \"host:port\" (UDP); the session quotes only while it "
+     "holds the lease (default: none)"},
+    {"engine",
+     "sentinel_lease_ms",
+     KeyType::Int,
+     false,
+     "the sentinel's lease, renewed every quarter of it; the session stops quoting and cancels its "
+     "orders when it runs out, the sentinel cancels them its grace later, ms, 50 to 60000 "
+     "(default 1000)"},
+    {"engine",
+     "sentinel_key",
+     KeyType::String,
+     false,
+     "the HMAC-SHA256 key of the lease datagrams, the same on the sentinel, as \"${VAR}\" "
+     "(default: none, for a private network only)"},
+    {"engine",
      "ack_timeout_ms",
      KeyType::Int,
      false,
