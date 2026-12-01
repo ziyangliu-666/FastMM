@@ -47,6 +47,11 @@ All notable changes are recorded here (Keep a Changelog format).
 - venues: Binance Spot and USD-M unsubscribe and subscribe an instrument's streams on open connections and md copies.
 - live: the venue status line reports the market-data bytes received, and each md copy its own.
 - tools: `journal_dump.py` names `MdDemand` and the engine's window and md demand timers.
+- apps: `fastmm-sentinel` on a second host cancels a session's orders when its lease runs out.
+- live: `[engine] sentinel`, `sentinel_lease_ms` and `sentinel_key` make a session renew a lease over UDP.
+- core: a session quotes only while it holds its sentinel's lease; losing it pulls quotes and cancels orders.
+- live: a clean stop releases the lease; a failed cancel-all leaves it to the sentinel's sweep.
+- tools: `journal_dump.py` names the `Lease` control.
 
 ### Changed
 - core: the engine keeps its own copy of the instrument table.

@@ -183,6 +183,7 @@ nav:
               - how-to/operations/sweep-pieces.md
               - how-to/operations/run-behind-a-gateway.md
               - how-to/operations/hand-over-a-session.md
+              - how-to/operations/run-a-sentinel.md
               - how-to/operations/kill-switch-and-shutdown.md
               - how-to/operations/monitor-with-fastmm-top.md
               - how-to/operations/troubleshooting.md
