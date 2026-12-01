@@ -185,6 +185,8 @@ Ignore events for client ids that are not FastMM's. For balances, pass the instr
 
 The engine pauses quoting from `Begin` to `End` and cancels live orders it does not know.
 
+To let a session adopt the orders an earlier one left (`[engine] succession = "adopt"`), set `caps.adopt_orders`. That says two things the core cannot check: `disconnect()` at a requested shutdown leaves the account's orders resting (no cancel-on-disconnect, no `cancel_on_order_channel_loss` sweep), and a cancel or replace of an order the connector knows only from a snapshot works. Fill each `OpenOrder`'s `side`, `price`, `orig_qty`, `cum_qty`, `type` and `tif`, and keep whatever per-order record a replace needs (Binance Spot adds an `OrderShadow` for an id it has none for).
+
 | When | Reconcile |
 |---|---|
 | first connect of the private channel | with an empty watermark, to sweep orders a dead process left |
@@ -261,7 +263,7 @@ Then add two lines to `src/venues/registry.cpp`: a declaration of `register_foo_
 | `aliases` | other `kind` values (`binance_spot` answers to `binance` and `sim`) |
 | `summary` | one line for the connector table in [Configuration](../../reference/configuration.md#connectors) |
 | `keys` | the section keys the venue owns beyond the generic ones |
-| `caps` | `credentials`, `market_data_keys`, `order_entry`, `replace`, `positions`, `position_snapshot`, `polls`, `executions` |
+| `caps` | `credentials`, `market_data_keys`, `order_entry`, `replace`, `positions`, `position_snapshot`, `polls`, `executions`, `adopt_orders` |
 | `make` | the factory, called after the keys are validated |
 
 The core reads `caps` instead of testing `kind`. For example, `credentials = false` is why `nasdaq_itch` is never asked for a key, and `executions = true` lets a restart restore the position. `caps` says what the connector can do; `Venue::caps()` says what this instance does, given a dry run or missing credentials.

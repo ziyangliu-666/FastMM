@@ -50,7 +50,8 @@ constexpr const char* kFooter =
     "fastmm-ctl talks to the control socket: pull, resume, param, limits, flatten,\n"
     "kill, unkill, stop, handoff, log-reopen and status.\n"
     "With [engine] instance_lock = true (implied by --standby and --takeover) one process\n"
-    "of an engine name trades at a time; `handoff` stops the holder for the successor.\n"
+    "of an engine name trades at a time; `handoff` stops the holder for the successor,\n"
+    "and with [engine] succession = \"adopt\" the holder's orders stay for it to adopt.\n"
     "A kill switch the engine trips itself ([risk] max_loss, a full ring, every venue\n"
     "killed) does the same and exits with code 6, unless [engine] on_kill = \"stay\".\n"
     "A max_loss trip is latched in [engine] kill_file: the next start refuses to trade\n"
@@ -143,8 +144,8 @@ int live(int argc, char** argv, std::span<const StrategyModule> modules) {
   app.add_flag("--takeover",
                opts.takeover,
                "--standby, and ask the process holding the lock to hand over (control socket "
-               "`handoff`); exit 8 if it refuses or keeps the lock past [engine] "
-               "handoff_timeout_ms");
+               "`handoff`, `handoff keep` with [engine] succession = \"adopt\"); exit 8 if it "
+               "refuses or keeps the lock past [engine] handoff_timeout_ms");
   app.add_option("--log", log_path, "write the log to a file (warnings are mirrored to stderr)")
       ->option_text("<path>");
   app.add_flag(

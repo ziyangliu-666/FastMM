@@ -189,7 +189,7 @@ The trading keys need no transfer permission. The sub-account endpoints (`subToS
 
 ## Dead man's switch
 
-Binance Spot has none: the REST, WebSocket and FIX APIs have no countdown, session auto-cancel or cancel-on-disconnect. The FIX `News` countdown counts down to a maintenance logout and touches no orders. Orders a dead process left resting are cancelled by the next session's start-up sweep.
+Binance Spot has none: the REST, WebSocket and FIX APIs have no countdown, session auto-cancel or cancel-on-disconnect. The FIX `News` countdown counts down to a maintenance logout and touches no orders. Orders a dead process left resting are cancelled by the next session's start-up sweep, or adopted by it with `[engine] succession = "adopt"`: closing the connections cancels nothing, and an order the open-order snapshot reports gets the connector's record of it, so the next session can replace it ([Keep the orders resting](../../how-to/operations/hand-over-a-session.md#keep-the-orders-resting)).
 
 ## Rate limits
 

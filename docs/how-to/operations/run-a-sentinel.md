@@ -10,6 +10,7 @@ The session holds a lease from `fastmm-sentinel` and renews it over UDP every qu
 | Lease runs out (sentinel or network gone) | pulls quotes, cancels its orders, keeps running; quotes again on the next grant | cancels on every account the grace later, then every `--repeat-ms` for `--repeat-for-s` |
 | Session killed or host down | gone | cancels the lease plus the grace after the last renewal |
 | Clean stop (`SIGTERM`, `fastmm-ctl stop`, a handoff) | cancels, then releases the lease | goes idle, cancels nothing |
+| Handoff that keeps the orders (`handoff keep`) | renews until the successor has settled the orders or it cancelled them, then stops without a release | the successor's renewals carry the lease on; without them it cancels the lease plus the grace later |
 
 The session's lease is measured from the send time of each renewal, the sentinel's from its arrival, so the session always stops at least the grace before the sentinel cancels. A renewal that reaches the sentinel during its cancels is answered "pending", and the session quotes again only after they finish.
 

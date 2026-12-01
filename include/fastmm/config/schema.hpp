@@ -151,6 +151,19 @@ inline constexpr KeySpec kConfigSchema[] = {
      "fastmm-live --takeover: how long to wait for the running session to release the instance "
      "lock once it accepted the handoff, ms (default 75000)"},
     {"engine",
+     "succession",
+     KeyType::String,
+     false,
+     "fastmm-live, the orders resting at a handoff: cancel (the old session cancels them) | adopt "
+     "(--takeover asks it to leave them, and the new session adopts an earlier session's orders "
+     "at each venue's first reconciliation, on venues that can) (default cancel)"},
+    {"engine",
+     "succession_timeout_ms",
+     KeyType::Int,
+     false,
+     "fastmm-live: how long a session that left its orders to a successor waits for it to report "
+     "them settled before it cancels them itself, ms (default 10000)"},
+    {"engine",
      "markout_ms",
      KeyType::IntArray,
      false,

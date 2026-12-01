@@ -45,8 +45,9 @@ OPTIONS:
                               refused where the venues allow it, else before connecting;
                               trade once it is free
   --takeover                  --standby, and ask the process holding the lock to hand over
-                              (control socket `handoff`); exit 8 if it refuses or keeps the
-                              lock past [engine] handoff_timeout_ms
+                              (control socket `handoff`, `handoff keep` with [engine]
+                              succession = "adopt"); exit 8 if it refuses or keeps the lock
+                              past [engine] handoff_timeout_ms
   --log <path>                write the log to a file (warnings are mirrored to stderr)
   --allow-inline-secrets      accept literal API secrets in the config file
   --list-strategies           print the strategies this binary can run and exit
@@ -62,7 +63,8 @@ SIGUSR1 opens the log file again, for logrotate without copytruncate.
 fastmm-ctl talks to the control socket: pull, resume, param, limits, flatten,
 kill, unkill, stop, handoff, log-reopen and status.
 With [engine] instance_lock = true (implied by --standby and --takeover) one process
-of an engine name trades at a time; `handoff` stops the holder for the successor.
+of an engine name trades at a time; `handoff` stops the holder for the successor,
+and with [engine] succession = "adopt" the holder's orders stay for it to adopt.
 A kill switch the engine trips itself ([risk] max_loss, a full ring, every venue
 killed) does the same and exits with code 6, unless [engine] on_kill = "stay".
 A max_loss trip is latched in [engine] kill_file: the next start refuses to trade
@@ -641,8 +643,11 @@ commands (one per datagram; the reply starts with ok or error)
                                            orders cancelled; the position stays)
   unkill                                   clear it and quote again (SIGHUP)
   stop                                     shut the session down (SIGTERM)
-  handoff                                  shut down for the process waiting on the
-                                           instance lock (fastmm-live --standby)
+  handoff [keep]                           shut down for the process waiting on the
+                                           instance lock (fastmm-live --standby); keep:
+                                           leave the orders resting for it to adopt
+  succession                               the orders an earlier session left: settled
+                                           (adopted or cancelled) or still waiting
   log-reopen                               open the log file again (SIGUSR1)
   status                                   one line per topic
   help                                     this text
