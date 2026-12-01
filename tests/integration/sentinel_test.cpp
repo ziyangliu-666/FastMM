@@ -255,7 +255,7 @@ TEST_CASE("sentinel: over loopback the session's lease ends at least the grace b
   CHECK(t.first_sweep.load() - until <= 300 * kMs + 200 * kMs);
 }
 
-TEST_CASE("sentinel: a released lease is not swept; a wrong key is never granted") {
+TEST_CASE("sentinel: a released lease is not swept, and a wrong key is never granted") {
   LoopbackSentinel s(timing(100, 1000, 0), "", "127.0.0.1:0");
   auto c = client(s.address(), 100);
   c->start();
