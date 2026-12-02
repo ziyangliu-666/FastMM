@@ -27,6 +27,8 @@
 
 The routed `/public`, `/market` and `/private` paths replaced the plain `/ws` and `/stream` URLs, which Binance switched off on 2026-04-23.
 
+With `[engine] md_on_demand` an instrument the engine releases is unsubscribed on md, trades and every copy, its mark price stream included, and subscribed again when it is needed ([Market data on demand](../../how-to/operations/running-in-production.md#market-data-on-demand)).
+
 | Demo Trading | Host |
 |---|---|
 | REST | `https://demo-fapi.binance.com` |

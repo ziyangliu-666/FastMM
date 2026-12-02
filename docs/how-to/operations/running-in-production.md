@@ -203,7 +203,21 @@ md_copies = 2
 md_copy_cpus = [5, 6]   # copy 1 on core 5, copy 2 on core 6; the venue's thread keeps its own md connection
 ```
 
-When the session stops, each copy logs how many of its updates it delivered first: `binance_usdm: md copy 1: ... delivered 40210 of its 98311 updates first (40.9%)`. A copy that is never first adds nothing.
+When the session stops, each copy logs how many of its updates it delivered first: `binance_usdm: md copy 1: ... delivered 40210 of its 98311 updates first (40.9%)`. A copy that is never first adds nothing. The same line gives the bytes the copy received; the venue's status line gives its own connections' (`market data: ... MB received`).
+
+### Market data on demand
+
+A session configured with many instruments, of which the strategy quotes a few at a time, receives every instrument's depth, tickers and trades all day. On a cloud host that pays for its traffic, that is most of the bill: a session of 85 Binance Spot pairs (SBE) and their 85 USD-M perpetuals with four md copies received about 490 GB a day, 0.1 GB per spot pair at the median and 0.6 GB per perpetual, and each copy 89 GB of bookTickers. With `md_on_demand` the engine tells each venue which instruments it needs:
+
+```toml
+[engine]
+md_on_demand = true
+md_release_s = 60   # an instrument unneeded this long is released
+```
+
+An instrument is needed while the strategy wants it, while it has a position or working orders, and while the FX conversion prices with its book. Every instrument is wanted at the start; the strategy says which it does not want with `ctx.need_market_data(id, false)` ([Strategy API](../../reference/strategy-api.md)), and keeps wanting the ones it derives a fair value or a hedge from. Nothing is released before the first reconciliation, while the positions are not known.
+
+A released instrument's streams are unsubscribed on the open connections, md copies included, and the engine gets a `Disconnected` state for it (`reason_code` `0x4d44`): its book is empty. `ctx.need_market_data(id, true)`, or a position or order on it, asks for it again; the venue subscribes the streams and the book comes back with a depth snapshot, within a second or two. Every change is an `MdDemand` control in the journal, and the book's state follows from the market-data events after it, so a replay sends the same messages. Binance Spot and USD-M follow the demand; other connectors keep every stream, and `fastmm-gateway` ignores it, since its books serve every attached strategy.
 
 ### Venue addresses
 
