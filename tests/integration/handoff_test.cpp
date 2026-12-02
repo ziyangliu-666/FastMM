@@ -13,6 +13,7 @@
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <cstdlib>
 #include <fstream>
 #include <set>
 #include <string>
@@ -40,6 +41,25 @@ SessionFiles locked_config(const ServerFixture& fx, const std::string& stem) {
                  f.config + ".a.log",
                  f.config + ".b.log",
                  f.config + ".c.log"});
+  return f;
+}
+
+// locked_config with [engine] succession = "adopt" and the successor's deadline.
+SessionFiles adopting_config(const ServerFixture& fx,
+                             const std::string& stem,
+                             int succession_timeout_ms = 10000) {
+  SessionFiles f = locked_config(fx, stem);
+  std::string text = fastmm::test::read_file(f.config);
+  const std::string section = "[engine]\n";
+  text.replace(text.find(section),
+               section.size(),
+               section + "succession = \"adopt\"\nsuccession_timeout_ms = " +
+                   std::to_string(succession_timeout_ms) + "\n");
+  // Quotes wide enough to rest through the hand-over on the simulator's moving market.
+  const std::string spread = "half_spread_bps = 5.0\n";
+  REQUIRE(text.find(spread) != std::string::npos);
+  text.replace(text.find(spread), spread.size(), "half_spread_bps = 40.0\n");
+  std::ofstream(f.config, std::ios::trunc) << text;
   return f;
 }
 
@@ -233,6 +253,97 @@ TEST_CASE("handoff: a takeover the holder cannot accept leaves the holder tradin
   CHECK(reap(first) == live::kExitOk);
   check_one_trader_at_a_time(fx, 1);
   CHECK(fx.server.stats().open_orders == 0);
+}
+
+// Succession without cancelling: the old session stops sending and leaves its orders resting, the
+// new one adopts them at its first reconciliation, and nothing is cancelled in between.
+TEST_CASE("handoff: with succession = adopt the new process takes the resting orders over") {
+  ServerFixture fx;
+  const SessionFiles f = adopting_config(fx, "handoff-adopt");
+  const std::string log_a = f.config + ".a.log";
+  const std::string log_b = f.config + ".b.log";
+
+  const pid_t first = start(f, log_a, {});
+  REQUIRE_MESSAGE(wait_until([&] { return fx.server.open_client_order_ids().size() >= 2; }, 60000),
+                  "the first session never quoted: " << fastmm::test::read_file(log_a));
+  const std::uint16_t first_epoch = epoch_of(fx.server.open_client_order_ids().front());
+  const std::uint64_t cancel_alls = fx.server.stats().cancel_all_requests;
+
+  const pid_t second = start(f, log_b, {"--takeover"});
+  CHECK(reap(first) == live::kExitOk);
+  // The old session left when the new one had settled its orders: no cancel-all, and the venue was
+  // never without orders.
+  CHECK(fx.server.stats().cancel_all_requests == cancel_alls);
+  CHECK_FALSE(fx.server.open_client_order_ids().empty());
+  const std::string a = fastmm::test::read_file(log_a);
+  INFO("old session's log: " << a);
+  CHECK(a.find("handing over:") != std::string::npos);
+  CHECK(a.find("cancelling them") == std::string::npos);
+  const std::string b = fastmm::test::read_file(log_b);
+  CHECK(b.find("keeping the orders") != std::string::npos);
+  CHECK(b.find("cancelling unknown live order") == std::string::npos);
+  // Each order left resting was adopted, or filled meanwhile and its execution replayed to the new
+  // process (the simulator's market moves fast).
+  const auto number_after = [](const std::string& text, std::string_view key) {
+    const std::size_t at = text.find(key);
+    return at == std::string::npos ? -1 : std::atoi(text.c_str() + at + key.size());
+  };
+  const int left = number_after(a, "handing over: ");
+  const int adopted = number_after(a, "the successor settled the orders (ok settled adopted=");
+  const int replayed = std::max(0, number_after(b, "sim: replayed "));
+  CHECK(left > 0);
+  CHECK(adopted >= 0);
+  CHECK(adopted + replayed >= left);
+  MESSAGE("orders left resting " << left << ", adopted " << adopted << ", executions replayed "
+                                 << replayed);
+
+  // The new one quotes under its own epoch and books the fills of both.
+  REQUIRE_MESSAGE(wait_until(
+                      [&] {
+                        for (const std::string& id : fx.server.accepted_client_order_ids())
+                          if (epoch_of(id) > first_epoch) return true;
+                        return false;
+                      },
+                      30000),
+                  "the new process never quoted: " << fastmm::test::read_file(log_b));
+  const std::uint64_t fills = fx.server.stats().fills;
+  static_cast<void>(wait_until([&] { return fx.server.stats().fills > fills; }, 20000));
+  REQUIRE(::kill(second, SIGTERM) == 0);
+  CHECK(reap(second) == live::kExitOk);
+
+  check_one_trader_at_a_time(fx, 2);
+  CHECK(fx.server.stats().open_orders == 0);
+  CHECK(booked_twice(f, "handoff-adopt").empty());
+  CHECK(store_position(f, "handoff-adopt") == fx.server.stats().position);
+}
+
+TEST_CASE("handoff: orders left for a successor that never settles them are cancelled") {
+  ServerFixture fx;
+  const SessionFiles f = adopting_config(fx, "handoff-orphan", 1500);
+  const std::string log_a = f.config + ".a.log";
+  const pid_t first = start(f, log_a, {});
+  REQUIRE_MESSAGE(wait_until([&] { return fx.server.stats().orders_accepted > 0; }, 60000),
+                  "the session never traded: " << fastmm::test::read_file(log_a));
+  REQUIRE(wait_until(
+      [&] {
+        std::string reply;
+        return live::control_request(ctl_of(f), "help", 2000, reply) ==
+               live::ControlReply::Answered;
+      },
+      10000));
+  REQUIRE(wait_until([&] { return !fx.server.open_client_order_ids().empty(); }, 20000));
+  const std::uint64_t cancel_alls = fx.server.stats().cancel_all_requests;
+
+  // The operator's `handoff keep`, with no successor to take the lock.
+  std::string reply;
+  REQUIRE(live::control_request(ctl_of(f), "handoff keep", 2000, reply) ==
+          live::ControlReply::Answered);
+  CHECK(reply.find("keeping the orders") != std::string::npos);
+  CHECK(reap(first) == live::kExitOk);
+  CHECK(fx.server.stats().cancel_all_requests > cancel_alls);
+  CHECK(fx.server.stats().open_orders == 0);
+  CHECK(fastmm::test::read_file(log_a).find("no successor settled the orders") !=
+        std::string::npos);
 }
 
 // The pause a handoff costs, cold and warm. Cold: the session stops, a new process starts from

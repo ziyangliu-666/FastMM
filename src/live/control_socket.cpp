@@ -58,8 +58,11 @@ constexpr std::string_view kUsage =
     "                                           orders cancelled; the position stays)\n"
     "  unkill                                   clear it and quote again (SIGHUP)\n"
     "  stop                                     shut the session down (SIGTERM)\n"
-    "  handoff                                  shut down for the process waiting on the\n"
-    "                                           instance lock (fastmm-live --standby)\n"
+    "  handoff [keep]                           shut down for the process waiting on the\n"
+    "                                           instance lock (fastmm-live --standby); keep:\n"
+    "                                           leave the orders resting for it to adopt\n"
+    "  succession                               the orders an earlier session left: settled\n"
+    "                                           (adopted or cancelled) or still waiting\n"
     "  log-reopen                               open the log file again (SIGUSR1)\n"
     "  status                                   one line per topic\n"
     "  help                                     this text\n";
@@ -552,10 +555,25 @@ std::string control_command(std::string_view request, ControlPlane& plane) {
     return ok("stopping (kill switch, cancel-all, shutdown)");
   }
   if (verb == "handoff") {
-    if (!args.empty()) return error("handoff takes no arguments");
+    const bool keep = args.size() == 1 && args[0] == "keep";
+    if (!args.empty() && !keep) return error("handoff takes no argument but keep");
     if (!plane.handoff) return error("this session cannot hand over");
-    if (const std::string why = plane.handoff(); !why.empty()) return error(why);
+    const ControlPlane::Handoff h = plane.handoff(keep);
+    if (!h.error.empty()) return error(h.error);
+    if (h.kept != 0)
+      return ok(
+          "handing over, keeping the orders (nothing new sent, the instance lock goes last, "
+          "the orders cancelled if the successor has not settled them in time)");
+    if (keep)
+      return ok(
+          "handing over (no venue can keep the orders: kill switch, cancel-all, shutdown; "
+          "the instance lock goes last)");
     return ok("handing over (kill switch, cancel-all, shutdown; the instance lock goes last)");
+  }
+  if (verb == "succession") {
+    if (!args.empty()) return error("succession takes no arguments");
+    if (!plane.succession) return error("this session reports no succession");
+    return plane.succession();
   }
   return error("unknown command '" + std::string(verb) + "'; `help` lists them");
 }

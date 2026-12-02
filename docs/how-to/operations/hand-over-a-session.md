@@ -1,6 +1,6 @@
 # Hand over a running session
 
-Replace a running `fastmm-live` with a new build or configuration on the same `[engine] name`, with never two processes trading the account. The old session cancels its orders and exits; the new one starts from its position, loss budget, client order ids and strategy state. Quoting pauses for one restart.
+Replace a running `fastmm-live` with a new build or configuration on the same `[engine] name`, with never two processes trading the account. The old session cancels its orders and exits; the new one starts from its position, loss budget, client order ids and strategy state. Quoting pauses for one restart. With `[engine] succession = "adopt"` the orders stay at the venue instead and the new session takes them over, queue positions included ([Keep the orders resting](#keep-the-orders-resting)).
 
 ## 1. Turn on the instance lock
 
@@ -68,6 +68,36 @@ A cold standby stops after loading, before it connects at all. After the lock it
 
 No order rests at the venue between the cancel-all and the new quotes. An old order the cancel-all missed carries the old session epoch, so the new session's start-up sweep cancels it (`cancelling unknown live order <id>`).
 
+## Keep the orders resting
+
+Set this in the new process's configuration:
+
+```toml
+[engine]
+succession = "adopt"
+succession_timeout_ms = 10000   # default
+```
+
+`--takeover` then sends `handoff keep`, and the old session leaves its orders where they are. The new session adopts them at its first reconciliation: each order the venue reports with a client order id of an earlier epoch of this engine joins the order book of the new engine and its strategy's quote ladder, ranked by price from the touch. The strategy's next quotes keep an order whose level still asks for about its price (the usual `min_requote_ticks` and `min_qty_bps` hysteresis) and move or cancel the rest. An order kept this way keeps its place in the venue's queue.
+
+| Step | New process | Old process |
+|---|---|---|
+| 3 | sends `handoff keep` | answers `ok handing over, keeping the orders`; its engine sends nothing new from here, and the quotes rest where they are |
+| 4 | | waits up to 1 s for orders in flight to be acknowledged, then shuts down as usual without the kill switch and without a cancel-all; venues that cannot keep orders are cancelled as before |
+| 5 | | releases the lock, then asks the new process's control socket `succession` every 20 ms |
+| 6 | takes the lock, replays the executions, reconciles: `<venue>: <n> order(s) an earlier session left resting adopted so far` | |
+| 7 | answers `ok settled adopted=<n>` once every venue has reconciled | `succession: the successor settled the orders`, exit 0 |
+
+An order that fills between the two sessions is booked by the new one from the venue's execution replay, the way a restart books it. Nobody moves the orders between step 3 and step 6. That gap is the new process's lock pick-up, private-channel connect and one open-order snapshot.
+
+If the new process has not settled the orders `succession_timeout_ms` after the lock was released (it failed to start, it cannot reach the venue), the old process cancels them with each venue's cancel-all and logs `no successor settled the orders`. A new process that was only slow then sees its adopted orders cancelled and quotes again. With a [sentinel](run-a-sentinel.md) the old process keeps renewing the lease until the orders are settled or cancelled and does not release it; the new process takes the lease over.
+
+Which venues keep their orders is the connector's call (`VenueCapabilities::adopt_orders`). Binance Spot does. On the others the old session cancels as before and the new one starts from an empty book. Adoption also needs a session that connects to the venue itself (a strategy behind `fastmm-gateway` has its orders cancelled by the gateway when it detaches) and no `--dry-run`.
+
+`fastmm-ctl --name mm handoff keep` asks the same of a running session by hand, for a `--standby` with `succession = "adopt"`. Sent to a session with no successor waiting, it ends with the cancel after the timeout.
+
+A session that starts with `succession = "adopt"` adopts an earlier session's orders at any start, not only a handoff: after a crash, or a `--standby` that takes over from a session that died, the orders the dead process left are adopted instead of cancelled by the start-up sweep. Orders of the current epoch, orders without a FastMM client order id and orders on an instrument the session does not trade are cancelled as unknown, and an order found at a later reconciliation (after a reconnect) is always cancelled.
+
 ## Warm standby
 
 A standby waits warm when all of these hold:
@@ -104,6 +134,7 @@ Until the running session accepts the handoff, every failure leaves it trading. 
 | The old session's cancel-all fails | It exits 5 and releases the lock; the new session's start-up sweep cancels what is left. |
 | The old session's shutdown hangs | The [shutdown watchdog](kill-switch-and-shutdown.md#shutdown-sequence) ends it 60 s after the stop; the new session starts and sweeps. |
 | The lock is not free `[engine] handoff_timeout_ms` (75000 ms) after the handoff | `--takeover` exits 8. The old session is already stopping, so start again. |
+| After `handoff keep`, the new process does not settle the orders within `succession_timeout_ms` | The old process cancels them on every venue that kept them, then exits (5 if a cancel-all failed). |
 | The new process fails after taking the lock | It exits with that code and releases the lock. Start the old or the new build again. |
 | The running session crashes while a `--standby` waits | The standby takes the lock and starts as [after a crash](running-in-production.md#restarts). |
 | `SIGINT` or `SIGTERM` to a waiting `--standby` | It exits 0 and cancels nothing. |
@@ -119,7 +150,7 @@ Until the running session accepts the handoff, every failure leaves it trading. 
 | Strategy state | `state()` and `restore()` with `[strategy] state_file` ([Strategy API](../../reference/strategy-api.md#state-across-sessions)), in C++ and Python |
 | `fastmm-ctl param`, `limits` and scoped pulls | not carried: put them in the new configuration |
 
-The handoff cancels and requotes, so the old orders' queue positions are lost.
+The handoff cancels and requotes, so the old orders' queue positions are lost, unless the orders are [kept](#keep-the-orders-resting).
 
 ## Behind a gateway
 

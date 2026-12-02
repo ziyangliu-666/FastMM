@@ -911,6 +911,12 @@ Config Config::parse(std::string_view text, const LoadOptions& opts, std::string
     get(*t, "handoff_timeout_ms", e.handoff_timeout_ms);
     if (e.handoff_timeout_ms <= 0)
       fail_at(*t->get("handoff_timeout_ms"), "handoff_timeout_ms must be > 0");
+    get(*t, "succession", e.succession);
+    if (e.succession != "cancel" && e.succession != "adopt")
+      fail_at(*t->get("succession"), "succession must be cancel|adopt");
+    get(*t, "succession_timeout_ms", e.succession_timeout_ms);
+    if (e.succession_timeout_ms <= 0)
+      fail_at(*t->get("succession_timeout_ms"), "succession_timeout_ms must be > 0");
     if (const auto* arr = t->get_as<toml::array>("markout_ms")) {
       for (const toml::node& n : *arr) {
         const std::int64_t ms = n.value_or<std::int64_t>(0);
@@ -1800,6 +1806,10 @@ std::string Config::redacted() const {
   kv("instance_lock", engine.instance_lock);
   kq("lock_file", engine.lock_file);
   kv("handoff_timeout_ms", engine.handoff_timeout_ms);
+  if (engine.succession != "cancel") {
+    kq("succession", engine.succession);
+    kv("succession_timeout_ms", engine.succession_timeout_ms);
+  }
   if (!engine.markout_ms.empty()) {
     std::string list;
     for (const std::int64_t ms : engine.markout_ms)
@@ -2245,6 +2255,11 @@ std::string Config::effective_toml() const {
   e.insert("instance_lock", engine.instance_lock);
   e.insert("lock_file", engine.lock_file);
   e.insert("handoff_timeout_ms", static_cast<std::int64_t>(engine.handoff_timeout_ms));
+  // Only when set, so a configuration without it keeps its effective text and hash.
+  if (engine.succession != "cancel") {
+    e.insert("succession", engine.succession);
+    e.insert("succession_timeout_ms", static_cast<std::int64_t>(engine.succession_timeout_ms));
+  }
   // Only when set, so a configuration without it keeps its effective text and hash.
   if (!engine.markout_ms.empty()) {
     toml::array horizons;

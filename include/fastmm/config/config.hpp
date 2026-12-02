@@ -93,6 +93,15 @@ struct EngineSection {
   // --takeover: how long the new process waits for the running one to release the lock after it
   // accepted `handoff`, ms.
   int handoff_timeout_ms = 75'000;
+  // fastmm-live: what becomes of the orders resting when a session hands over to the next process
+  // of its engine name. "cancel": the old session cancels them and the new one starts from an empty
+  // book. "adopt": --takeover asks the old session to leave them (`handoff keep`) and the new one
+  // adopts them at each venue's first reconciliation, on the venues that can
+  // (VenueCapabilities::adopt_orders); an earlier session's orders found at any start are adopted
+  // the same way. succession_timeout_ms: how long a session that left its orders waits for its
+  // successor to report them settled before it cancels them itself, ms.
+  std::string succession = "cancel";
+  int succession_timeout_ms = 10'000;
   // The store's markouts: the mid this many ms after each fill (core/record_stream.hpp).
   std::vector<std::int64_t> markout_ms;
   // fastmm-live: the engine thread stuck inside one turn of its loop this long (Engine::heartbeat

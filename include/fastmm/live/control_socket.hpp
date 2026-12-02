@@ -14,8 +14,8 @@
 // it can already send the process a signal. It carries no secrets and answers no queries beyond
 // what the status file already publishes.
 //
-// Everything but `param`, `ab`, `status`, `stop` and `handoff` becomes a message on the engine's
-// control ring, so the journal records it and a replay reproduces it
+// Everything but `param`, `ab`, `status`, `stop`, `handoff` and `succession` becomes a message on
+// the engine's control ring, so the journal records it and a replay reproduces it
 // (docs/explanation/determinism.md). `param` is validated by ParamPublisher on this thread and
 // reaches the engine as a ParamUpdate, which the journal records too; so do the updates of `ab
 // stop` and `ab promote`. `stop` is exactly what SIGTERM does; `handoff` is `stop` for a successor
@@ -80,8 +80,19 @@ struct ControlPlane {
   // Runs the shutdown SIGTERM runs (kill switch, cancel-all on every venue, stop).
   std::function<void()> request_stop;
   // `handoff`: the same shutdown, for a successor waiting on the instance lock, which this session
-  // releases once it is done (live/instance_lock.hpp). The reason it cannot, empty when accepted.
-  std::function<std::string()> handoff;
+  // releases once it is done (live/instance_lock.hpp). `handoff keep` ([engine] succession =
+  // "adopt" in the successor): the orders on the venues that can keep them stay for the successor
+  // to adopt. The reason it cannot (empty when accepted), and the venues whose orders stay (bit per
+  // venue id; 0: every order is cancelled as for `stop`).
+  struct Handoff {
+    std::string error;
+    std::uint32_t kept = 0;
+  };
+  std::function<Handoff(bool keep)> handoff;
+  // `succession`: "ok settled adopted=<n>" once every venue's first reconciliation of this session
+  // has ended (the orders an earlier session left were adopted or cancelled by then), "ok waiting"
+  // before. A session that handed its orders over asks its successor this.
+  std::function<std::string()> succession;
   // Clears the kill switch and the latched kill state, as SIGHUP does. False: the ring was full.
   std::function<bool()> clear_kill;
   // Venue name -> id, false when no venue has that name.
