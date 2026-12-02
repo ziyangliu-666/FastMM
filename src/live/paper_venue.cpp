@@ -92,6 +92,12 @@ void PaperVenue::handle(const EventHeader& h) {
     reconcile_snapshot();
     return;
   }
+  // The market data is the connector's: it follows the engine's demand as it would live.
+  if (venues::is_md_demand(h)) {
+    const EventHeader* const one = &h;
+    inner_->send_now(std::span<const EventHeader* const>(&one, 1));
+    return;
+  }
   const auto cmd = venues::OrderCommand::from(h);
   if (!cmd) return;
   Counts& n = counts_[cmd->instrument.value];

@@ -14,6 +14,7 @@
 #include "fastmm/venues/event_sink.hpp"
 #include "fastmm/venues/feed.hpp"
 #include "fastmm/venues/md_copy.hpp"
+#include "fastmm/venues/md_demand.hpp"
 #include "fastmm/venues/symbology.hpp"
 
 #include <array>
@@ -37,6 +38,8 @@ struct MdFeedStats {
   std::uint64_t snapshots_failed = 0;
   // A bookTicker another connection had delivered already, or older than one pushed (md_copies).
   std::uint64_t stale_tickers = 0;
+  // Messages of an instrument whose market data the engine released, still on their way.
+  std::uint64_t released = 0;
 };
 
 // Parser: decode(json, recv, t0, out) and decode_depth_snapshot(json, id, recv, t0, out).
@@ -83,6 +86,26 @@ class BasicBinanceMdFeed {
   void set_update_filter(UpdateFilter* filter) noexcept { filter_ = filter; }
   [[nodiscard]] UpdateFilter* update_filter() const noexcept { return filter_; }
 
+  // ---- market data on demand (ControlCommand::MdDemand, venues/md_demand.hpp) -----------------
+  // The engine released `id` (`released`) or needs it again. A released instrument's book sync
+  // stops and its messages are dropped until it is needed again; then, with the stream connected
+  // (`connected`), the sync starts over: buffer, snapshot, book. False: not one of the feed's, or
+  // unchanged.
+  bool set_released(InstrumentId id, bool released, bool connected, std::int64_t now_ns) noexcept {
+    Sync* s = sync(id);
+    if (s == nullptr || !demand_->set_released(id, released)) return false;
+    if (released) {
+      s->release();
+    } else if (connected) {
+      s->start(now_ns);
+    }
+    return true;
+  }
+  [[nodiscard]] bool released(InstrumentId id) const noexcept { return demand_->released(id); }
+  [[nodiscard]] std::uint32_t released_count() const noexcept { return demand_->count(); }
+  // Shared with the md copies, which follow it on their own threads.
+  [[nodiscard]] const std::shared_ptr<MdDemand>& demand() const noexcept { return demand_; }
+
   // ---- MarketDataFeed ----------------------------------------------------------------------
   ParseStatus on_message(std::string_view json, std::int64_t rx_ts) noexcept {
     ++stats_.messages;
@@ -106,6 +129,10 @@ class BasicBinanceMdFeed {
         return r.status;
     }
     auto* h = reinterpret_cast<EventHeader*>(scratch_);
+    if (FASTMM_UNLIKELY(demand_->count() != 0) && demand_->released(h->instrument)) {
+      ++stats_.released;
+      return ParseStatus::Ok;
+    }
     h->t1_delta = static_cast<std::uint32_t>(rdtscp() - t0);
     if (r.kind == MdKind::BookDelta) {
       Sync* s = sync(h->instrument);
@@ -127,9 +154,12 @@ class BasicBinanceMdFeed {
     ++stats_.pushed;
     return ParseStatus::Ok;
   }
+  // Starts every book sync but the released instruments'.
   void on_connected() noexcept {
     const std::int64_t now = steady_now().ns;
-    for (auto& s : syncs_) s->start(now);
+    for (auto& s : syncs_) {
+      if (!s->released()) s->start(now);
+    }
   }
   void on_disconnected() noexcept {
     for (auto& s : syncs_) s->stop();
@@ -166,6 +196,10 @@ class BasicBinanceMdFeed {
   [[nodiscard]] Sync* sync(InstrumentId id) noexcept {
     if (id.value >= kMaxInstruments || index_[id.value] < 0) return nullptr;
     return syncs_[static_cast<std::size_t>(index_[id.value])].get();
+  }
+  // The books expected: every instrument's but the released ones'.
+  [[nodiscard]] std::uint32_t book_count() const noexcept {
+    return static_cast<std::uint32_t>(syncs_.size()) - demand_->count();
   }
   [[nodiscard]] std::uint32_t synced_count() const noexcept {
     std::uint32_t n = 0;
@@ -215,6 +249,19 @@ class BasicBinanceMdFeed {
     return t;
   }
 
+  // The streams of stream_target_for(path, suffixes), per instrument, for a connection that follows
+  // the demand (StreamSubscriptions).
+  [[nodiscard]] StreamSubscriptions subscriptions_for(std::span<const char* const> suffixes) const {
+    StreamSubscriptions subs;
+    for (InstrumentId id : ids_) {
+      const std::string sym(symbols_.lower_symbol(id));
+      std::vector<std::string> streams;
+      for (const char* suffix : suffixes) streams.push_back(sym + suffix);
+      subs.add(id, std::move(streams));
+    }
+    return subs;
+  }
+
   const SymbolTable& symbols_;
   VenueId venue_;
   EventSink& sink_;
@@ -227,6 +274,7 @@ class BasicBinanceMdFeed {
   std::vector<std::unique_ptr<Sync>> syncs_;
   std::vector<InstrumentId> ids_;
   UpdateFilter* filter_ = nullptr;
+  std::shared_ptr<MdDemand> demand_ = std::make_shared<MdDemand>();
   alignas(64) std::byte scratch_[kDecoderScratchBytes];
   MdFeedStats stats_;
 };

@@ -530,15 +530,18 @@ void log_md_copies(std::span<const std::unique_ptr<venues::MdCopy>> copies) {
     const venues::MdCopyStats st = c->stats();
     const std::uint64_t carried = st.first + st.late;
     FASTMM_LOG_INFO(
-        "{}: {} frames; delivered {} of its {} updates first ({:.1f}%); dropped {}, malformed "
-        "{}, reconnects {}",
+        "{}: {} frames, {:.1f} MB received; delivered {} of its {} updates first ({:.1f}%); "
+        "dropped {}, "
+        "malformed {}, released {}, reconnects {}",
         c->name(),
         st.messages,
+        static_cast<double>(st.bytes) / 1e6,
         st.first,
         carried,
         carried == 0 ? 0.0 : 100.0 * static_cast<double>(st.first) / static_cast<double>(carried),
         st.dropped,
         st.malformed,
+        st.released,
         st.reconnects);
   }
 }
@@ -598,6 +601,11 @@ void log_venue_status(const venues::Venue& v) {
       st.refused_orders_1m,
       st.refused_orders_1d,
       st.refused_paused);
+  if (st.books_released != 0 || st.md_bytes != 0)
+    FASTMM_LOG_INFO("[{}] market data: {:.1f} MB received, {} books released",
+                    v.name(),
+                    static_cast<double>(st.md_bytes) / 1e6,
+                    st.books_released);
   log_wire_latency(v.name(), st, false);
   log_feed(v.name(), st.feed, false);
 }

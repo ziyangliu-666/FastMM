@@ -738,6 +738,7 @@ void BinanceUsdmVenue::open_rest() {
 
 void BinanceUsdmVenue::open_md() {
   const std::string url = stream_root() + md_feed_->public_target();
+  md_subs_ = md_feed_->public_subscriptions();
   md_conn_.open(*reactor_, ws_config(url, kMdDeadMs), md_handler_);
   md_conn_.connect();
 }
@@ -745,6 +746,7 @@ void BinanceUsdmVenue::open_md() {
 void BinanceUsdmVenue::open_trades() {
   if (subscribed_.empty()) return;
   const std::string url = stream_root() + md_feed_->market_target();
+  trades_subs_ = md_feed_->market_subscriptions();
   trades_conn_.open(*reactor_, ws_config(url, kQuietDeadMs), trades_handler_);
   trades_conn_.connect();
 }
@@ -755,7 +757,7 @@ std::unique_ptr<MdCopy> BinanceUsdmVenue::make_md_copy(EventSink& sink, UpdateFi
   if (md_feed_ == nullptr || pool_member() || subscribed_.empty()) return nullptr;
   md_feed_->set_update_filter(&filter);
   const std::string url = stream_root() + md_feed_->ticker_target();
-  return std::make_unique<WsMdCopy<BinanceUsdmMdParser>>(
+  auto copy = std::make_unique<WsMdCopy<BinanceUsdmMdParser>>(
       fmt::format("{}: md copy {}", cfg_.name, ++md_copies_),
       ws_config(url, kMdDeadMs),
       sink,
@@ -764,6 +766,8 @@ std::unique_ptr<MdCopy> BinanceUsdmVenue::make_md_copy(EventSink& sink, UpdateFi
       *symbols_,
       id_,
       kMdCopyParserBytes);
+  copy->follow_demand(md_feed_->demand(), md_feed_->ticker_subscriptions());
+  return copy;
 }
 
 void BinanceUsdmVenue::open_user() {
@@ -815,12 +819,14 @@ void BinanceUsdmVenue::on_md_state(net::ConnState s) {
       }
       break;
     case ConnState::Disconnected:
+      md_subs_.on_close();
       if (prev != ConnState::Connecting) {
         md_feed_->on_disconnected();
         report_channel_state(Channel::Md, ConnState::Disconnected);
       }
       break;
     case ConnState::Connecting:
+      md_subs_.on_close();
       if (prev == ConnState::Live || prev == ConnState::Stale) {
         md_feed_->on_disconnected();
         report_channel_state(Channel::Md, ConnState::Disconnected);
@@ -832,7 +838,46 @@ void BinanceUsdmVenue::on_md_state(net::ConnState s) {
 }
 
 void BinanceUsdmVenue::on_md_open() {
-  md_feed_->on_connected();  // start every syncer -> REST snapshots
+  md_feed_->on_connected();  // start every syncer but the released ones' -> REST snapshots
+  // The session carries the URL's streams, every instrument's: unsubscribe the released ones.
+  md_subs_.on_open();
+  follow_md_demand();
+}
+
+void BinanceUsdmVenue::on_trades_open() {
+  trades_subs_.on_open();
+  follow_md_demand();
+}
+
+void BinanceUsdmVenue::on_md_demand(InstrumentId id, bool needed) {
+  if (md_feed_ == nullptr || pool_member()) return;
+  if (!md_feed_->set_released(id, !needed, md_conn_.is_live(), now_ns())) return;
+  if (!needed && !emit_md_released(*md_sink_, id_, id))
+    FASTMM_LOG_WARN("{}: {} released, but the market-data ring was full: the engine keeps its book",
+                    cfg_.name,
+                    symbols_->venue_symbol(id));
+  stats_.books_total = md_feed_->book_count();
+  stats_.books_released = md_feed_->released_count();
+  FASTMM_LOG_INFO("{}: {} market data {} ({} of {} released)",
+                  cfg_.name,
+                  symbols_->venue_symbol(id),
+                  needed ? "needed again" : "released",
+                  stats_.books_released,
+                  subscribed_.size());
+  follow_md_demand();
+}
+
+void BinanceUsdmVenue::follow_md_demand() {
+  if (md_feed_ == nullptr || pool_member()) return;
+  const MdDemand& demand = *md_feed_->demand();
+  if (md_subs_.next_frame(demand, now_ns(), md_frame_) && !md_conn_.send_text(md_frame_))
+    FASTMM_LOG_WARN("{}: could not send a subscription change; the next session starts afresh",
+                    cfg_.name);
+  if (trades_subs_.next_frame(demand, now_ns(), md_frame_) && !trades_conn_.send_text(md_frame_))
+    FASTMM_LOG_WARN(
+        "{}: could not send a subscription change on the trades connection; the next session "
+        "starts afresh",
+        cfg_.name);
 }
 
 // A new consumer (a strategy attached to fastmm-gateway) needs whole books: every syncer asks for
@@ -853,6 +898,7 @@ void BinanceUsdmVenue::on_trades_state(net::ConnState s) {
   if (mapped == trades_state_ || mapped == ConnState::Stale) return;
   const ConnState prev = trades_state_;
   trades_state_ = mapped;
+  if (mapped != ConnState::Live) trades_subs_.on_close();
   if (mapped == ConnState::Live) {
     FASTMM_LOG_INFO("{}: trades channel -> Live", cfg_.name);
   } else if (mapped == ConnState::Disconnected && prev != ConnState::Connecting) {
@@ -864,6 +910,8 @@ void BinanceUsdmVenue::on_md_text(std::string_view t, std::int64_t ts, Channel c
   RawRecorder& raw = ch == Channel::Md ? raw_md_ : raw_trades_;
   if (raw.enabled()) raw.record(ts, t);
   const ParseStatus st = md_feed_->on_message(t, ts);
+  if (FASTMM_UNLIKELY(st == ParseStatus::Ignored) && is_subscription_error(t))
+    FASTMM_LOG_WARN("{}: the venue refused a subscription change: {}", cfg_.name, t);
   ++stats_.md_messages;
   if (ch == Channel::Md) stats_.last_md_rx_ns = ts;
   if (st == ParseStatus::Malformed) {
@@ -1306,6 +1354,8 @@ void BinanceUsdmVenue::write_orders(Ring& ring) {
           send_command(*cmd);
         } else if (is_reconcile_request(h)) {
           request_open_orders();
+        } else if (is_md_demand(h)) {
+          on_md_demand(h.instrument, msg_cast<ControlMsg>(&h).arg != 0);
         }
       },
       [this] {
@@ -2332,6 +2382,7 @@ void BinanceUsdmVenue::align_rate_windows() noexcept {
 void BinanceUsdmVenue::on_timer(std::int64_t now) {
   if (!connected_) return;
   md_feed_->on_timer(now);
+  follow_md_demand();
   if (!cfg_.dry_run && signer_.usable()) {
     if (listen_key_.empty()) {
       if (now >= listen_key_retry_ns_) request_listen_key();
@@ -2394,6 +2445,7 @@ void BinanceUsdmVenue::publish_status() noexcept {
   stats_.execution_queries = exec_replay_.replays();
   stats_.books_synced = md_feed_ ? md_feed_->synced_count() : 0;
   stats_.resyncs = md_feed_ ? md_feed_->resync_count() : 0;
+  stats_.md_bytes = md_conn_.stats().bytes_rx + trades_conn_.stats().bytes_rx;
   stats_.md_dropped = md_feed_ ? md_feed_->stats().dropped : 0;
   stats_.rate_limit_cooldowns = rate_.cooldowns();
   stats_.clock_offset_ms = clock_offset_ms_;

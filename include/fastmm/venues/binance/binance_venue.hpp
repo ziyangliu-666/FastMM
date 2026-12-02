@@ -38,6 +38,11 @@
 // refused alone are closed and left out of the batch.
 // A symbol whose status is not TRADING is halted (BREAK, HALT, AUCTION_MATCH, PRE_TRADING,
 // POST_TRADING) or closed (END_OF_DAY); the kill switch's cancel-all skips it.
+//
+// Market data on demand ([engine] md_on_demand, venues/md_demand.hpp): ControlCommand::MdDemand on
+// the outbound ring releases an instrument (UNSUBSCRIBE of its streams on the open market-data
+// connection and on every md copy, its book reported gone) or asks for it again (SUBSCRIBE, and
+// the book sync starts over with a snapshot). The connections stay up.
 #include "fastmm/core/containers/open_hash_map.hpp"
 #include "fastmm/core/containers/recent_map.hpp"
 #include "fastmm/core/log.hpp"
@@ -258,6 +263,10 @@ class BinanceVenue final : public Venue, private ReconcileHooks {
   void open_order();
   void open_rest();
   void emit_connection_state(Channel ch, ConnState state, std::int32_t reason = 0);
+  // ControlCommand::MdDemand: the engine needs `id`'s market data, or no longer does.
+  void on_md_demand(InstrumentId id, bool needed);
+  // The next SUBSCRIBE / UNSUBSCRIBE frame the market-data connection owes the demand, if due.
+  void follow_md_demand();
   void drain_outbound();
   // Encodes and writes the orders `ring` holds (the outbound MsgRing or an OutboundBatch).
   template <class Ring>
@@ -393,6 +402,8 @@ class BinanceVenue final : public Venue, private ReconcileHooks {
   UserHandler user_handler_{this};
   OrderHandler order_handler_{this};
   ConnectionSlot<MdHandler> md_conn_;
+  StreamSubscriptions md_subs_;  // md_conn_'s streams per instrument (market data on demand)
+  std::string md_frame_;
   ConnectionSlot<UserHandler> user_conn_;
   ConnectionSlot<OrderHandler> order_conn_;
   RateLimiter rate_;

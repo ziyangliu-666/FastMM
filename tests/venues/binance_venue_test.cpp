@@ -829,6 +829,132 @@ TEST_CASE("binance.venue: market-data copies of the bookTickers, first copy wins
   h.srv.stop();
 }
 
+namespace {
+
+// ControlCommand::MdDemand for instrument 0 onto the outbound ring.
+void push_demand(MsgRing& outbound, bool needed) {
+  ControlMsg m{};
+  init_header(m, EventType::Control, InstrumentId{0}, VenueId{0});
+  m.command = ControlCommand::MdDemand;
+  m.arg = needed ? 1 : 0;
+  REQUIRE(outbound.try_push(&m, m.hdr.len));
+}
+
+std::size_t count_frames(FakeVenueServer& srv, std::string_view what) {
+  std::size_t n = 0;
+  for (const std::string& f : srv.frames("/stream")) n += f == what ? 1U : 0U;
+  return n;
+}
+
+}  // namespace
+
+TEST_CASE("binance.venue: market data released and needed again on the open connections") {
+  Harness h;
+  InstrumentTable instruments;
+  REQUIRE(instruments.add(make_instrument("BTCUSDT", 0, "BTC", "USDT")));
+  RecordingSink md(8U << 20);
+  RecordingSink orders(1U << 20, SinkPolicy::Spin);
+  MsgRing outbound(1U << 16);
+  net::Reactor reactor;
+  SymbolTable symbols;
+  const std::string unsub_md =
+      R"({"method":"UNSUBSCRIBE","params":["btcusdt@depth@100ms","btcusdt@bookTicker","btcusdt@trade"],"id":1})";
+  const std::string unsub_copy =
+      R"({"method":"UNSUBSCRIBE","params":["btcusdt@bookTicker"],"id":1})";
+  const std::string sub_md =
+      R"({"method":"SUBSCRIBE","params":["btcusdt@depth@100ms","btcusdt@bookTicker","btcusdt@trade"],"id":2})";
+  const std::string sub_copy = R"({"method":"SUBSCRIBE","params":["btcusdt@bookTicker"],"id":2})";
+  {
+    BinanceVenue venue(VenueId{0}, h.config(true));
+    REQUIRE(venue.load_reference_data(instruments));
+    REQUIRE(symbols.build(instruments));
+    venue.attach(symbols, instruments, md.sink, orders.sink, &outbound);
+    const InstrumentId ids[] = {InstrumentId{0}};
+    venue.subscribe(ids);
+    UpdateFilter filter;
+    std::unique_ptr<MdCopy> copy = venue.make_md_copy(md.sink, filter);
+    REQUIRE(copy != nullptr);
+    venue.connect(reactor);
+    copy->connect(reactor);
+    REQUIRE(pump_until(reactor, [&] {
+      return venue.md_feed()->synced_count() == 1 && h.srv.open_count("/stream") == 2;
+    }));
+    const int depth_before = h.depth_requests.load();
+    md.drain();
+
+    // Released: both connections unsubscribe, the book is reported gone, nothing more arrives.
+    push_demand(outbound, false);
+    venue.on_wake();
+    CHECK(venue.md_feed()->released(InstrumentId{0}));
+    CHECK(venue.md_feed()->book_count() == 0);
+    CHECK(venue.md_feed()->synced_count() == 0);
+    REQUIRE(pump_until(reactor, [&] {
+      return count_frames(h.srv, unsub_md) == 1 && count_frames(h.srv, unsub_copy) == 1;
+    }));
+    Collected mc;
+    mc.take(md);
+    const auto* gone = mc.last<ConnectionStateMsg>(EventType::ConnectionState);
+    REQUIRE(gone != nullptr);
+    CHECK(gone->hdr.instrument == InstrumentId{0});
+    CHECK(gone->state == ConnState::Disconnected);
+    CHECK(gone->channel == 0);
+    CHECK(gone->reason_code == ConnectionStateMsg::kMdReleased);
+    const auto ticker = [](int u) {
+      return std::string(R"({"stream":"btcusdt@bookTicker","data":{"u":)") + std::to_string(u) +
+             R"(,"s":"BTCUSDT","b":"70000.00000000","B":"1.50000000","a":"70000.10000000","A":"2.00000000"}})";
+    };
+    h.srv.send_to("/stream", depth_frame(102, 102, "70000.00", "1.4"));
+    h.srv.send_to("/stream", ticker(300));
+    REQUIRE(pump_until(reactor, [&] {
+      return venue.md_feed()->stats().released == 2 && copy->stats().released == 1;
+    }));
+    md.drain();
+    CHECK(h.depth_requests.load() == depth_before);
+
+    // Needed again: subscribed on both, a snapshot once the stream delivers, the book is back.
+    push_demand(outbound, true);
+    venue.on_wake();
+    CHECK(venue.md_feed()->book_count() == 1);
+    REQUIRE(pump_until(reactor, [&] {
+      return count_frames(h.srv, sub_md) == 1 && count_frames(h.srv, sub_copy) == 1;
+    }));
+    h.srv.send_to("/stream", depth_frame(101, 101, "70000.00", "1.5"));
+    REQUIRE(pump_until(reactor, [&] { return venue.md_feed()->synced_count() == 1; }));
+    CHECK(h.depth_requests.load() == depth_before + 1);
+    Collected back;
+    back.take(md);
+    CHECK(back.count(EventType::BookSnapshot) == 1);
+
+    // Released again, then the connections drop: each new session unsubscribes it again and asks
+    // for no snapshot.
+    push_demand(outbound, false);
+    venue.on_wake();
+    REQUIRE(pump_until(reactor, [&] {
+      std::size_t unsubs = 0;
+      for (const std::string& f : h.srv.frames("/stream"))
+        unsubs += f.find("UNSUBSCRIBE") != std::string::npos ? 1U : 0U;
+      return unsubs == 4;
+    }));
+    const int depth_released = h.depth_requests.load();
+    h.srv.close_sessions("/stream");
+    REQUIRE(pump_until(
+        reactor,
+        [&] {
+          std::size_t unsubs = 0;
+          for (const std::string& f : h.srv.frames("/stream"))
+            unsubs += f.find("UNSUBSCRIBE") != std::string::npos ? 1U : 0U;
+          return h.srv.open_count("/stream") == 4 && unsubs == 6;
+        },
+        10'000));
+    CHECK(venue.md_feed()->synced_count() == 0);
+    CHECK(h.depth_requests.load() == depth_released);
+    copy->disconnect();
+    venue.disconnect();
+    CHECK(copy->stats().bytes > 0);
+  }
+  h.srv.stop();
+}
+
 TEST_CASE("binance.venue: no market-data copies with md_format = sbe") {
   Harness h;
   InstrumentTable instruments;

@@ -63,6 +63,26 @@ class BinanceUsdmMdFeed : public binance::BasicBinanceMdFeed<BinanceUsdmMdParser
     static constexpr std::array<const char*, 1> kTicker = {"@bookTicker"};
     return stream_target_for("/public/stream", kTicker);
   }
+  // The same streams per instrument, for SUBSCRIBE / UNSUBSCRIBE (venues/md_demand.hpp).
+  [[nodiscard]] StreamSubscriptions public_subscriptions() const {
+    static constexpr std::array<const char*, 2> kPublic = {"@depth@100ms", "@bookTicker"};
+    return subscriptions_for(kPublic);
+  }
+  [[nodiscard]] StreamSubscriptions ticker_subscriptions() const {
+    static constexpr std::array<const char*, 1> kTicker = {"@bookTicker"};
+    return subscriptions_for(kTicker);
+  }
+  [[nodiscard]] StreamSubscriptions market_subscriptions() const {
+    StreamSubscriptions subs;
+    for (InstrumentId id : ids_) {
+      const std::string sym(symbols_.lower_symbol(id));
+      std::vector<std::string> streams{sym + "@aggTrade"};
+      if (std::find(perps_.begin(), perps_.end(), id) != perps_.end())
+        streams.push_back(sym + "@markPrice@1s");
+      subs.add(id, std::move(streams));
+    }
+    return subs;
+  }
   // "/market/stream?streams=btcusdt@aggTrade/btcusdt@markPrice@1s": aggTrade for every
   // instrument, markPrice for the perpetuals.
   [[nodiscard]] std::string market_target() const {

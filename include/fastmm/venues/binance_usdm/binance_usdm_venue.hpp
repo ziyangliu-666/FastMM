@@ -18,6 +18,11 @@
 //                          orders (RestChannel on the reactor)
 // cancel_all() uses an independent BlockingHttp connection (DELETE /fapi/v1/allOpenOrders).
 //
+// Market data on demand ([engine] md_on_demand, venues/md_demand.hpp): ControlCommand::MdDemand on
+// the outbound ring releases an instrument (UNSUBSCRIBE of its streams on md, trades and every md
+// copy, its book reported gone) or asks for it again (SUBSCRIBE, and the book sync starts over with
+// a snapshot). The connections stay up.
+//
 // Reconciliation: on every user-stream connect and order-channel reconnect, GET /fapi/v1/userTrades
 // per symbol replays the executions since the last one forwarded (Venue::request_executions), then
 // GET /fapi/v1/openOrders and GET /fapi/v3/positionRisk become one ReconcileMsg Begin / OpenOrder*
@@ -256,7 +261,7 @@ class BinanceUsdmVenue final : public Venue, private ReconcileHooks {
     void on_state(net::ConnState s) { v->on_trades_state(s); }
     void on_text(std::string_view t, std::int64_t ts) { v->on_md_text(t, ts, Channel::Trades); }
     void on_binary(std::span<const std::byte>, std::int64_t) {}
-    void on_connected_send_subscriptions() {}
+    void on_connected_send_subscriptions() { v->on_trades_open(); }
   };
   struct UserHandler {
     BinanceUsdmVenue* v;
@@ -305,6 +310,11 @@ class BinanceUsdmVenue final : public Venue, private ReconcileHooks {
   void open_order();
   void open_rest();
   void report_channel_state(Channel ch, ConnState state, std::int32_t reason = 0);
+  void on_trades_open();
+  // ControlCommand::MdDemand: the engine needs `id`'s market data, or no longer does.
+  void on_md_demand(InstrumentId id, bool needed);
+  // The next SUBSCRIBE / UNSUBSCRIBE frames the md and trades connections owe the demand, if due.
+  void follow_md_demand();
   void drain_outbound();
   // Encodes and writes the orders `ring` holds (the outbound MsgRing or an OutboundBatch).
   template <class Ring>
@@ -427,6 +437,10 @@ class BinanceUsdmVenue final : public Venue, private ReconcileHooks {
   OrderHandler order_handler_{this};
   ConnectionSlot<MdHandler> md_conn_;
   ConnectionSlot<TradesHandler> trades_conn_;
+  // md_conn_'s and trades_conn_'s streams per instrument (market data on demand).
+  StreamSubscriptions md_subs_;
+  StreamSubscriptions trades_subs_;
+  std::string md_frame_;
   ConnectionSlot<UserHandler> user_conn_;
   ConnectionSlot<OrderHandler> order_conn_;
   RateLimiter rate_;
