@@ -167,6 +167,7 @@ inline thread_local std::uint32_t t_log_slot = 0;
 inline thread_local bool t_log_thread_exiting = false;      // set once thread-local teardown began
 inline thread_local const SimClock* t_log_clock = nullptr;  // LogClockScope
 inline thread_local std::uint32_t t_log_run = 0;            // LogRunScope
+inline thread_local bool t_log_quiet = false;               // LogQuietScope
 
 // Compile-time floor check, written as a function so -Wtype-limits stays quiet when the
 // floor is 0.
@@ -295,6 +296,7 @@ FASTMM_FORCE_INLINE bool pack_arg(ArgPacker& pk, const T& v) noexcept {
 
 template <class... Args>
 FASTMM_FORCE_INLINE void log_emit(const LogDescriptor& d, const Args&... args) noexcept {
+  if (FASTMM_UNLIKELY(t_log_quiet)) return;
   LogRing* ring = t_log_ring;
   if (FASTMM_UNLIKELY(ring == nullptr)) {
     ring = Logger::instance().attach_current_thread();
@@ -353,6 +355,20 @@ class LogRunScope {
 
  private:
   std::uint32_t prev_;
+};
+
+// While one is alive, the thread logs nothing: an engine that replays what another process has
+// logged already (a standby following the running session's journal,
+// backtest/journal_follower.hpp).
+class LogQuietScope {
+ public:
+  LogQuietScope() noexcept : prev_(detail::t_log_quiet) { detail::t_log_quiet = true; }
+  ~LogQuietScope() { detail::t_log_quiet = prev_; }
+  LogQuietScope(const LogQuietScope&) = delete;
+  LogQuietScope& operator=(const LogQuietScope&) = delete;
+
+ private:
+  bool prev_;
 };
 
 // Within a LogClockScope and a LogRunScope, the thread's lines from now on carry the time of

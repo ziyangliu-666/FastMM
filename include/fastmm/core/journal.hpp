@@ -539,6 +539,14 @@ class JournalReader {
     cur_off_ = 0;
   }
   [[nodiscard]] const EventHeader* next() noexcept;
+  // Past the end of what is mapped, next() returns what `pull` returns (null: the end). A reader
+  // opened with open_prologue() over a journal still being written is fed this way, a record at a
+  // time, as it grows (backtest/journal_follower.hpp). reset() keeps it.
+  using Pull = const EventHeader* (*)(void* ctx) noexcept;
+  void set_pull(Pull pull, void* ctx) noexcept {
+    pull_ = pull;
+    pull_ctx_ = ctx;
+  }
 
   template <class F>
   void for_each(F&& f) noexcept {
@@ -572,6 +580,8 @@ class JournalReader {
   bool has_trailer_ = false;
   std::size_t cur_block_ = 0;
   std::size_t cur_off_ = 0;  // payload offset within the current block
+  Pull pull_ = nullptr;
+  void* pull_ctx_ = nullptr;
 };
 
 }  // namespace fastmm
