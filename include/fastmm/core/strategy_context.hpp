@@ -109,6 +109,16 @@ class StrategyContext {
   // update again.
   void quiet_book(InstrumentId id, Price lo, Price hi) noexcept { e_->quiet_book(id, lo, hi); }
   void quiet_book(InstrumentId id) noexcept { e_->quiet_book(id); }
+  // Whether the strategy needs `id`'s market data at all ([engine] md_on_demand; every instrument
+  // is needed at the start). need_market_data(id, false) on an instrument it neither quotes nor
+  // prices anything from lets the engine release it once it has had no position and no working
+  // order for [engine] md_release_s: the venue unsubscribes its streams and ctx.book(id) is empty
+  // until need_market_data(id, true), which asks for it again at once (the book is back with the
+  // venue's snapshot, a second or so later). Without md_on_demand it changes nothing.
+  void need_market_data(InstrumentId id, bool on) noexcept { e_->need_market_data(id, on); }
+  [[nodiscard]] bool market_data_held(InstrumentId id) const noexcept {
+    return e_->market_data_held(id);
+  }
   // Why the strategy asks what it asks on a side, for the operator: a short reason
   // ("inventory_cap", "model_off"; empty clears it, at most 23 bytes kept) and the budget it gave
   // the side in the settlement currency. The status file shows it next to what the engine finds

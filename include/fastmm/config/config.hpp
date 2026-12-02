@@ -157,6 +157,10 @@ struct EngineSection {
   std::string base_flows = "off";
   int base_flows_settle_s = 30;
   std::string base_flows_from = "session";
+  // Market data only for the instruments the engine needs (EngineConfig::md_on_demand), and how
+  // long an instrument goes unneeded before it is released.
+  bool md_on_demand = false;
+  int md_release_s = 60;
 };
 
 struct FeesSection {

@@ -251,6 +251,7 @@ BacktestConfig shadow_config(const JournalReader& prologue,
   cfg.path.clear();
   cfg.engine.state_file.clear();
   cfg.engine.checkpoint_interval = Duration{};
+  cfg.engine.md_on_demand = false;  // no venue to tell
   cfg.keep_orders = false;
   cfg.markout_horizons.clear();
   cfg.equity_bar = window;

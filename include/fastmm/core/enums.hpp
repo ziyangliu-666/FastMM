@@ -549,6 +549,12 @@ enum class ControlCommand : std::uint8_t {
   // deposit. The message is a ControlBaseFlowMsg, a record the engine journals (kSynthetic): a
   // replay finds the flow again from the balances.
   BaseFlow = 19,
+  // Engine -> venue, on the outbound ring ([engine] md_on_demand; hdr.instrument, arg 1: the
+  // engine needs the instrument's market data, 0: it does not). A connector that subscribes streams
+  // on an open connection (Binance Spot and USD-M) unsubscribes the instrument's streams on 0 and
+  // reports its book gone (ConnectionStateMsg::kMdReleased), and subscribes them again on 1, the
+  // book coming back by its snapshot. Others ignore it. The engine ignores it as an input.
+  MdDemand = 20,
 };
 [[nodiscard]] constexpr std::string_view to_string(ControlCommand c) noexcept {
   switch (c) {
@@ -592,6 +598,8 @@ enum class ControlCommand : std::uint8_t {
       return "PoolSweep";
     case ControlCommand::BaseFlow:
       return "BaseFlow";
+    case ControlCommand::MdDemand:
+      return "MdDemand";
   }
   return "?";
 }

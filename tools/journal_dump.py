@@ -106,7 +106,7 @@ FEE_ASSETS = ("quote", "base", "other")
 CONTROL_COMMANDS = ("Stop", "PullQuotes", "ResumeQuotes", "TripKill", "ResetKill", "Reload",
                     "FlushStats", "RecalibrateTsc", "TripVenueKill", "Flatten", "SetLimits",
                     "Reconcile", "SetUnderlyingLimit", "TakeOver", "Transfer", "ResetLossBudget",
-                    "ReduceOnly", "PoolHome", "PoolSweep", "BaseFlow")
+                    "ReduceOnly", "PoolHome", "PoolSweep", "BaseFlow", "MdDemand")
 # HomeSource (include/fastmm/core/pool_homes.hpp).
 HOME_SOURCES = ("operator", "planner", "strategy", "reconcile", "pin", "first", "spill")
 # ControlTransferMsg (include/fastmm/core/messages.hpp): TreasuryEventKind and TransferState.
@@ -115,7 +115,8 @@ TREASURY_EVENTS = ("planned", "sent", "done", "failed", "timed_out", "reserve", 
 # ControlCommand::PoolSweep's arg (include/fastmm/core/transfer_lane.hpp).
 SWEEP_ARGS = ("off", "on", "pause", "now")
 TRANSFER_STATES = ("pending", "done", "failed", "not_found", "unknown")
-ENGINE_TIMERS = {1: "max_param_age", 2: "ack sweep", 3: "flatten", 7: "pool sweep", 8: "base flows"}
+ENGINE_TIMERS = {1: "max_param_age", 2: "ack sweep", 3: "flatten", 7: "pool sweep", 8: "base flows",
+                 9: "windows", 10: "md demand"}
 
 
 def fill_fields(body: bytes) -> dict:

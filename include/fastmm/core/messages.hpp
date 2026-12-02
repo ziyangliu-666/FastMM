@@ -650,6 +650,9 @@ static_assert(offsetof(ControlBaseFlowMsg, command) == offsetof(ControlMsg, comm
               offsetof(ControlBaseFlowMsg, asset) == 96);
 
 struct ConnectionStateMsg {
+  // reason_code of a Disconnected naming an instrument on channel 0: the venue stopped that
+  // instrument's market data because the engine asked it to (ControlCommand::MdDemand).
+  static constexpr std::int32_t kMdReleased = 0x4d44;
   EventHeader hdr;
   ConnState state;
   std::uint8_t channel;  // 0 = market data, 1 = order/user stream

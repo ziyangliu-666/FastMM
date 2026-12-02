@@ -1696,6 +1696,8 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
   deps.engine.base_flows = base_flows_of(cfg.engine.base_flows);
   deps.engine.base_flows_settle = seconds(cfg.engine.base_flows_settle_s);
   deps.engine.base_flows_from_zero = cfg.engine.base_flows_from == "zero";
+  deps.engine.md_on_demand = cfg.engine.md_on_demand;
+  deps.engine.md_release = seconds(cfg.engine.md_release_s);
   deps.engine.queue_conservatism_bps = std::llround(cfg.engine.queue_conservatism * 10'000.0);
   deps.engine.max_param_age = milliseconds(cfg.strategy.max_param_age_ms);
   deps.engine.markout_ms = cfg.engine.markout_ms;

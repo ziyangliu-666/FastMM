@@ -1565,6 +1565,9 @@ std::size_t forward(VenueRouter& v, Route& r) {
       case EventType::Control:
         if (msg_cast<ControlMsg>(&h).command == ControlCommand::Reconcile)
           r.snapshot_pending = true;
+        // The gateway's books serve every attached strategy: one strategy's market-data demand
+        // does not unsubscribe them.
+        if (msg_cast<ControlMsg>(&h).command == ControlCommand::MdDemand) send = false;
         break;
       default:
         break;  // cancels always go
