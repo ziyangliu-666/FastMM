@@ -1,5 +1,6 @@
 #include "fastmm/live/session.hpp"
 
+#include "fastmm/backtest/journal_follower.hpp"
 #include "fastmm/config/env_subst.hpp"
 #include "fastmm/core/host_tuning.hpp"
 #include "fastmm/core/journal.hpp"
@@ -114,6 +115,12 @@ constexpr std::int64_t kSettleWaitNs = 1'000'000'000;
 constexpr std::int64_t kHandoverSettleWaitNs = 1'000'000'000;
 // ... and asks its successor this often whether it has settled them.
 constexpr std::int64_t kSuccessionPollNs = 20'000'000;
+// [engine] standby_follow: a warm standby asks the running session for its journal this often
+// until it answers, and at its take-over waits this long at most for the replay to reach the end
+// of the journal (only when it had caught up with the writer: one still catching up is not
+// waited for).
+constexpr std::int64_t kFollowAskNs = 1'000'000'000;
+constexpr std::int64_t kFollowEndWaitNs = 2'000'000'000;
 // [engine] stall_ms counts the control loop's turns while the engine's heartbeat stands still, each
 // for at most this long: a host that stopped the whole process (a VM paused, SIGSTOP) stopped the
 // engine and this thread alike, and the engine is not to blame for it.
@@ -2889,6 +2896,12 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
     if ((st & kSuccessionSettled) == 0) return "ok waiting\n";
     return fmt::format("ok settled adopted={}\n", st & 0xFFFF'FFFFU);
   };
+  plane.journal = [&]() -> std::string {
+    if (journal_path.empty()) return {};
+    std::error_code ec;
+    const std::filesystem::path abs = std::filesystem::absolute(journal_path, ec);
+    return ec ? journal_path : abs.string();
+  };
   plane.clear_kill = [&] {
     FASTMM_LOG_WARN("control socket: clearing the kill switch and resuming quoting");
     return clear_kill();
@@ -3098,6 +3111,107 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
     }
     return any;
   };
+  // [engine] standby_follow: a replay of the running session's journal as it is written
+  // (backtest/journal_follower.hpp), on a thread of its own with the other threads' cores. Not for
+  // --takeover: the session it replaces stops and writes its state file last.
+  std::unique_ptr<bt::JournalFollower> follower;
+  bool follow = warm && cfg.engine.standby_follow && !opts.takeover;
+  if (follow && custom != nullptr && !custom->make_replay) {
+    FASTMM_LOG_WARN(
+        "[engine] standby_follow: strategy {} has no replay runner; the standby does not follow "
+        "the journal",
+        strategy_name);
+    follow = false;
+  }
+  std::int64_t next_follow_ask = 0;
+  const auto start_follow = [&](std::int64_t now) {
+    // The session it followed has ended (handed over to another process): follow the next one.
+    // A follow that failed is not tried again.
+    if (follower && follower->ended()) {
+      const std::optional<bt::FollowerResult> r = follower->result(Duration{});
+      if (r && r->clean_end && r->error.empty()) {
+        FASTMM_LOG_INFO("standby: the journal {} has ended; following the next session's",
+                        follower->path());
+      } else {
+        FASTMM_LOG_WARN("standby: following {} stopped: {}; the state file's state is restored",
+                        follower->path(),
+                        std::string_view(r ? r->error : std::string()));
+        follow = false;
+      }
+      follower.reset();
+    }
+    if (!follow || follower || now < next_follow_ask) return;
+    next_follow_ask = now + kFollowAskNs;
+    std::string reply;
+    if (control_request(ctl_path, "journal", 1000, reply) != ControlReply::Answered) return;
+    while (!reply.empty() && (reply.back() == '\n' || reply.back() == '\r')) reply.pop_back();
+    if (!reply.starts_with("ok ")) {
+      // A session that writes no journal, or one from before `journal`.
+      FASTMM_LOG_WARN("standby: the running session names no journal to follow ({})",
+                      std::string_view(reply));
+      follow = false;
+      return;
+    }
+    bt::ReplayStrategy rs;
+    rs.name = std::string(strategy_name);
+    if (custom != nullptr) {
+      rs.schema = custom->params;
+      rs.make = custom->make_replay;
+    }
+    follower = std::make_unique<bt::JournalFollower>(reply.substr(3), std::move(rs));
+    follower->start();
+    FASTMM_LOG_INFO("standby: following the running session's journal {}", follower->path());
+  };
+  // At the take-over: the strategy's state where the journal ends, when the replay reached it, the
+  // session before ended there without stopping (it died), and the replay sent what it sent.
+  const auto take_followed = [&]() -> std::optional<std::string> {
+    if (!follower) return std::nullopt;
+    const std::unique_ptr<bt::JournalFollower> f = std::move(follower);
+    const bool caught_up = f->caught_up();
+    std::optional<bt::FollowerResult> r = f->result(Duration{caught_up ? kFollowEndWaitNs : 0});
+    if (!r) {
+      FASTMM_LOG_WARN(
+          "standby: the replay of {} had not reached its end ({} events replayed{}); the state "
+          "file's state is restored",
+          f->path(),
+          f->events(),
+          caught_up ? "" : ", still catching up");
+      return std::nullopt;
+    }
+    if (!r->error.empty()) {
+      FASTMM_LOG_WARN("standby: following {} stopped: {}; the state file's state is restored",
+                      f->path(),
+                      std::string_view(r->error));
+      return std::nullopt;
+    }
+    if (r->clean_end) {
+      FASTMM_LOG_INFO(
+          "standby: the session before ended its journal {} itself; its state file is restored",
+          f->path());
+      return std::nullopt;
+    }
+    if (!r->exact) {
+      FASTMM_LOG_WARN(
+          "standby: the replay of {} did not send what the session sent ({}); the state file's "
+          "state is restored",
+          f->path(),
+          std::string_view(r->mismatch));
+      return std::nullopt;
+    }
+    if (!r->has_state) {
+      FASTMM_LOG_INFO("standby: replayed {} to its end ({} events); the strategy keeps no state",
+                      f->path(),
+                      r->events);
+      return std::nullopt;
+    }
+    FASTMM_LOG_WARN(
+        "standby: the strategy's state is where the journal {} ends ({} events replayed exactly, "
+        "{} bytes), not the state file's",
+        f->path(),
+        r->events,
+        r->state.size());
+    return std::move(r->state);
+  };
   const auto take_over = [&]() -> int {
     std::string probe;
     if (control_request(ctl_path, {}, 1000, probe) == ControlReply::Answered) {
@@ -3119,7 +3233,11 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
         return rc;
     }
     ++kill_state.sessions;
-    if (!cfg.strategy.state_file.empty()) {
+    // [engine] standby_follow: the state where the journal of the session before ends, when that
+    // session died (one that stopped wrote its state file last) and the replay matched it.
+    if (std::optional<std::string> followed = take_followed()) {
+      runner->stage_strategy_state(std::move(*followed));
+    } else if (!cfg.strategy.state_file.empty()) {
       std::string bytes;
       std::uint32_t version = 0;
       auto loaded = read_strategy_state(cfg.strategy.state_file, bytes, version);
@@ -3222,6 +3340,7 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
       signal_wake_drain();
     if (!owner && g_signal == 0) {
       const std::int64_t t = steady_now().ns;
+      start_follow(t);
       if (opts.takeover && !handoff_sent && (books_synced() || t - warm_start >= 30'000'000'000)) {
         handoff_sent = true;
         std::string reply;

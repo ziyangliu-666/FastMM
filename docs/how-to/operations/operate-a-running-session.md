@@ -8,7 +8,7 @@ fastmm-ctl --name sim-local pull --instrument BTCUSDT
 fastmm-ctl --name sim-local flatten --max-slippage-bps 30
 ```
 
-The journal records every command that reaches the engine, so a replay reproduces the session ([Determinism](../../explanation/determinism.md)). `status`, `stop`, `handoff`, `succession` and `ab` do not go through the control ring. `param` is checked against the strategy's schema first; the update it sends is journaled with its `--source`.
+The journal records every command that reaches the engine, so a replay reproduces the session ([Determinism](../../explanation/determinism.md)). `status`, `stop`, `handoff`, `succession`, `journal` and `ab` do not go through the control ring. `param` is checked against the strategy's schema first; the update it sends is journaled with its `--source`.
 
 ## The socket
 
@@ -50,6 +50,7 @@ Replies start with `ok` or `error`, and `fastmm-ctl` exits 0 or 1, except for `s
 | `handoff` | `stop` for a successor waiting on the instance lock; the lock is released last ([Hand over a running session](hand-over-a-session.md)). |
 | `handoff keep` | The same, but the orders on the venues that can keep them stay for the successor to adopt; cancelled if it has not settled them within `[engine] succession_timeout_ms` ([Keep the orders resting](hand-over-a-session.md#keep-the-orders-resting)). |
 | `succession` | `ok settled adopted=<n>` once every venue's first reconciliation has ended (the orders an earlier session left were adopted or cancelled), else `ok waiting`. |
+| `journal` | `ok <path>`: the first part of the journal the session writes, which a [following standby](hand-over-a-session.md#when-the-running-session-dies) replays. |
 | `log-reopen` | Opens the log file again, as `SIGUSR1` does ([below](#rotate-the-log)). |
 | `status` | The `fastmm-top` frame plus the limits in force. |
 | `help` | The command list. |

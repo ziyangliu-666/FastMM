@@ -63,6 +63,7 @@ constexpr std::string_view kUsage =
     "                                           leave the orders resting for it to adopt\n"
     "  succession                               the orders an earlier session left: settled\n"
     "                                           (adopted or cancelled) or still waiting\n"
+    "  journal                                  the path of the journal this session writes\n"
     "  log-reopen                               open the log file again (SIGUSR1)\n"
     "  status                                   one line per topic\n"
     "  help                                     this text\n";
@@ -574,6 +575,12 @@ std::string control_command(std::string_view request, ControlPlane& plane) {
     if (!args.empty()) return error("succession takes no arguments");
     if (!plane.succession) return error("this session reports no succession");
     return plane.succession();
+  }
+  if (verb == "journal") {
+    if (!args.empty()) return error("journal takes no arguments");
+    const std::string path = plane.journal ? plane.journal() : std::string();
+    if (path.empty()) return error("this session writes no journal");
+    return ok(path);
   }
   return error("unknown command '" + std::string(verb) + "'; `help` lists them");
 }

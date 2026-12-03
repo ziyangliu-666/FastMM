@@ -346,6 +346,88 @@ TEST_CASE("handoff: orders left for a successor that never settles them are canc
         std::string::npos);
 }
 
+// A warm standby on the same engine name as a session that dies: it takes the lock the kernel frees
+// and adopts the orders the dead process left, as a handoff's successor does, and with
+// standby_follow it has replayed the dead session's journal up to where it ends.
+TEST_CASE("handoff: a warm standby adopts the orders of a session that died") {
+  ServerFixture fx;
+  SessionFiles f = adopting_config(fx, "handoff-crash");
+  {
+    std::string text = fastmm::test::read_file(f.config);
+    const std::string section = "[engine]\n";
+    text.replace(text.find(section), section.size(), section + "standby_follow = true\n");
+    std::ofstream(f.config, std::ios::trunc) << text;
+  }
+  const std::string log_a = f.config + ".a.log";
+  const std::string log_b = f.config + ".b.log";
+  const pid_t first = start(f, log_a, {});
+  REQUIRE_MESSAGE(wait_until([&] { return fx.server.open_client_order_ids().size() >= 2; }, 60000),
+                  "the first session never quoted: " << fastmm::test::read_file(log_a));
+  const std::uint16_t first_epoch = epoch_of(fx.server.open_client_order_ids().front());
+
+  const pid_t second = start(f, log_b, {"--standby"});
+  REQUIRE_MESSAGE(wait_until(
+                      [&] {
+                        return fastmm::test::read_file(log_b).find(
+                                   "standby: following the running session's journal") !=
+                               std::string::npos;
+                      },
+                      30000),
+                  "the standby never followed: " << fastmm::test::read_file(log_b));
+  std::this_thread::sleep_for(std::chrono::seconds(3));  // its books sync, its replay catches up
+  REQUIRE_FALSE(fx.server.open_client_order_ids().empty());
+  const std::uint64_t cancel_alls = fx.server.stats().cancel_all_requests;
+
+  REQUIRE(::kill(first, SIGKILL) == 0);
+  CHECK(reap(first) == -1);
+  const std::size_t left = fx.server.open_client_order_ids().size();
+  REQUIRE_MESSAGE(wait_until(
+                      [&] {
+                        return fastmm::test::read_file(log_b).find("left resting adopted so far") !=
+                               std::string::npos;
+                      },
+                      30000),
+                  "the standby never reconciled: " << fastmm::test::read_file(log_b));
+  const std::string b = fastmm::test::read_file(log_b);
+  INFO("standby's log: " << b);
+  CHECK(b.find("instance lock") != std::string::npos);
+  CHECK(b.find("cancelling unknown live order") == std::string::npos);
+  CHECK(fx.server.stats().cancel_all_requests == cancel_alls);
+  const auto number_after = [](const std::string& text, std::string_view key) {
+    const std::size_t at = text.find(key);
+    return at == std::string::npos ? -1 : std::atoi(text.c_str() + at + key.size());
+  };
+  // "sim: <n> order(s) an earlier session left resting adopted so far"
+  const std::size_t line = b.find("order(s) an earlier session left resting adopted so far");
+  REQUIRE(line != std::string::npos);
+  const std::size_t colon = b.rfind(": ", line);
+  REQUIRE(colon != std::string::npos);
+  const int adopted = std::atoi(b.c_str() + colon + 2);
+  const int replayed = std::max(0, number_after(b, "sim: replayed "));
+  MESSAGE("orders the dead session left " << left << ", adopted " << adopted
+                                          << ", executions replayed " << replayed);
+  CHECK(adopted > 0);
+  CHECK(static_cast<std::size_t>(adopted + replayed) >= left);
+  // The replay of the dead session's journal matched it to its end (BasicMM keeps no state).
+  CHECK(b.find("to its end") != std::string::npos);
+  CHECK(b.find("the strategy keeps no state") != std::string::npos);
+
+  REQUIRE_MESSAGE(wait_until(
+                      [&] {
+                        for (const std::string& id : fx.server.accepted_client_order_ids())
+                          if (epoch_of(id) > first_epoch) return true;
+                        return false;
+                      },
+                      30000),
+                  "the standby never quoted: " << fastmm::test::read_file(log_b));
+  REQUIRE(::kill(second, SIGTERM) == 0);
+  CHECK(reap(second) == live::kExitOk);
+  check_one_trader_at_a_time(fx, 2);
+  CHECK(fx.server.stats().open_orders == 0);
+  CHECK(booked_twice(f, "handoff-crash").empty());
+  CHECK(store_position(f, "handoff-crash") == fx.server.stats().position);
+}
+
 // The pause a handoff costs, cold and warm. Cold: the session stops, a new process starts from
 // nothing. Warm: a --standby has had its market data, books and strategy running all along, and
 // its private channels and reconciliation are all that is left once the lock is free.
