@@ -595,7 +595,14 @@ class QuoteManager {
       const Price pb = oms.get(b).price;
       return side == Side::Buy ? pa > pb : pa < pb;
     };
-    std::stable_sort(ladder.begin(), ladder.begin() + n, closer);
+    // An insertion sort, stable, of at most kMaxQuoteLevels + 1: std::stable_sort asks the heap for
+    // a buffer.
+    for (std::uint32_t i = 1; i < n; ++i) {
+      const Handle<Order> x = ladder[i];
+      std::uint32_t j = i;
+      for (; j > 0 && closer(x, ladder[j - 1]); --j) ladder[j] = ladder[j - 1];
+      ladder[j] = x;
+    }
     Handle<Order> spare{};
     if (n > kMaxQuoteLevels) {
       spare = ladder[--n];
