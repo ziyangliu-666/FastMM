@@ -193,7 +193,7 @@ TEST_CASE("core.engine.succession: the first reconciliation adopts an earlier se
               {{kBid1, Side::Buy, "99.00"},
                {kBid2, Side::Buy, "99.50", "0.014", "0.004"},
                {kAsk1, Side::Sell, "101.00"},
-               {ClientOrderId{}, Side::Buy, "98.00"},            // not FastMM's
+               {ClientOrderId{}, Side::Buy, "98.00"},               // not FastMM's
                {make_cl_ord_id(kEpoch, 99), Side::Buy, "97.00"}});  // this epoch: not left behind
   CHECK(r.engine->stats().orders_adopted == 3);
   CHECK(r.engine->oms().open_count() == 3);
@@ -242,8 +242,9 @@ TEST_CASE("core.engine.succession: the first reconciliation adopts an earlier se
   CHECK(r.engine->oms().stats().unknown_ids == 2);  // the two cancelled at the reconciliation only
 }
 
-TEST_CASE("core.engine.succession: without adopt_venues, and after the first reconciliation, "
-          "they are cancelled") {
+TEST_CASE(
+    "core.engine.succession: without adopt_venues, and after the first reconciliation, "
+    "they are cancelled") {
   Rig off(/*adopt=*/false);
   off.reconcile(kA, VenueId{0}, {{kBid1, Side::Buy, "99.00"}});
   CHECK(off.engine->stats().orders_adopted == 0);
@@ -264,8 +265,8 @@ TEST_CASE("core.engine.succession: without adopt_venues, and after the first rec
 TEST_CASE("core.engine.succession: more orders than quote levels: the farthest is cancelled") {
   Rig r(/*adopt=*/true);
   std::vector<Rig::Resting> orders;
-  const char* prices[] = {"90.00", "91.00", "92.00", "93.00", "94.00", "95.00", "96.00", "97.00",
-                          "98.00"};
+  const char* prices[] = {
+      "90.00", "91.00", "92.00", "93.00", "94.00", "95.00", "96.00", "97.00", "98.00"};
   std::uint32_t seq = 1;
   for (const char* p : prices) orders.push_back({make_cl_ord_id(kEpoch - 1, seq++), Side::Buy, p});
   r.reconcile(kA, VenueId{0}, orders);
@@ -299,15 +300,16 @@ TEST_CASE("core.engine.succession: HandOver sends nothing new and keeps the kept
   CHECK(r.transport.news().size() == 4);
   CHECK(r.transport.cancels().size() == 2);
   CHECK(r.transport.all<OutReplaceMsg>(EventType::OutReplace).empty());
-  const auto refused = r.engine->replace_order(r.transport.news()[0].cl_ord_id, px("99.40"),
-                                               qt("0.010"));
+  const auto refused =
+      r.engine->replace_order(r.transport.news()[0].cl_ord_id, px("99.40"), qt("0.010"));
   CHECK_FALSE(refused.has_value());
 
   // A reconciliation during the hand-over resumes nothing.
   const std::vector<OutNewOrderMsg> sent = r.transport.news();
-  r.reconcile(kA,
-              VenueId{0},
-              {{sent[0].cl_ord_id, sent[0].side, "99.50"}, {sent[1].cl_ord_id, sent[1].side, "101.00"}});
+  r.reconcile(
+      kA,
+      VenueId{0},
+      {{sent[0].cl_ord_id, sent[0].side, "99.50"}, {sent[1].cl_ord_id, sent[1].side, "101.00"}});
   CHECK(r.transport.news().size() == 4);
   CHECK(r.engine->oms().open_count() == 4);
 }

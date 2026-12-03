@@ -648,6 +648,7 @@ commands (one per datagram; the reply starts with ok or error)
                                            leave the orders resting for it to adopt
   succession                               the orders an earlier session left: settled
                                            (adopted or cancelled) or still waiting
+  journal                                  the path of the journal this session writes
   log-reopen                               open the log file again (SIGUSR1)
   status                                   one line per topic
   help                                     this text

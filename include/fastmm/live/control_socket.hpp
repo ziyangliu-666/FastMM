@@ -14,8 +14,8 @@
 // it can already send the process a signal. It carries no secrets and answers no queries beyond
 // what the status file already publishes.
 //
-// Everything but `param`, `ab`, `status`, `stop`, `handoff` and `succession` becomes a message on
-// the engine's control ring, so the journal records it and a replay reproduces it
+// Everything but `param`, `ab`, `status`, `stop`, `handoff`, `succession` and `journal` becomes a
+// message on the engine's control ring, so the journal records it and a replay reproduces it
 // (docs/explanation/determinism.md). `param` is validated by ParamPublisher on this thread and
 // reaches the engine as a ParamUpdate, which the journal records too; so do the updates of `ab
 // stop` and `ab promote`. `stop` is exactly what SIGTERM does; `handoff` is `stop` for a successor
@@ -93,6 +93,9 @@ struct ControlPlane {
   // has ended (the orders an earlier session left were adopted or cancelled by then), "ok waiting"
   // before. A session that handed its orders over asks its successor this.
   std::function<std::string()> succession;
+  // `journal`: the absolute path of the first part of the journal the session writes (empty: it
+  // writes none). A warm standby follows it ([engine] standby_follow).
+  std::function<std::string()> journal;
   // Clears the kill switch and the latched kill state, as SIGHUP does. False: the ring was full.
   std::function<bool()> clear_kill;
   // Venue name -> id, false when no venue has that name.

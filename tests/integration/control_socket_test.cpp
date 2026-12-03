@@ -449,6 +449,16 @@ TEST_CASE("integration.control: succession answers what the session reports") {
   CHECK(f.sent.empty());
 }
 
+TEST_CASE("integration.control: journal answers the path of the session's journal") {
+  Fake f;
+  CHECK(f.run("journal").starts_with("error this session writes no journal"));
+  f.plane.journal = [] { return std::string("/runs/mm-7.fmj"); };
+  CHECK(f.run("journal") == "ok /runs/mm-7.fmj\n");
+  CHECK(f.run("journal now").starts_with("error"));
+  CHECK(f.run("help").find("journal ") != std::string::npos);
+  CHECK(f.sent.empty());
+}
+
 TEST_CASE("integration.control: control_request asks, probes and reports an absent session") {
   Fake f;
   const std::string path = (std::filesystem::temp_directory_path() /

@@ -102,6 +102,10 @@ struct EngineSection {
   // successor to report them settled before it cancels them itself, ms.
   std::string succession = "cancel";
   int succession_timeout_ms = 10'000;
+  // fastmm-live --standby, warm: replay the running session's journal as it is written
+  // (backtest/journal_follower.hpp), so that a take-over after that session died restores the
+  // strategy state it had where its journal ends rather than the state file's.
+  bool standby_follow = false;
   // The store's markouts: the mid this many ms after each fill (core/record_stream.hpp).
   std::vector<std::int64_t> markout_ms;
   // fastmm-live: the engine thread stuck inside one turn of its loop this long (Engine::heartbeat

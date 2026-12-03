@@ -123,6 +123,36 @@ At takeover the engine receives the PnL from the kill file and the strategy stat
 
 A standby that stops before it took over cancels nothing: the orders at the venue are the running session's.
 
+## When the running session dies
+
+A warm standby next to a session that crashes, is killed or loses its host's process takes the lock as soon as the kernel frees it, within 10 ms, and starts as the session's successor. With `succession = "adopt"` it takes over the orders the dead process left resting, the way a [kept handoff](#keep-the-orders-resting) does: its first reconciliation adopts each one, the strategy's next quotes keep those that still match, and nothing is cancelled first. Fills between the death and the reconciliation come back with the venue's execution replay.
+
+The strategy state is the part a crash loses. The dead session wrote its state file last up to `[strategy] state_interval_s` before it died. Set this in the standby's configuration to restore the state the session had where its journal ends instead:
+
+```toml
+[engine]
+standby_follow = true
+```
+
+The standby then asks the running session for its journal (`fastmm-ctl journal` answers the same) and replays it on a thread of its own as it is written, the replay `fastmm-replay` runs, one record behind the writer. At takeover it reads to the end of what the dead process wrote and restores the replayed strategy's `state()`:
+
+```text
+standby: following the running session's journal runs/mm-1796400461879419132.fmj
+standby: instance lock runs/mm.lock taken over
+standby: the strategy's state is where the journal runs/mm-1796400461879419132.fmj ends (412907 events replayed exactly, 5120 bytes), not the state file's
+```
+
+It uses the state file as before when the replay is no proof of the session's state:
+
+| Case | Log line |
+|---|---|
+| The session ended its engine itself (a stop or a handoff, which write the state file last) | `the session before ended its journal ... itself` |
+| A message the replay sent differs from the journal's outbound records | `the replay of ... did not send what the session sent (message <n> differs ...)` |
+| The replay was still catching up with a long journal, or did not reach the end within 2 s | `the replay of ... had not reached its end` |
+| The journal is another strategy's, or a state in it has another `state_version` | `following ... stopped: ...` |
+
+Following needs the strategy's replay runner: a registered C++ strategy has one, a `LiveStrategy` sets `make_replay`. It costs the standby one replay of the session's inbound events, on the cores of its other threads. A `--takeover` does not follow: the session it replaces stops and writes its state file last.
+
 ## When a step fails
 
 Until the running session accepts the handoff, every failure leaves it trading. After that, every failure ends with no process trading and no order resting.
@@ -136,7 +166,7 @@ Until the running session accepts the handoff, every failure leaves it trading. 
 | The lock is not free `[engine] handoff_timeout_ms` (75000 ms) after the handoff | `--takeover` exits 8. The old session is already stopping, so start again. |
 | After `handoff keep`, the new process does not settle the orders within `succession_timeout_ms` | The old process cancels them on every venue that kept them, then exits (5 if a cancel-all failed). |
 | The new process fails after taking the lock | It exits with that code and releases the lock. Start the old or the new build again. |
-| The running session crashes while a `--standby` waits | The standby takes the lock and starts as [after a crash](running-in-production.md#restarts). |
+| The running session crashes while a `--standby` waits | The standby takes the lock and starts as [after a crash](running-in-production.md#restarts), adopting the orders left with `succession = "adopt"` ([When the running session dies](#when-the-running-session-dies)). |
 | `SIGINT` or `SIGTERM` to a waiting `--standby` | It exits 0 and cancels nothing. |
 | The kill file holds a latched `max_loss` trip at takeover | It exits 6 before opening its private channels. |
 
@@ -147,7 +177,7 @@ Until the running session accepts the handoff, every failure leaves it trading. 
 | Position | the store and the venue's execution replay; the old session writes its last fill before releasing the lock |
 | Kill switch and `[risk] max_loss` budget | `[engine] kill_file`, written last by the old session |
 | Client order ids | the next epoch from `[engine] epoch_file`; the epoch is the high 16 bits of every id, so the two sessions' ids never meet |
-| Strategy state | `state()` and `restore()` with `[strategy] state_file` ([Strategy API](../../reference/strategy-api.md#state-across-sessions)), in C++ and Python |
+| Strategy state | `state()` and `restore()` with `[strategy] state_file` ([Strategy API](../../reference/strategy-api.md#state-across-sessions)), in C++ and Python; after a crash, from the replayed journal with `standby_follow` |
 | `fastmm-ctl param`, `limits` and scoped pulls | not carried: put them in the new configuration |
 
 The handoff cancels and requotes, so the old orders' queue positions are lost, unless the orders are [kept](#keep-the-orders-resting).

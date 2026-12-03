@@ -66,6 +66,10 @@ struct LiveStrategy {
   // venues' reference data has loaded and before any session thread starts. An exception or
   // nullptr gives kExitConfig.
   std::function<std::unique_ptr<IEngineRunner>(RunnerDeps& deps)> make;
+  // The same strategy on a replay of a journal (deps.backend is a sim::ReplayBackend), for a warm
+  // standby that follows the running session's journal ([engine] standby_follow). Unset: it does
+  // not follow.
+  std::function<std::unique_ptr<IEngineRunner>(RunnerDeps& deps)> make_replay;
   // Called after the engine thread has stopped, before the runner is destroyed.
   std::function<void(IEngineRunner& runner)> finished;
   // The control socket's `param`: validates the (name, value) pairs against this strategy's schema

@@ -41,6 +41,7 @@ Every FastMM program reads one TOML file passed with `--config <file.toml>`. Exa
 | `lock_file` | string |  | the instance lock's file (default "<journal_dir>/<name>.lock") |
 | `handoff_timeout_ms` | integer |  | fastmm-live --takeover: how long to wait for the running session to release the instance lock once it accepted the handoff, ms (default 75000) |
 | `succession` | string |  | fastmm-live, the orders resting at a handoff: cancel (the old session cancels them) \| adopt (--takeover asks it to leave them, and the new session adopts an earlier session's orders at each venue's first reconciliation, on venues that can) (default cancel) |
+| `standby_follow` | boolean |  | fastmm-live --standby: replay the running session's journal as it is written, so a take-over after that session died restores the strategy state where its journal ends (default false) |
 | `succession_timeout_ms` | integer |  | fastmm-live: how long a session that left its orders to a successor waits for it to report them settled before it cancels them itself, ms (default 10000) |
 | `markout_ms` | integer array |  | with a store, the mid at each fill and this many ms after it, up to 4 horizons, in the store's markouts table (fastmm-pnl ab); e.g. [1000, 10000, 60000] (default: none) |
 | `stall_ms` | integer |  | fastmm-live: an engine thread that has not finished a turn of its loop for this long (a strategy hook that never returns) is given up: every venue cancels all its orders and the process exits with code 5, ms; 0 = never (default 10000) |

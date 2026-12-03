@@ -158,6 +158,13 @@ inline constexpr KeySpec kConfigSchema[] = {
      "(--takeover asks it to leave them, and the new session adopts an earlier session's orders "
      "at each venue's first reconciliation, on venues that can) (default cancel)"},
     {"engine",
+     "standby_follow",
+     KeyType::Bool,
+     false,
+     "fastmm-live --standby: replay the running session's journal as it is written, so a "
+     "take-over after that session died restores the strategy state where its journal ends "
+     "(default false)"},
+    {"engine",
      "succession_timeout_ms",
      KeyType::Int,
      false,
