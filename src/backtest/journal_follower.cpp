@@ -10,6 +10,8 @@
 
 #include <fmt/format.h>
 
+#include <array>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <exception>
@@ -48,6 +50,7 @@ struct JournalFollower::Puller {
   sim::ReplayTransport* transport = nullptr;
   IEngineRunner* runner = nullptr;
   std::string error;                  // a state the replay cannot restore
+  std::array<char, 256> failed{};     // why a record could not be read (pull)
   std::optional<std::string> staged;  // a take-over's state read before the runner was there
   std::uint32_t staged_version = 0;
 
@@ -147,12 +150,20 @@ struct JournalFollower::Puller {
     return h;
   }
 
+  // A record that cannot be read (a part that is not this session's, a torn one) ends the follow
+  // with an error: the replay stops short of the journal's end, and its state is not the session's
+  // there.
   static const EventHeader* pull(void* ctx) noexcept {
+    auto* p = static_cast<Puller*>(ctx);
     try {
-      return static_cast<Puller*>(ctx)->next();
-    } catch (const std::exception&) {
-      return nullptr;  // a part that is not this session's: the follow ends there
+      return p->next();
+    } catch (const std::exception& e) {
+      std::snprintf(p->failed.data(), p->failed.size(), "%s", e.what());
+    } catch (...) {
+      std::snprintf(p->failed.data(), p->failed.size(), "%s", "the journal could not be read");
     }
+    p->ended = true;
+    return nullptr;
   }
 };
 
@@ -267,6 +278,7 @@ void JournalFollower::run() {
     }
     r.engine_ns = backend.clock.now().ns;
     r.error = puller.error;
+    if (r.error.empty() && puller.failed[0] != '\0') r.error = puller.failed.data();
     if (r.error.empty() && stop_.load(std::memory_order_relaxed) &&
         !gone_.load(std::memory_order_acquire))
       r.error = "stopped";

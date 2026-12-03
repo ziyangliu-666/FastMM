@@ -330,3 +330,19 @@ TEST_CASE("backtest.follow: another strategy's journal is refused") {
   CHECK(r->error.find("the journal's strategy is 'basic_mm'") != std::string::npos);
   CHECK_FALSE(r->has_state);
 }
+
+TEST_CASE("backtest.follow: a part of another session ends the follow with an error") {
+  std::string end_state;
+  const std::string source = record("follow_foreign_src.fmj", end_state);
+  const std::string path = tmp_journal("follow_foreign.fmj");
+  rewrite(source, path, SIZE_MAX, 1U << 16);
+  REQUIRE(std::filesystem::exists(JournalFileWriter::part_path(path, 1)));
+  // The recorded session's journal (another session id) takes the place of the second part.
+  std::filesystem::copy_file(source,
+                             JournalFileWriter::part_path(path, 1),
+                             std::filesystem::copy_options::overwrite_existing);
+  const FollowerResult r = follow_finished(path);
+  INFO(r.error << " " << r.mismatch);
+  CHECK(r.error.find("is not a part of the session") != std::string::npos);
+  CHECK_FALSE(r.clean_end);
+}
