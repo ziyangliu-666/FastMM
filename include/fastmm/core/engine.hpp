@@ -6059,6 +6059,9 @@ class Engine {
       static_cast<void>(submit_cancel(spare));
       flush_out();
     }
+    // Reduce-only mode (the session's, a venue's, an instrument's) leaves no order resting that
+    // adds to the position, an adopted one included.
+    if (FASTMM_UNLIKELY(ro_count_ != 0)) cancel_if_adding(u.handle);
     return true;
   }
 

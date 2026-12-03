@@ -93,8 +93,9 @@ struct Rig {
   std::unique_ptr<E> engine;
 
   // Both venues wait for their first reconciliation; `adopt` adopts at venue 0's.
-  explicit Rig(bool adopt) {
+  explicit Rig(bool adopt, bool reduce_only = false) {
     EngineConfig cfg;
+    cfg.reduce_only = reduce_only;
     cfg.risk.max_open_orders = 32;
     cfg.quotes.min_requote_interval = Duration{};
     cfg.session_epoch = kEpoch;
@@ -312,4 +313,15 @@ TEST_CASE("core.engine.succession: HandOver sends nothing new and keeps the kept
       {{sent[0].cl_ord_id, sent[0].side, "99.50"}, {sent[1].cl_ord_id, sent[1].side, "101.00"}});
   CHECK(r.transport.news().size() == 4);
   CHECK(r.engine->oms().open_count() == 4);
+}
+
+TEST_CASE("core.engine.succession: in reduce-only mode an adopted order that adds is cancelled") {
+  Rig r(/*adopt=*/true, /*reduce_only=*/true);
+  // Flat: both sides add.
+  r.reconcile(kA, VenueId{0}, {{kBid1, Side::Buy, "99.00"}, {kAsk1, Side::Sell, "101.00"}});
+  CHECK(r.engine->stats().orders_adopted == 2);
+  const std::vector<OutCancelMsg> cancels = r.transport.cancels();
+  REQUIRE(cancels.size() == 2);
+  CHECK(cancels[0].cl_ord_id == kBid1);
+  CHECK(cancels[1].cl_ord_id == kAsk1);
 }
