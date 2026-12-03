@@ -74,6 +74,25 @@ All notable changes are recorded here (Keep a Changelog format).
 - backtest: an `[[instruments]]` entry a `[[universe]]` rule matches is listed when the data first names it.
 - tools: `journal_dump.py` prints a listing's cause and the `Claim` command.
 - core: `[risk.underlying."*"]` and `[gateway.underlying."*"]` give every other base asset a net limit of its own, a listed instrument's included.
+- apps: `fastmm-sentinel` on a second host cancels a session's orders when its lease runs out.
+- live: `[engine] sentinel`, `sentinel_lease_ms` and `sentinel_key` make a session renew a lease over UDP.
+- core: a session quotes only while it holds its sentinel's lease; losing it pulls quotes and cancels orders.
+- live: a clean stop releases the lease; a failed cancel-all leaves it to the sentinel's sweep.
+- live: `[engine] succession = "adopt"` hands a session over without cancelling: `--takeover` sends `handoff keep`.
+- core: the new session adopts an earlier session's resting orders at each venue's first reconciliation.
+- core: adopted orders join the quote ladder ranked from the touch, so matching quotes keep their queue place.
+- core: `ControlCommand::HandOver` stops a session sending while its orders rest for the successor.
+- live: an old session cancels its kept orders if the successor has not settled them in `succession_timeout_ms`.
+- apps: `fastmm-ctl handoff keep` and `succession` (settled or waiting) on the control socket.
+- venues: `VenueCapabilities::adopt_orders`; Binance Spot has it and learns snapshot orders for replaces.
+- core: the journal header records `adopt_venues`, so a replay adopts what the session adopted.
+- tools: `journal_dump.py` names the `Lease` control.
+- live: a warm standby adopts the orders of a session that died, with `succession = "adopt"`.
+- live: `[engine] standby_follow` replays the running session's journal as it is written; after a crash the standby restores the strategy state where the journal ends.
+- backtest: `JournalFollower` replays a journal while it grows and checks every message against the recording.
+- apps: `fastmm-ctl journal` answers the path of the journal a session writes.
+- core: `JournalReader::set_pull` reads past the end of what is mapped; `IEngineRunner::snapshot_strategy_state`.
+- live: `LiveStrategy::make_replay` builds a strategy's runner on a replay.
 
 ### Changed
 - core: the instrument tables are sized at start-up from the instrument table, no longer capped at 256.

@@ -153,7 +153,10 @@ void register_binance_venue(VenueRegistry& r) {
                                     .account_pools = true,
                                     .bind_source = true,
                                     // sub-account/universalTransfer with transfer_api_key_env
-                                    .internal_transfer = true},
+                                    .internal_transfer = true,
+                                    // no venue-side cancel on disconnect; snapshot orders get
+                                    // shadows (BinanceVenue::on_open_orders)
+                                    .adopt_orders = true},
                            .make = &make}));
 }
 

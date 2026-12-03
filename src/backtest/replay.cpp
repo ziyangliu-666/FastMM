@@ -119,9 +119,7 @@ JournalInfo inspect_journal(const std::string& path) {
   return info;
 }
 
-BacktestConfig journal_config(const std::string& path) {
-  JournalReader reader;
-  open_or_throw(reader, path);
+BacktestConfig journal_config(const JournalReader& reader, const std::string& path) {
   const std::string_view text = reader.config_text();
   if (text.empty()) {
     throw std::runtime_error("journal " + path + " does not embed its configuration (format v" +
@@ -141,16 +139,94 @@ BacktestConfig journal_config(const std::string& path) {
     // state snapshots come back as the journal's timers.
     cfg.engine.state_file.clear();
     cfg.engine.checkpoint_interval = Duration{};
-    if (std::optional<std::string> restored = restored_state(reader))
-      cfg.engine.initial_state = *restored;
     return cfg;
   } catch (const std::exception& e) {
     throw std::runtime_error("journal " + path + ": embedded configuration: " + e.what());
   }
 }
 
+BacktestConfig journal_config(const std::string& path) {
+  JournalReader reader;
+  open_or_throw(reader, path);
+  BacktestConfig cfg = journal_config(reader, path);
+  if (std::optional<std::string> restored = restored_state(reader))
+    cfg.engine.initial_state = *restored;
+  return cfg;
+}
+
 ReplayResult replay_journal(const std::string& path, const ReplayOptions& opt) {
   return replay_journal(path, journal_config(path), opt);
+}
+
+void build_replay(JournalReader& reader,
+                  const BacktestConfig& cfg,
+                  const ReplayOptions& opt,
+                  const ReplayStrategy* custom,
+                  sim::ReplayBackend& backend,
+                  ReplayRun& run) {
+  InstrumentTable& instruments = run.instruments;
+  for (const Instrument& inst : reader.instruments()) {
+    if (!instruments.add(inst)) throw std::runtime_error("replay: bad instrument table in journal");
+  }
+  if (instruments.size() == 0) instruments = cfg.instruments;
+
+  const JournalFileHeader& header = reader.header();
+  const bool session = opt.session_from_journal && reader.has_session();
+  run.session = session;
+  backend.transport.set_supports_replace(cfg.transport.supports_replace);
+  for (const sim::SimVenueConfig& v : cfg.transport.venues)
+    backend.transport.set_supports_replace(v.venue, v.supports_replace);
+  if (session) {
+    // The recording's effective cancel-replace per venue (live: venue capability && config).
+    for (std::uint8_t v = 0; v < kMaxVenues; ++v)
+      backend.transport.set_supports_replace(VenueId{v}, ((header.replace_venues >> v) & 1U) != 0);
+  }
+  // A live session's feed showed its own orders (a journal with a TSC calibration is live), and a
+  // backtest's with own_orders_in_feed.
+  backend.transport.set_own_in_feed(session_saw_own(header));
+
+  RunnerDeps& deps = run.deps;
+  deps.engine = cfg.engine;
+  deps.engine.venue_names = cfg.venue_names;
+  deps.engine.fees = cfg.transport.fees;
+  deps.engine.queue_conservatism_bps = cfg.transport.queue_conservatism_bps;
+  // The recording converted with the table it ran on (a live session's comes from the venues).
+  if (cfg.accounting.configured()) {
+    BacktestConfig c = cfg;
+    deps.engine.fx = c.fx_plan(instruments);
+  }
+  if (cfg.underlying.configured()) deps.engine.underlying = cfg.underlying_plan(instruments);
+  // Recorded by an engine that replaced quotes only if every venue it traded could.
+  if (reader.has_session() && (header.header_flags & kHeaderReplacePerVenue) == 0)
+    deps.engine.quotes.replace_all_venues = true;
+  if (session) {
+    deps.engine.session_epoch = header.session_epoch;
+    deps.engine.quoting_enabled = header.quoting_enabled != 0;
+    deps.engine.rng_seed = header.rng_seed;
+    deps.engine.await_reconcile = header.await_reconcile;
+    deps.engine.adopt_venues = header.adopt_venues;
+  }
+  deps.instruments = &instruments;
+  deps.params = cfg.params;
+  deps.backend = &backend;
+  deps.record_ring = opt.record_ring;
+  backend.feed.set_param_updates(opt.param_updates);
+  std::unique_ptr<IEngineRunner>& runner = run.runner;
+  if (custom != nullptr) {
+    if (custom->schema != nullptr) backend.feed.set_param_schema(*custom->schema);
+    if (custom->make) runner = custom->make(deps);
+    if (runner == nullptr)
+      throw std::invalid_argument("replay: strategy '" + run.strategy + "' built no runner");
+  } else {
+    register_builtin_strategies();
+    const StrategyEntry* entry = StrategyRegistry::instance().find(run.strategy);
+    if (entry == nullptr)
+      throw std::invalid_argument("replay: unknown strategy '" + run.strategy + "'");
+    backend.feed.set_param_schema(*entry->schema);
+    runner = StrategyRegistry::instance().make(run.strategy, TransportKind::Replay, deps);
+    if (runner == nullptr)
+      throw std::invalid_argument("replay: strategy '" + run.strategy + "' has no replay factory");
+  }
 }
 
 namespace {
@@ -190,73 +266,15 @@ ReplayResult replay_impl(const std::string& path,
   res.recorded_sha256 = recorded.hex();
   res.recorded_messages = recorded.count();
 
-  InstrumentTable instruments;
-  for (const Instrument& inst : reader.instruments()) {
-    if (!instruments.add(inst)) throw std::runtime_error("replay: bad instrument table in journal");
-  }
-  if (instruments.size() == 0) instruments = cfg.instruments;
-
-  const JournalFileHeader& header = reader.header();
-  const bool session = opt.session_from_journal && reader.has_session();
-  res.session_restored = session;
-  const Timestamp start{header.start_ts_ns};
-  sim::ReplayBackend backend(reader, start);
-  backend.transport.set_supports_replace(cfg.transport.supports_replace);
-  for (const sim::SimVenueConfig& v : cfg.transport.venues)
-    backend.transport.set_supports_replace(v.venue, v.supports_replace);
-  if (session) {
-    // The recording's effective cancel-replace per venue (live: venue capability && config).
-    for (std::uint8_t v = 0; v < kMaxVenues; ++v)
-      backend.transport.set_supports_replace(VenueId{v}, ((header.replace_venues >> v) & 1U) != 0);
-  }
-  // A live session's feed showed its own orders (a journal with a TSC calibration is live), and a
-  // backtest's with own_orders_in_feed.
-  backend.transport.set_own_in_feed(session_saw_own(header));
+  sim::ReplayBackend backend(reader, Timestamp{reader.header().start_ts_ns});
+  ReplayRun run;
+  run.strategy = res.strategy;
+  build_replay(reader, cfg, opt, custom, backend, run);
+  res.session_restored = run.session;
   backend.transport.set_dropped(std::move(dropped));
   const std::size_t expected_count = expected.size();
   if (opt.verify) backend.transport.set_expected(std::move(expected));
-
-  RunnerDeps deps;
-  deps.engine = cfg.engine;
-  deps.engine.venue_names = cfg.venue_names;
-  deps.engine.fees = cfg.transport.fees;
-  deps.engine.queue_conservatism_bps = cfg.transport.queue_conservatism_bps;
-  // The recording converted with the table it ran on (a live session's comes from the venues).
-  if (cfg.accounting.configured()) {
-    BacktestConfig c = cfg;
-    deps.engine.fx = c.fx_plan(instruments);
-  }
-  if (cfg.underlying.configured()) deps.engine.underlying = cfg.underlying_plan(instruments);
-  // Recorded by an engine that replaced quotes only if every venue it traded could.
-  if (reader.has_session() && (header.header_flags & kHeaderReplacePerVenue) == 0)
-    deps.engine.quotes.replace_all_venues = true;
-  if (session) {
-    deps.engine.session_epoch = header.session_epoch;
-    deps.engine.quoting_enabled = header.quoting_enabled != 0;
-    deps.engine.rng_seed = header.rng_seed;
-    deps.engine.await_reconcile = header.await_reconcile;
-  }
-  deps.instruments = &instruments;
-  deps.params = cfg.params;
-  deps.backend = &backend;
-  deps.record_ring = opt.record_ring;
-  backend.feed.set_param_updates(opt.param_updates);
-  std::unique_ptr<IEngineRunner> runner;
-  if (custom != nullptr) {
-    if (custom->schema != nullptr) backend.feed.set_param_schema(*custom->schema);
-    if (custom->make) runner = custom->make(deps);
-    if (runner == nullptr)
-      throw std::invalid_argument("replay: strategy '" + res.strategy + "' built no runner");
-  } else {
-    register_builtin_strategies();
-    const StrategyEntry* entry = StrategyRegistry::instance().find(res.strategy);
-    if (entry == nullptr)
-      throw std::invalid_argument("replay: unknown strategy '" + res.strategy + "'");
-    backend.feed.set_param_schema(*entry->schema);
-    runner = StrategyRegistry::instance().make(res.strategy, TransportKind::Replay, deps);
-    if (runner == nullptr)
-      throw std::invalid_argument("replay: strategy '" + res.strategy + "' has no replay factory");
-  }
+  std::unique_ptr<IEngineRunner>& runner = run.runner;
   if (runner->keeps_state())
     check_state_versions("replay", reader, res.strategy, runner->strategy_state_version());
 

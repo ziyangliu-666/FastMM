@@ -204,6 +204,8 @@ struct OmsStats {
   // Orders a reconciliation snapshot did not report that still had working quantity: the venue
   // ended them and never said how, so the position may be short by up to that much.
   std::uint64_t reconcile_unresolved = 0;
+  // Orders an earlier session left resting that this one took over (Oms::adopt).
+  std::uint64_t adopted = 0;
 };
 
 enum class OrderClass : std::uint8_t { Open, RecentlyTerminal, Unknown };
@@ -633,6 +635,62 @@ class Oms {
       o.state = o.cum_qty.is_zero() ? OrderState::Live : OrderState::PartiallyFilled;
       u.changed = true;
     }
+    finish_update(u, h, o);
+    return u;
+  }
+  // A reconciliation reports an order this OMS does not know that the engine takes over (an earlier
+  // session of this engine left it resting, [engine] succession = "adopt"): it becomes an open
+  // order as the snapshot describes it, working, its cumulative quantity the venue's. That quantity
+  // is not a missed fill: the session that placed it booked its fills, and the venue's execution
+  // replay books the rest. Ignored (u.changed false) for an id already known, a pool full and an
+  // order the snapshot does not describe (no price or quantity, nothing left to fill).
+  OmsUpdate adopt(const ReconcileMsg& m, std::uint32_t user_tag, Timestamp now) noexcept {
+    OmsUpdate u;
+    if (m.hdr.instrument.value >= open_per_inst_.size() || !m.cl_ord_id.valid() ||
+        !m.price.is_positive() || !m.orig_qty.is_positive() || m.cum_qty >= m.orig_qty ||
+        ids_.find(m.cl_ord_id) != nullptr)
+      return u;
+    const Handle<Order> h = pool_.allocate();
+    if (!h.valid()) return u;
+    if (!add_open(m.cl_ord_id, h)) {
+      pool_.free(h);
+      return u;
+    }
+    by_inst_.set(by_inst_.bucket(m.hdr.instrument.value), h.idx);
+    Order& o = pool_.get(h);
+    o = Order{};
+    o.cl_ord_id = m.cl_ord_id;
+    o.venue_order_id = m.venue_order_id;
+    o.instrument = m.hdr.instrument;
+    o.venue = m.hdr.venue;
+    o.side = m.side;
+    o.type = m.type;
+    o.tif = m.tif;
+    o.flags =
+        static_cast<std::uint8_t>(Order::kReconciled | Order::kSeenInReconcile | Order::kSynthetic |
+                                  (m.type == OrderType::PostOnly ? Order::kPostOnly : 0));
+    o.state = m.cum_qty.is_positive() ? OrderState::PartiallyFilled : OrderState::Live;
+    o.price = m.price;
+    o.qty = m.orig_qty;
+    o.cum_qty = m.cum_qty.is_positive() ? m.cum_qty : Qty{};
+    o.created = now;
+    o.user_tag = user_tag;
+    OrderTrail& t = trails_[h.idx];
+    t = OrderTrail{};
+    t.times.sent = now;
+    t.times.local_ack = now;
+    t.placed = now;
+    t.placed_px = m.price;
+    estimates_[h.idx] = Estimate{};
+    ++stats_.adopted;
+    ++stats_.open;
+    ++open_per_inst_[o.instrument.value];
+    open_qty_[o.instrument.value][static_cast<std::size_t>(o.side)] += o.leaves_qty();
+    Price& best = best_own_[o.instrument.value][static_cast<std::size_t>(o.side)];
+    if (best.is_zero() || better(o.side, o.price, best)) best = o.price;
+    u.prev = OrderState::PendingNew;
+    u.known = true;
+    u.changed = true;
     finish_update(u, h, o);
     return u;
   }

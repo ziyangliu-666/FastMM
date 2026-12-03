@@ -988,6 +988,13 @@ Config Config::parse(std::string_view text, const LoadOptions& opts, std::string
     get(*t, "handoff_timeout_ms", e.handoff_timeout_ms);
     if (e.handoff_timeout_ms <= 0)
       fail_at(*t->get("handoff_timeout_ms"), "handoff_timeout_ms must be > 0");
+    get(*t, "succession", e.succession);
+    if (e.succession != "cancel" && e.succession != "adopt")
+      fail_at(*t->get("succession"), "succession must be cancel|adopt");
+    get(*t, "succession_timeout_ms", e.succession_timeout_ms);
+    if (e.succession_timeout_ms <= 0)
+      fail_at(*t->get("succession_timeout_ms"), "succession_timeout_ms must be > 0");
+    get(*t, "standby_follow", e.standby_follow);
     if (const auto* arr = t->get_as<toml::array>("markout_ms")) {
       for (const toml::node& n : *arr) {
         const std::int64_t ms = n.value_or<std::int64_t>(0);
@@ -998,6 +1005,16 @@ Config Config::parse(std::string_view text, const LoadOptions& opts, std::string
     }
     get(*t, "stall_ms", e.stall_ms);
     if (e.stall_ms < 0) fail_at(*t->get("stall_ms"), "stall_ms must be >= 0 (0 disables)");
+    get(*t, "sentinel", e.sentinel);
+    if (!e.sentinel.empty() && e.sentinel.rfind(':') == std::string::npos)
+      fail_at(*t->get("sentinel"), "sentinel must be \"host:port\"");
+    get(*t, "sentinel_lease_ms", e.sentinel_lease_ms);
+    if (e.sentinel_lease_ms < 50 || e.sentinel_lease_ms > 60'000)
+      fail_at(*t->get("sentinel_lease_ms"), "sentinel_lease_ms must be 50 to 60000");
+    get(*t, "sentinel_key", e.sentinel_key);
+    if (!e.sentinel_key.empty() && !has_env_reference(e.sentinel_key) && !opts.allow_inline_secrets)
+      fail_at(*t->get("sentinel_key"),
+              "sentinel_key is a secret: use ${ENV_VAR} or --allow-inline-secrets");
     get(*t, "rng_seed", e.rng_seed);
     get(*t, "md_ring_bytes", e.md_ring_bytes);
     get(*t, "order_ring_bytes", e.order_ring_bytes);
@@ -1881,6 +1898,11 @@ std::string Config::redacted() const {
   kv("instance_lock", engine.instance_lock);
   kq("lock_file", engine.lock_file);
   kv("handoff_timeout_ms", engine.handoff_timeout_ms);
+  if (engine.succession != "cancel") {
+    kq("succession", engine.succession);
+    kv("succession_timeout_ms", engine.succession_timeout_ms);
+  }
+  if (engine.standby_follow) kv("standby_follow", engine.standby_follow);
   if (!engine.markout_ms.empty()) {
     std::string list;
     for (const std::int64_t ms : engine.markout_ms)
@@ -1888,6 +1910,11 @@ std::string Config::redacted() const {
     out += "markout_ms = [" + list + "]\n";
   }
   kv("stall_ms", engine.stall_ms);
+  if (!engine.sentinel.empty()) {
+    kq("sentinel", engine.sentinel);
+    kv("sentinel_lease_ms", engine.sentinel_lease_ms);
+    if (!engine.sentinel_key.empty()) kq("sentinel_key", "***");
+  }
   kv("rng_seed", engine.rng_seed);
   kv("max_events_per_step", engine.max_events_per_step);
   kv("feed_budget_per_ring", engine.feed_budget_per_ring);
@@ -2335,6 +2362,12 @@ std::string Config::effective_toml() const {
   e.insert("instance_lock", engine.instance_lock);
   e.insert("lock_file", engine.lock_file);
   e.insert("handoff_timeout_ms", static_cast<std::int64_t>(engine.handoff_timeout_ms));
+  // Only when set, so a configuration without it keeps its effective text and hash.
+  if (engine.succession != "cancel") {
+    e.insert("succession", engine.succession);
+    e.insert("succession_timeout_ms", static_cast<std::int64_t>(engine.succession_timeout_ms));
+  }
+  if (engine.standby_follow) e.insert("standby_follow", true);
   // Only when set, so a configuration without it keeps its effective text and hash.
   if (!engine.markout_ms.empty()) {
     toml::array horizons;

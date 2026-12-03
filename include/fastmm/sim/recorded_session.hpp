@@ -103,9 +103,9 @@ struct RecordedSession {
 // controls_from_journal): quotes pulled and resumed, a flatten, limits changed, a kill switch
 // tripped or reset, reduce-only mode switched, a pool home moved by the operator or the planner
 // (the engine's own home changes are records, kSynthetic, and the run makes them again), a pool's
-// sweep turned on, off or paused. A control
-// socket's Stop ends the session and with it the data; what else the engine takes on this path
-// concerns the process, not the trading.
+// sweep turned on, off or paused, the sentinel's lease lost or held again, the orders handed to a
+// successor. A control socket's Stop ends the session and with it the data; what else the engine
+// takes on this path concerns the process, not the trading.
 [[nodiscard]] constexpr bool replayable_control(ControlCommand c) noexcept {
   switch (c) {
     case ControlCommand::PullQuotes:
@@ -120,6 +120,8 @@ struct RecordedSession {
     case ControlCommand::ReduceOnly:
     case ControlCommand::PoolHome:
     case ControlCommand::PoolSweep:
+    case ControlCommand::Lease:
+    case ControlCommand::HandOver:
       return true;
     default:
       return false;

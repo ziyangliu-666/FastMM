@@ -86,6 +86,7 @@ The log reads `venue <id> kill switch engaged (<reason>, flags=0x2)`, then `<n> 
 - Market data lost or stale: the engine pulls that venue's quotes and requotes once the book is valid again.
 - Order channel lost: with `cancel_on_order_channel_loss = true`, the default, the connector cancels over REST, reconnects with backoff and reconciles. Repeated authentication failure ends in `VenueFatal`.
 - A venue rejecting one order: counted per reason ([Troubleshooting](troubleshooting.md#orders-and-reconciliation)).
+- The [sentinel](run-a-sentinel.md)'s lease lost: the engine pulls its quotes and cancels its orders, and quotes again once the lease is granted.
 
 ## After a kill the engine trips itself
 
@@ -209,6 +210,8 @@ fastmm-live: exit code 0
 
 ## When cancel_all failed
 
+With a [sentinel](run-a-sentinel.md), a session whose cancel-all failed does not release its lease, so the sentinel cancels on every account after its grace.
+
 1. Cancel the open orders on the venue's website or app.
 2. Find the cause in the ERROR lines before the shutdown line:
 
@@ -227,4 +230,4 @@ fastmm-live: exit code 0
     | other | the venue is down |
 
 3. Confirm the venue shows no open orders before you start anything. Deribit with `cancel_on_disconnect = true`, Binance USDⓈ-M with `dead_mans_switch_ms` and Bybit with DCP armed also cancel once the connection is gone ([Run in production](running-in-production.md#venue-side-cancel-switches)).
-4. A restart sweeps what is left: each connector queries open orders on its first connect and the engine cancels those it does not know (`cancelling unknown live order <id>`), manual orders included. With `[engine] cancel_unknown = "own"` it cancels only those with a FastMM client order id ([Configuration](../../reference/configuration.md#engine)). Until then they rest and can fill; the restarted session books those fills.
+4. A restart sweeps what is left: each connector queries open orders on its first connect and the engine cancels those it does not know (`cancelling unknown live order <id>`), manual orders included. With `[engine] cancel_unknown = "own"` it cancels only those with a FastMM client order id ([Configuration](../../reference/configuration.md#engine)). With `[engine] succession = "adopt"` it adopts the ones an earlier session of the engine left, on venues that can, and the strategy's quotes decide what becomes of them ([Keep the orders resting](hand-over-a-session.md#keep-the-orders-resting)). Until then they rest and can fill; the restarted session books those fills.

@@ -416,10 +416,11 @@ TEST_CASE("integration.control: handoff is refused without a handler and passes 
   Fake f;
   CHECK(f.run("handoff").starts_with("error"));  // a plane that cannot hand over
   std::string refusal = "this session holds no instance lock";
-  int calls = 0;
-  f.plane.handoff = [&] {
-    ++calls;
-    return refusal;
+  std::uint32_t kept = 0;
+  std::vector<bool> asked;
+  f.plane.handoff = [&](bool keep) {
+    asked.push_back(keep);
+    return ControlPlane::Handoff{refusal, kept};
   };
   const std::string reply = f.run("handoff");
   CHECK(reply.starts_with("error"));
@@ -427,9 +428,35 @@ TEST_CASE("integration.control: handoff is refused without a handler and passes 
   refusal.clear();
   CHECK(f.run("handoff").starts_with("ok"));
   CHECK(f.run("handoff now").starts_with("error"));
-  CHECK(calls == 2);
+  // keep: the session says whether any venue keeps its orders.
+  CHECK(f.run("handoff keep").find("no venue can keep") != std::string::npos);
+  kept = 0b1;
+  CHECK(f.run("handoff keep").find("keeping the orders") != std::string::npos);
+  CHECK(asked == std::vector<bool>{false, false, true, true});
   CHECK(f.sent.empty());  // nothing reaches the engine's ring: it is the session's shutdown
-  CHECK(f.run("help").find("handoff") != std::string::npos);
+  CHECK(f.run("help").find("handoff [keep]") != std::string::npos);
+}
+
+TEST_CASE("integration.control: succession answers what the session reports") {
+  Fake f;
+  CHECK(f.run("succession").starts_with("error"));
+  std::string answer = "ok waiting\n";
+  f.plane.succession = [&] { return answer; };
+  CHECK(f.run("succession") == "ok waiting\n");
+  answer = "ok settled adopted=3\n";
+  CHECK(f.run("succession") == "ok settled adopted=3\n");
+  CHECK(f.run("succession now").starts_with("error"));
+  CHECK(f.sent.empty());
+}
+
+TEST_CASE("integration.control: journal answers the path of the session's journal") {
+  Fake f;
+  CHECK(f.run("journal").starts_with("error this session writes no journal"));
+  f.plane.journal = [] { return std::string("/runs/mm-7.fmj"); };
+  CHECK(f.run("journal") == "ok /runs/mm-7.fmj\n");
+  CHECK(f.run("journal now").starts_with("error"));
+  CHECK(f.run("help").find("journal ") != std::string::npos);
+  CHECK(f.sent.empty());
 }
 
 TEST_CASE("integration.control: control_request asks, probes and reports an absent session") {

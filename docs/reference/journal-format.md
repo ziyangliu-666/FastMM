@@ -111,7 +111,7 @@ Compression runs at zstd level 3, about 1 GiB of journal in 2 to 4 s of one core
 | 144 | 4 | `meta_bytes` | length of the strategy metadata; 0 = none (v3) |
 | 148 | 4 | `meta_crc32c` | CRC32C of the strategy metadata (v3) |
 | 152 | 4 | `await_reconcile` | `[engine] await_reconcile` (with bit 0 of `header_flags`) |
-| 156 | 4 | `reserved_pad` | zero |
+| 156 | 4 | `adopt_venues` | bit v set when venue v adopted the orders an earlier session left resting at its first reconciliation (`[engine] succession = "adopt"`, with bit 0 of `header_flags`); zero before |
 | 160 | 8 | `engine_clock_ns` | with bit 3 of `header_flags`: the engine clock at the end of the previous part, which this part's first `kEngineTime` delta continues from |
 | 168 | 84 | `reserved` | zero |
 | 252 | 4 | `crc32c` | CRC32C of bytes 0 to 251 |

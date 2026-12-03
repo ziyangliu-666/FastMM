@@ -151,6 +151,26 @@ inline constexpr KeySpec kConfigSchema[] = {
      "fastmm-live --takeover: how long to wait for the running session to release the instance "
      "lock once it accepted the handoff, ms (default 75000)"},
     {"engine",
+     "succession",
+     KeyType::String,
+     false,
+     "fastmm-live, the orders resting at a handoff: cancel (the old session cancels them) | adopt "
+     "(--takeover asks it to leave them, and the new session adopts an earlier session's orders "
+     "at each venue's first reconciliation, on venues that can) (default cancel)"},
+    {"engine",
+     "standby_follow",
+     KeyType::Bool,
+     false,
+     "fastmm-live --standby: replay the running session's journal as it is written, so a "
+     "take-over after that session died restores the strategy state where its journal ends "
+     "(default false)"},
+    {"engine",
+     "succession_timeout_ms",
+     KeyType::Int,
+     false,
+     "fastmm-live: how long a session that left its orders to a successor waits for it to report "
+     "them settled before it cancels them itself, ms (default 10000)"},
+    {"engine",
      "markout_ms",
      KeyType::IntArray,
      false,
@@ -163,6 +183,26 @@ inline constexpr KeySpec kConfigSchema[] = {
      "fastmm-live: an engine thread that has not finished a turn of its loop for this long (a "
      "strategy hook that never returns) is given up: every venue cancels all its orders and the "
      "process exits with code 5, ms; 0 = never (default 10000)"},
+    {"engine",
+     "sentinel",
+     KeyType::String,
+     false,
+     "fastmm-live: the fastmm-sentinel on another host that holds this session's lease and cancels "
+     "its orders when the lease runs out, \"host:port\" (UDP); the session quotes only while it "
+     "holds the lease (default: none)"},
+    {"engine",
+     "sentinel_lease_ms",
+     KeyType::Int,
+     false,
+     "the sentinel's lease, renewed every quarter of it; the session stops quoting and cancels its "
+     "orders when it runs out, the sentinel cancels them its grace later, ms, 50 to 60000 "
+     "(default 1000)"},
+    {"engine",
+     "sentinel_key",
+     KeyType::String,
+     false,
+     "the HMAC-SHA256 key of the lease datagrams, the same on the sentinel, as \"${VAR}\" "
+     "(default: none, for a private network only)"},
     {"engine",
      "ack_timeout_ms",
      KeyType::Int,

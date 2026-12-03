@@ -120,7 +120,7 @@ struct JournalFileHeader {
   std::uint32_t meta_crc32c;         // of the metadata text
   // ---- zero in older files ----
   std::uint32_t await_reconcile;  // EngineConfig::await_reconcile (kHeaderSession)
-  std::uint32_t reserved_pad;
+  std::uint32_t adopt_venues;     // EngineConfig::adopt_venues (kHeaderSession; zero before it)
   // The engine clock at the end of the previous part, which the first kEngineTime delta of this
   // one continues from (kHeaderEngineClock).
   std::int64_t engine_clock_ns;
@@ -329,6 +329,7 @@ struct JournalSessionInfo {
   bool quoting_enabled = true;
   std::uint64_t replace_venues = 0;     // bit v: venue v used cancel-replace
   std::uint32_t await_reconcile = 0;    // EngineConfig::await_reconcile
+  std::uint32_t adopt_venues = 0;       // EngineConfig::adopt_venues
   bool own_in_feed = false;             // kHeaderOwnInFeed
   std::string_view config_toml;         // effective configuration (Config::effective_toml())
   const ParamSchema* params = nullptr;  // the strategy's parameter schema (v3 parameter table)
@@ -549,6 +550,14 @@ class JournalReader {
     cur_off_ = 0;
   }
   [[nodiscard]] const EventHeader* next() noexcept;
+  // Past the end of what is mapped, next() returns what `pull` returns (null: the end). A reader
+  // opened with open_prologue() over a journal still being written is fed this way, a record at a
+  // time, as it grows (backtest/journal_follower.hpp). reset() keeps it.
+  using Pull = const EventHeader* (*)(void* ctx) noexcept;
+  void set_pull(Pull pull, void* ctx) noexcept {
+    pull_ = pull;
+    pull_ctx_ = ctx;
+  }
 
   template <class F>
   void for_each(F&& f) noexcept {
@@ -582,6 +591,8 @@ class JournalReader {
   bool has_trailer_ = false;
   std::size_t cur_block_ = 0;
   std::size_t cur_off_ = 0;  // payload offset within the current block
+  Pull pull_ = nullptr;
+  void* pull_ctx_ = nullptr;
 };
 
 }  // namespace fastmm
