@@ -1,5 +1,6 @@
 #include "fastmm/live/session.hpp"
 
+#include "fastmm/backtest/journal_follower.hpp"
 #include "fastmm/config/env_subst.hpp"
 #include "fastmm/core/host_tuning.hpp"
 #include "fastmm/core/journal.hpp"
@@ -21,6 +22,7 @@
 #include "fastmm/live/live_backend.hpp"
 #include "fastmm/live/restart_check.hpp"
 #include "fastmm/live/sd_notify.hpp"
+#include "fastmm/live/sentinel.hpp"
 #include "fastmm/live/shutdown_guard.hpp"
 #include "fastmm/live/thread_affinity.hpp"
 #include "fastmm/live/treasury_thread.hpp"
@@ -90,11 +92,35 @@ std::string state_version_error(const IEngineRunner& runner,
       runner.strategy_state_version());
 }
 
+// --takeover's request to the session holding the lock. With `keep` ([engine] succession =
+// "adopt") it asks the session to leave its orders resting for this one to adopt; a session from
+// before `handoff keep` refuses the argument, and is asked plainly. The reply without its line end.
+ControlReply ask_handoff(const std::string& ctl_path, bool keep, std::string& reply) {
+  ControlReply r = control_request(ctl_path, keep ? "handoff keep" : "handoff", 5000, reply);
+  if (keep && r == ControlReply::Answered && reply.find("takes no arguments") != std::string::npos)
+    r = control_request(ctl_path, "handoff", 5000, reply);
+  while (!reply.empty() && (reply.back() == '\n' || reply.back() == '\r')) reply.pop_back();
+  return r;
+}
+
+// How often a session without its sentinel's lease says so.
+constexpr std::int64_t kLeaseReminderNs = 10'000'000'000;
 // The shutdown's venue cancel-all waits this long at most for the engine to take the kill switch.
 constexpr std::int64_t kKillTakenWaitNs = 2'000'000'000;
 // After the cancel-all, the engine runs on until the venues have confirmed every cancel and
 // acknowledged (and so let it cancel) every order still in flight, this long at most.
 constexpr std::int64_t kSettleWaitNs = 1'000'000'000;
+// A session handing its orders over (`handoff keep`) waits this long at most for the orders still
+// in flight to be acknowledged before it stops its engine.
+constexpr std::int64_t kHandoverSettleWaitNs = 1'000'000'000;
+// ... and asks its successor this often whether it has settled them.
+constexpr std::int64_t kSuccessionPollNs = 20'000'000;
+// [engine] standby_follow: a warm standby asks the running session for its journal this often
+// until it answers, and at its take-over waits this long at most for the replay to reach the end
+// of the journal (only when it had caught up with the writer: one still catching up is not
+// waited for).
+constexpr std::int64_t kFollowAskNs = 1'000'000'000;
+constexpr std::int64_t kFollowEndWaitNs = 2'000'000'000;
 // [engine] stall_ms counts the control loop's turns while the engine's heartbeat stands still, each
 // for at most this long: a host that stopped the whole process (a VM paused, SIGSTOP) stopped the
 // engine and this thread alike, and the engine is not to blame for it.
@@ -496,11 +522,18 @@ std::optional<store::Recovery> log_previous_session(const Config& cfg) {
                     p.records_dropped);
   for (const std::string& line : p.positions)
     FASTMM_LOG_WARN("previous position: {}", std::string_view(line));
-  for (const std::string& line : p.open_orders)
-    FASTMM_LOG_ERROR(
-        "the previous session still had order {} open at its last record; the venue may still "
-        "hold it",
-        std::string_view(line));
+  // With [engine] succession = "adopt" they are this session's to adopt at its first
+  // reconciliation (left by `handoff keep`, or by a session that died).
+  for (const std::string& line : p.open_orders) {
+    if (cfg.engine.succession == "adopt")
+      FASTMM_LOG_INFO("the previous session left order {} open; adopted if the venue still has it",
+                      std::string_view(line));
+    else
+      FASTMM_LOG_ERROR(
+          "the previous session still had order {} open at its last record; the venue may still "
+          "hold it",
+          std::string_view(line));
+  }
   // Executions an earlier restart booked twice. The rows stay as they are. A position restored
   // from the newest session's copies is refused below (check_restored) unless the venue reports
   // its own before the session trades.
@@ -976,8 +1009,7 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
       std::int64_t deadline = 0;  // passive standby: until the lock comes free or a signal
       if (opts.takeover) {
         std::string reply;
-        const ControlReply r = control_request(ctl_path, "handoff", 5000, reply);
-        while (!reply.empty() && (reply.back() == '\n' || reply.back() == '\r')) reply.pop_back();
+        const ControlReply r = ask_handoff(ctl_path, cfg.engine.succession == "adopt", reply);
         if (r != ControlReply::Answered || !reply.starts_with("ok")) {
           std::fprintf(stderr,
                        "%s: --takeover: process %u holds the instance lock %s and did not accept "
@@ -1143,6 +1175,9 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
   // Bit v: venue v replays executions and reconciles at connect; nothing is sent before it has
   // (EngineConfig::await_reconcile, journal header).
   std::uint32_t await_venues = 0;
+  // Bit v: venue v can leave its orders to a successor and adopt an earlier session's
+  // (VenueCapabilities::adopt_orders; on its own connections, not in a dry run).
+  std::uint32_t adopt_capable = 0;
   // What the previous session left behind, read before the venues attach so its positions can be
   // carried over (restore_positions). Read-only: the store itself is opened further down.
   std::optional<store::Recovery> previous;
@@ -1513,6 +1548,51 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
   if (gateway && cfg.spin_mode() == SpinMode::Adaptive) feed.waker().share(gateway->engine_flag());
   MsgRing control_ring(1U << 18);
   static_cast<void>(feed.add_ring(&control_ring));
+  // [engine] sentinel: the lease is not held before the first grant, and the engine knows it
+  // before its first event (journaled, so a replay starts the same way).
+  std::unique_ptr<SentinelClient> sentinel;
+  if (!cfg.engine.sentinel.empty()) {
+    if (via_gateway) {
+      std::fprintf(stderr,
+                   "%s: [engine] sentinel: a strategy behind a gateway has none of its own (the "
+                   "sentinel cancels whole accounts)\n",
+                   prog);
+      return kExitConfig;
+    }
+    if (opts.dry_run) {
+      FASTMM_LOG_INFO("dry run: [engine] sentinel {} not used", cfg.engine.sentinel);
+    } else {
+      SentinelClientConfig sc;
+      sc.address = cfg.engine.sentinel;
+      sc.lease_ms = static_cast<std::uint32_t>(cfg.engine.sentinel_lease_ms);
+      sc.name = cfg.engine.name;
+      if (!cfg.engine.sentinel_key.empty()) {
+        auto key = substitute_env(cfg.engine.sentinel_key);
+        if (!key) {
+          std::fprintf(stderr,
+                       "%s: [engine] sentinel_key: environment variable '%s' is not set\n",
+                       prog,
+                       key.error().c_str());
+          return kExitUsage;
+        }
+        sc.key = std::move(*key);
+      }
+      auto opened = SentinelClient::open(std::move(sc));
+      if (!opened) {
+        std::fprintf(stderr, "%s: %s\n", prog, opened.error().c_str());
+        return kExitConfig;
+      }
+      sentinel = std::move(*opened);
+      if (!push_control(control_ring, ControlCommand::Lease, VenueId::invalid(), 0)) {
+        std::fprintf(stderr, "%s: control ring full\n", prog);
+        return kExitRuntime;
+      }
+      FASTMM_LOG_INFO("sentinel {}: lease {} ms{}; quoting waits for the first grant",
+                      cfg.engine.sentinel,
+                      cfg.engine.sentinel_lease_ms,
+                      cfg.engine.sentinel_key.empty() ? ", no key" : "");
+    }
+  }
   // Pool treasuries ([venues.<primary>.treasury]): their records reach the engine (and so the
   // journal) on a ring of their own, whose only producer is fm-treasury.
   // The home planners ([venues.<primary>.pool] plan_interval_s) run on the same thread and ring.
@@ -1618,6 +1698,8 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
     const venues::VenueEntry* entry = venues::VenueRegistry::instance().find(cfg.venues[i].kind);
     if (entry != nullptr && entry->caps.executions && !opts.dry_run && !cfg.venues[i].public_only)
       await_venues |= 1U << i;
+    if (entry != nullptr && entry->caps.adopt_orders && !opts.dry_run && !cfg.venues[i].public_only)
+      adopt_capable |= 1U << i;
   }
   if (via_gateway) {
     // An adaptive gateway's network threads block in their reactors: wake them after a push.
@@ -1776,6 +1858,15 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
   // attached to a gateway has no venue of its own to put paper in front of, and does not quote.
   deps.engine.quoting_enabled = !(opts.dry_run && via_gateway);
   deps.engine.await_reconcile = await_venues;
+  // [engine] succession = "adopt": an earlier session's orders are adopted where they can be, at
+  // a first reconciliation that comes before anything is sent.
+  if (cfg.engine.succession == "adopt") {
+    deps.engine.adopt_venues = adopt_capable & await_venues;
+    if (deps.engine.adopt_venues == 0)
+      FASTMM_LOG_WARN(
+          "[engine] succession = \"adopt\": no venue of this session can adopt orders; an "
+          "earlier session's are cancelled");
+  }
   deps.engine.pools = cfg.pool_plan();
   deps.engine.homes = pool_homes(cfg, instruments);
   // A sweep runs only on the pools resolved above (a key, or a dry run of the lane).
@@ -1989,6 +2080,7 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
     info.quoting_enabled = deps.engine.quoting_enabled;
     info.replace_venues = replace_venues;
     info.await_reconcile = await_venues;
+    info.adopt_venues = deps.engine.adopt_venues;
     info.config_toml = effective;
     info.params = param_schema;
     if (custom != nullptr) info.strategy_meta = custom->meta;
@@ -2837,12 +2929,31 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
   plane.request_stop = [&] {
     if (reason == 0) reason = 8;
   };
-  plane.handoff = [&]() -> std::string {
+  // `handoff keep`: the venues whose orders stay for the successor to adopt (0: every order is
+  // cancelled, as for any stop).
+  std::uint32_t handover_kept = 0;
+  plane.handoff = [&](bool keep) -> ControlPlane::Handoff {
     // Without the lock a successor cannot tell when this session is done with the account.
     if (!instance_lock.held())
-      return "this session holds no instance lock ([engine] instance_lock = true or --standby)";
-    if (reason == 0) reason = 10;
-    return {};
+      return {"this session holds no instance lock ([engine] instance_lock = true or --standby)",
+              0};
+    if (reason == 0) {
+      reason = 10;
+      if (keep && !gateway) handover_kept = adopt_capable;
+    }
+    return {{}, handover_kept};
+  };
+  plane.succession = [&]() -> std::string {
+    if (!owner) return "ok waiting (a standby that has not taken over)\n";
+    const std::uint64_t st = runner->succession();
+    if ((st & kSuccessionSettled) == 0) return "ok waiting\n";
+    return fmt::format("ok settled adopted={}\n", st & 0xFFFF'FFFFU);
+  };
+  plane.journal = [&]() -> std::string {
+    if (journal_path.empty()) return {};
+    std::error_code ec;
+    const std::filesystem::path abs = std::filesystem::absolute(journal_path, ec);
+    return ec ? journal_path : abs.string();
   };
   plane.clear_kill = [&] {
     FASTMM_LOG_WARN("control socket: clearing the kill switch and resuming quoting");
@@ -2878,6 +2989,20 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
         plane.check_balance);
     for (const auto& [name, max_net] : plane.underlyings)
       out += fmt::format("limits     underlying.{}.max_net={}\n", name, dec(max_net));
+    if (sentinel) {
+      const SentinelClient::Counters c = sentinel->counters();
+      const std::int64_t left = sentinel->until() - steady_now().ns;
+      out += fmt::format(
+          "sentinel   {} lease={} left_ms={} sent={} granted={} pending={} dropped={} rtt_us={}\n",
+          cfg.engine.sentinel,
+          left > 0 ? "held" : "lost",
+          left > 0 ? left / 1'000'000 : 0,
+          c.sent,
+          c.granted,
+          c.pending,
+          c.dropped,
+          c.last_rtt_ns / 1000);
+    }
     return out;
   };
   // `params`: the control socket's sequence numbers as the engine reports them now, then the
@@ -3039,6 +3164,107 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
     }
     return any;
   };
+  // [engine] standby_follow: a replay of the running session's journal as it is written
+  // (backtest/journal_follower.hpp), on a thread of its own with the other threads' cores. Not for
+  // --takeover: the session it replaces stops and writes its state file last.
+  std::unique_ptr<bt::JournalFollower> follower;
+  bool follow = warm && cfg.engine.standby_follow && !opts.takeover;
+  if (follow && custom != nullptr && !custom->make_replay) {
+    FASTMM_LOG_WARN(
+        "[engine] standby_follow: strategy {} has no replay runner; the standby does not follow "
+        "the journal",
+        strategy_name);
+    follow = false;
+  }
+  std::int64_t next_follow_ask = 0;
+  const auto start_follow = [&](std::int64_t now) {
+    // The session it followed has ended (handed over to another process): follow the next one.
+    // A follow that failed is not tried again.
+    if (follower && follower->ended()) {
+      const std::optional<bt::FollowerResult> r = follower->result(Duration{});
+      if (r && r->clean_end && r->error.empty()) {
+        FASTMM_LOG_INFO("standby: the journal {} has ended; following the next session's",
+                        follower->path());
+      } else {
+        FASTMM_LOG_WARN("standby: following {} stopped: {}; the state file's state is restored",
+                        follower->path(),
+                        std::string_view(r ? r->error : std::string()));
+        follow = false;
+      }
+      follower.reset();
+    }
+    if (!follow || follower || now < next_follow_ask) return;
+    next_follow_ask = now + kFollowAskNs;
+    std::string reply;
+    if (control_request(ctl_path, "journal", 1000, reply) != ControlReply::Answered) return;
+    while (!reply.empty() && (reply.back() == '\n' || reply.back() == '\r')) reply.pop_back();
+    if (!reply.starts_with("ok ")) {
+      // A session that writes no journal, or one from before `journal`.
+      FASTMM_LOG_WARN("standby: the running session names no journal to follow ({})",
+                      std::string_view(reply));
+      follow = false;
+      return;
+    }
+    bt::ReplayStrategy rs;
+    rs.name = std::string(strategy_name);
+    if (custom != nullptr) {
+      rs.schema = custom->params;
+      rs.make = custom->make_replay;
+    }
+    follower = std::make_unique<bt::JournalFollower>(reply.substr(3), std::move(rs));
+    follower->start();
+    FASTMM_LOG_INFO("standby: following the running session's journal {}", follower->path());
+  };
+  // At the take-over: the strategy's state where the journal ends, when the replay reached it, the
+  // session before ended there without stopping (it died), and the replay sent what it sent.
+  const auto take_followed = [&]() -> std::optional<std::string> {
+    if (!follower) return std::nullopt;
+    const std::unique_ptr<bt::JournalFollower> f = std::move(follower);
+    const bool caught_up = f->caught_up();
+    std::optional<bt::FollowerResult> r = f->result(Duration{caught_up ? kFollowEndWaitNs : 0});
+    if (!r) {
+      FASTMM_LOG_WARN(
+          "standby: the replay of {} had not reached its end ({} events replayed{}); the state "
+          "file's state is restored",
+          f->path(),
+          f->events(),
+          caught_up ? "" : ", still catching up");
+      return std::nullopt;
+    }
+    if (!r->error.empty()) {
+      FASTMM_LOG_WARN("standby: following {} stopped: {}; the state file's state is restored",
+                      f->path(),
+                      std::string_view(r->error));
+      return std::nullopt;
+    }
+    if (r->clean_end) {
+      FASTMM_LOG_INFO(
+          "standby: the session before ended its journal {} itself; its state file is restored",
+          f->path());
+      return std::nullopt;
+    }
+    if (!r->exact) {
+      FASTMM_LOG_WARN(
+          "standby: the replay of {} did not send what the session sent ({}); the state file's "
+          "state is restored",
+          f->path(),
+          std::string_view(r->mismatch));
+      return std::nullopt;
+    }
+    if (!r->has_state) {
+      FASTMM_LOG_INFO("standby: replayed {} to its end ({} events); the strategy keeps no state",
+                      f->path(),
+                      r->events);
+      return std::nullopt;
+    }
+    FASTMM_LOG_WARN(
+        "standby: the strategy's state is where the journal {} ends ({} events replayed exactly, "
+        "{} bytes), not the state file's",
+        f->path(),
+        r->events,
+        r->state.size());
+    return std::move(r->state);
+  };
   const auto take_over = [&]() -> int {
     std::string probe;
     if (control_request(ctl_path, {}, 1000, probe) == ControlReply::Answered) {
@@ -3060,7 +3286,11 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
         return rc;
     }
     ++kill_state.sessions;
-    if (!cfg.strategy.state_file.empty()) {
+    // [engine] standby_follow: the state where the journal of the session before ends, when that
+    // session died (one that stopped wrote its state file last) and the replay matched it.
+    if (std::optional<std::string> followed = take_followed()) {
+      runner->stage_strategy_state(std::move(*followed));
+    } else if (!cfg.strategy.state_file.empty()) {
       std::string bytes;
       std::uint32_t version = 0;
       auto loaded = read_strategy_state(cfg.strategy.state_file, bytes, version);
@@ -3109,6 +3339,7 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
     if (const int rc = make_store(); rc != 0) return rc;
     if (const int rc = start_store(); rc != 0) return rc;
     owner = true;
+    if (sentinel) sentinel->start();
     overrides_sent = 0;
     publish_overrides();
     open_status();
@@ -3140,6 +3371,11 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
         opts.takeover ? " (the handoff is asked for once the books are synced)"
                       : std::string_view(" (fastmm-ctl handoff to the running session)"));
   int standby_rc = 0;  // why a warm standby gave up before taking over
+  // The sentinel's lease as the engine was last told (it starts lost), and when a lease still
+  // missing was last logged.
+  bool lease_held = false;
+  std::int64_t next_lease_reminder = steady_now().ns + kLeaseReminderNs;
+  if (sentinel && owner) sentinel->start();
 
   // The loop's period bounds how late it notices what nobody announces (a kill switch the engine
   // tripped, a failed journal, the standby's lock); a command on the control socket and a signal
@@ -3157,11 +3393,11 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
       signal_wake_drain();
     if (!owner && g_signal == 0) {
       const std::int64_t t = steady_now().ns;
+      start_follow(t);
       if (opts.takeover && !handoff_sent && (books_synced() || t - warm_start >= 30'000'000'000)) {
         handoff_sent = true;
         std::string reply;
-        const ControlReply r = control_request(ctl_path, "handoff", 5000, reply);
-        while (!reply.empty() && (reply.back() == '\n' || reply.back() == '\r')) reply.pop_back();
+        const ControlReply r = ask_handoff(ctl_path, cfg.engine.succession == "adopt", reply);
         if (r != ControlReply::Answered || !reply.starts_with("ok")) {
           FASTMM_LOG_ERROR("takeover: the session holding {} did not accept the handoff on {}: {}",
                            lock_path,
@@ -3170,8 +3406,9 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
           standby_rc = kExitLocked;
         } else {
           handoff_deadline = t + std::int64_t{cfg.engine.handoff_timeout_ms} * 1'000'000;
-          FASTMM_LOG_WARN("takeover: handoff accepted after {} ms warm; waiting for {}",
+          FASTMM_LOG_WARN("takeover: handoff accepted after {} ms warm ({}); waiting for {}",
                           (t - warm_start) / 1'000'000,
+                          std::string_view(reply),
                           lock_path);
         }
       }
@@ -3246,6 +3483,37 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
     }
     // The engine publishes its kill-switch state as soon as a flag changes.
     const EngineLiveStats live = runner->live_stats();
+    // The sentinel's lease, held or lost, reaches the engine through the control ring (journaled).
+    // fm-lease decides; this loop's period (50 ms) is part of the sentinel's grace.
+    if (sentinel && owner) {
+      const bool held = sentinel->held(now);
+      if (held != lease_held &&
+          push_control(control_ring, ControlCommand::Lease, VenueId::invalid(), held ? 1 : 0)) {
+        feed.notify();
+        lease_held = held;
+        if (held) {
+          FASTMM_LOG_WARN("sentinel {}: lease granted: quoting allowed", cfg.engine.sentinel);
+        } else {
+          FASTMM_LOG_ERROR(
+              "sentinel {}: lease lost (no grant for {} ms): quotes pulled and orders cancelled; "
+              "the sentinel cancels whatever is left after its grace",
+              cfg.engine.sentinel,
+              cfg.engine.sentinel_lease_ms);
+        }
+        next_lease_reminder = now + kLeaseReminderNs;
+      } else if (!lease_held && now >= next_lease_reminder) {
+        next_lease_reminder = now + kLeaseReminderNs;
+        const SentinelClient::Counters c = sentinel->counters();
+        FASTMM_LOG_ERROR(
+            "sentinel {}: no lease ({} renewals sent, {} granted, {} pending, {} dropped): not "
+            "quoting",
+            cfg.engine.sentinel,
+            c.sent,
+            c.granted,
+            c.pending,
+            c.dropped);
+      }
+    }
     if (const std::uint32_t new_venue_kills = live.kill_flags & ~1U & ~reported_venue_kills;
         new_venue_kills != 0) {
       reported_venue_kills |= new_venue_kills;
@@ -3379,14 +3647,38 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
   if (paper) log_paper_quotes(slots, instruments);  // the quotes as they stood
   // A stop that was asked for (the duration, a signal, fastmm-ctl stop or handoff) is no emergency.
   const bool planned = reason == 1 || reason == 2 || reason == 8 || reason == 10;
-  if (reason != 4 && !push_control(control_ring,
-                                   ControlCommand::TripKill,
-                                   VenueId::invalid(),
-                                   planned ? kTripKillPlannedStop : 0))
+  // `handoff keep`: the orders on the venues that can keep them stay for the successor. The engine
+  // stops sending (ControlCommand::HandOver) instead of tripping the kill switch; the venues that
+  // cannot keep theirs are cancelled as for any stop. An engine that does not take it in time gets
+  // the kill switch after all.
+  bool keep = reason == 10 && handover_kept != 0 && owner && !gateway && !opts.dry_run;
+  if (keep) {
+    keep = push_control(control_ring, ControlCommand::HandOver, VenueId::invalid(), handover_kept);
+    const std::int64_t until = steady_now().ns + kKillTakenWaitNs;
+    while (keep && runner->handover_settling() == kUnknownOpenOrders && steady_now().ns < until) {
+      feed.notify();
+      sleep_for(milliseconds(1));
+    }
+    if (!keep || runner->handover_settling() == kUnknownOpenOrders) {
+      FASTMM_LOG_ERROR(
+          "fastmm-live: the engine did not take the hand-over: cancelling every order instead");
+      keep = false;
+    }
+  }
+  if (!keep && reason != 4 &&
+      !push_control(control_ring,
+                    ControlCommand::TripKill,
+                    VenueId::invalid(),
+                    planned ? kTripKillPlannedStop : 0))
     FASTMM_LOG_ERROR("control ring full: kill switch message dropped");
   feed.notify();
   bool cancel_ok = true;
-  if (gateway) {
+  if (keep) {
+    for (std::size_t i = 0; i < slots.size(); ++i) {
+      if (cfg.venues[i].public_only || ((handover_kept >> i) & 1U) != 0) continue;
+      cancel_ok = slots[i]->venue->cancel_all() && cancel_ok;
+    }
+  } else if (gateway) {
     FASTMM_LOG_WARN(
         "fastmm-live: no venue cancel_all here: the gateway cancels every open order when this "
         "attachment closes");
@@ -3411,10 +3703,25 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
       cancel_ok = slots[i]->venue->cancel_all() && cancel_ok;
     }
   }
-  // The engine's own cancels and the acks of orders still in flight when the kill tripped come back
-  // through it: it runs until no order is open (or kSettleWaitNs), then stops, and the network
-  // threads after it.
-  {
+  if (keep) {
+    // What was in flight when the engine stopped sending is acknowledged (so the successor's
+    // snapshot shows it as it is) and the other venues' cancels are confirmed, within a bound.
+    // The sentinel keeps the lease until the successor has settled the orders (below).
+    const std::int64_t until = steady_now().ns + kHandoverSettleWaitNs;
+    std::uint32_t settling = runner->handover_settling();
+    while (settling != 0 && steady_now().ns < until) {
+      feed.notify();
+      sleep_for(microseconds(200));
+      settling = runner->handover_settling();
+    }
+    if (settling != 0)
+      FASTMM_LOG_WARN("fastmm-live: {} order(s) not settled {} ms into the hand-over",
+                      settling,
+                      kHandoverSettleWaitNs / 1'000'000);
+  } else {
+    // The engine's own cancels and the acks of orders still in flight when the kill tripped come
+    // back through it: it runs until no order is open (or kSettleWaitNs), then stops, and the
+    // network threads after it.
     const std::int64_t until = steady_now().ns + kSettleWaitNs;
     std::uint32_t open = runner->killed_open_orders();
     while (open != 0 && steady_now().ns < until) {
@@ -3426,6 +3733,20 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
       FASTMM_LOG_WARN("fastmm-live: {} order(s) still open {} ms after the cancel-all",
                       open,
                       kSettleWaitNs / 1'000'000);
+    // The sentinel goes idle without a sweep only when nothing is left for it: every venue's
+    // cancel_all succeeded and no order is open. Otherwise the lease runs out and it sweeps.
+    if (sentinel) {
+      const bool clean = owner && cancel_ok && open == 0;
+      const bool released = sentinel->stop(clean);
+      if (clean)
+        FASTMM_LOG_INFO("sentinel {}: lease {}",
+                        cfg.engine.sentinel,
+                        released ? std::string_view("released")
+                                 : std::string_view("release not confirmed: it sweeps"));
+      else if (owner)
+        FASTMM_LOG_WARN("sentinel {}: lease not released: the sentinel sweeps after its grace",
+                        cfg.engine.sentinel);
+    }
   }
   runner->stop();
   engine_thread.join();
@@ -3623,8 +3944,47 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
     FASTMM_LOG_INFO("instance lock {} released", lock_path);
   }
   shutdown_watchdog.done();
-  FASTMM_LOG_INFO("fastmm-live: exit code {}", rc);
-  return rc;
+  int exit_rc = rc;
+  if (keep) {
+    // `handoff keep`: the successor takes the lock now and reports the orders settled once each
+    // venue's first reconciliation has ended (every order adopted, or cancelled as unknown). One
+    // that does not within succession_timeout_ms (it failed to start, it cannot reach a venue)
+    // leaves them to this process, which cancels them as a stop would have; a successor that was
+    // only slow loses what it adopted and quotes again. The sentinel's lease is renewed meanwhile.
+    const std::int64_t deadline =
+        steady_now().ns + std::int64_t{cfg.engine.succession_timeout_ms} * 1'000'000;
+    std::string answer;
+    bool settled = false;
+    while (!settled && steady_now().ns < deadline) {
+      answer.clear();
+      settled = control_request(ctl_path, "succession", 200, answer) == ControlReply::Answered &&
+                answer.starts_with("ok settled");
+      if (!settled) sleep_for(nanoseconds(kSuccessionPollNs));
+    }
+    while (!answer.empty() && (answer.back() == '\n' || answer.back() == '\r')) answer.pop_back();
+    if (settled) {
+      FASTMM_LOG_INFO("succession: the successor settled the orders ({})",
+                      std::string_view(answer));
+    } else {
+      FASTMM_LOG_ERROR(
+          "succession: no successor settled the orders within {} ms ([engine] "
+          "succession_timeout_ms): cancelling them",
+          cfg.engine.succession_timeout_ms);
+      bool swept = true;
+      for (std::size_t i = 0; i < slots.size(); ++i) {
+        if (cfg.venues[i].public_only || ((handover_kept >> i) & 1U) == 0) continue;
+        swept = slots[i]->venue->cancel_all() && swept;
+      }
+      if (!swept) exit_rc = kExitRuntime;
+      FASTMM_LOG_WARN("succession: cancel_all {}", swept ? "ok" : "FAILED");
+    }
+    if (sentinel) {
+      static_cast<void>(sentinel->stop(false));
+      FASTMM_LOG_INFO("sentinel {}: lease left to the successor", cfg.engine.sentinel);
+    }
+  }
+  FASTMM_LOG_INFO("fastmm-live: exit code {}", exit_rc);
+  return exit_rc;
 }
 
 }  // namespace

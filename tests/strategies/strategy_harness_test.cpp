@@ -73,6 +73,27 @@ TEST_CASE("strategies.harness: BasicMM quotes, fills, pauses, resumes and reconn
   CHECK(h.engine().position(id).qty == qt("0.006"));
 }
 
+TEST_CASE("strategies.harness: a lost sentinel lease cancels and holds quoting off until held") {
+  StrategyHarness<BasicMM> h(kParams);
+  h.book("100.00", "100.02");
+  h.advance(milliseconds(1));
+  REQUIRE(h.working_orders().size() == 2);
+  h.lease(false);
+  h.advance(milliseconds(1));
+  CHECK(h.engine().lease_lost());
+  CHECK_FALSE(h.engine().quoting_enabled());
+  CHECK(h.working_orders().empty());
+  // An operator's resume does not override it; new books are not quoted.
+  h.resume_quotes();
+  h.book("100.00", "100.04");
+  h.advance(milliseconds(1));
+  CHECK(h.working_orders().empty());
+  h.lease(true);
+  h.advance(milliseconds(1));
+  CHECK_FALSE(h.engine().lease_lost());
+  CHECK(h.working_orders().size() == 2);
+}
+
 TEST_CASE("strategies.harness: advance fires timers and trades reach the engine") {
   ParamMap p = kParams;
   p["pull_on_stale_ms"] = "500";

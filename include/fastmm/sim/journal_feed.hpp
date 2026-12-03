@@ -71,6 +71,11 @@ class JournalFeed {
   [[nodiscard]] bool has_finish_ts() const noexcept { return has_finish_; }
   [[nodiscard]] Timestamp finish_ts() const noexcept { return finish_ts_; }
   void arm() noexcept { armed_ = cur_ != nullptr; }
+  // The feed came to the end of its reader, which has more now (JournalReader::set_pull, a journal
+  // still being written): it reads on.
+  void read_on() noexcept {
+    if (cur_ == nullptr) advance();
+  }
   [[nodiscard]] std::uint64_t delivered() const noexcept { return delivered_; }
   [[nodiscard]] std::uint64_t skipped() const noexcept { return skipped_; }
 

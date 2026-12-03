@@ -24,6 +24,10 @@
 #include <memory>
 #include <string>
 
+namespace fastmm::sim {
+struct ReplayBackend;
+}
+
 namespace fastmm::bt {
 
 struct ReplayOptions {
@@ -102,6 +106,29 @@ struct ReplayStrategy {
 // The configuration embedded in the journal. Throws std::runtime_error when there is none (v1
 // journals, market-data journals, hand-built backtest configurations) or it does not parse.
 [[nodiscard]] BacktestConfig journal_config(const std::string& path);
+
+// journal_config(path) of a journal opened already, the restored state left out: what a reader of
+// its prologue alone has (JournalReader::open_prologue). `path` names it in messages.
+[[nodiscard]] BacktestConfig journal_config(const JournalReader& reader, const std::string& path);
+
+// The engine a replay of `reader` runs on `backend` (constructed over `reader`): the instrument
+// table, the session's settings from the header (opt.session_from_journal), the configuration's
+// engine and parameters, and the runner of `custom` or of the registered `run.strategy`, which
+// the caller sets. The transport's expected stream is the caller's to set. Throws as
+// replay_journal does.
+struct ReplayRun {
+  std::string strategy;
+  InstrumentTable instruments;
+  RunnerDeps deps;
+  std::unique_ptr<IEngineRunner> runner;
+  bool session = false;  // the header's session settings were applied
+};
+void build_replay(JournalReader& reader,
+                  const BacktestConfig& cfg,
+                  const ReplayOptions& opt,
+                  const ReplayStrategy* custom,
+                  sim::ReplayBackend& backend,
+                  ReplayRun& run);
 
 // One-line description of an Out* message (type, ids, side, price, quantity, stamp).
 [[nodiscard]] std::string describe_outbound(const EventHeader& h);

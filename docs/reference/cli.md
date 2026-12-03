@@ -45,8 +45,9 @@ OPTIONS:
                               refused where the venues allow it, else before connecting;
                               trade once it is free
   --takeover                  --standby, and ask the process holding the lock to hand over
-                              (control socket `handoff`); exit 8 if it refuses or keeps the
-                              lock past [engine] handoff_timeout_ms
+                              (control socket `handoff`, `handoff keep` with [engine]
+                              succession = "adopt"); exit 8 if it refuses or keeps the lock
+                              past [engine] handoff_timeout_ms
   --log <path>                write the log to a file (warnings are mirrored to stderr)
   --allow-inline-secrets      accept literal API secrets in the config file
   --list-strategies           print the strategies this binary can run and exit
@@ -62,7 +63,8 @@ SIGUSR1 opens the log file again, for logrotate without copytruncate.
 fastmm-ctl talks to the control socket: pull, resume, param, limits, flatten,
 kill, unkill, stop, handoff, log-reopen and status.
 With [engine] instance_lock = true (implied by --standby and --takeover) one process
-of an engine name trades at a time; `handoff` stops the holder for the successor.
+of an engine name trades at a time; `handoff` stops the holder for the successor,
+and with [engine] succession = "adopt" the holder's orders stay for it to adopt.
 A kill switch the engine trips itself ([risk] max_loss, a full ring, every venue
 killed) does the same and exits with code 6, unless [engine] on_kill = "stay".
 A max_loss trip is latched in [engine] kill_file: the next start refuses to trade
@@ -153,6 +155,54 @@ Exit codes:
   4  venue reference data failed to load
   5  a cancel_all failed
   6  the account kill switch is latched in the kill file
+```
+<!-- END cli-help -->
+
+## fastmm-sentinel
+
+Holds the leases of `fastmm-live` sessions on other hosts and cancels every order of a session's accounts when its lease runs out ([Run a sentinel](../how-to/operations/run-a-sentinel.md)).
+
+<!-- BEGIN cli-help fastmm-sentinel -->
+```text
+Cancels the orders of fastmm-live sessions whose lease has run out.
+
+usage: fastmm-sentinel [OPTIONS]
+
+OPTIONS:
+  -h, --help                  print this help and exit
+  --version                   print the version and exit
+  --config <file>             a session to guard (repeatable; at least one)
+  --listen <host:port>        UDP address the sessions renew at (default 0.0.0.0:7400)
+  --grace-ms <ms>             wait this long after a lease before the first cancel, ms
+                              (default 500)
+  --repeat-ms <ms>            cancel again this often, ms (default 1000)
+  --repeat-for-s <s>          and for this long after the lease ran out, s; 0: until renewed
+                              (default 30)
+  --venue <name>              cancel on this venue only (repeatable; default: every one)
+  --log <path>                write the log to a file (warnings are mirrored to stderr)
+  --allow-inline-secrets      accept literal API secrets in the config files
+  --check                     load the configurations and the venues' reference data, print
+                              what would be guarded and exit
+
+Each --config is a session to guard, the same file its fastmm-live reads: [engine]
+name and sentinel_key, [venues.*] and [[instruments]]. The API keys come from the
+environment here, as there: give this host keys of the same accounts with trading
+permission, bound to its own address. A venue with public_only = true is left out.
+
+A session renews its lease every quarter of [engine] sentinel_lease_ms. When no renewal
+has come for the lease plus --grace-ms, every venue of the session cancels all its
+orders (the kill switch's cancel-all, each venue on a thread of its own), and again
+every --repeat-ms for --repeat-for-s or until a renewal comes back. A session that
+stops cleanly releases its lease: no cancel. The session stops quoting on its own when
+it cannot renew, at least --grace-ms before this cancels.
+
+SIGINT/SIGTERM stops the sentinel; it cancels nothing on the way out.
+
+Exit codes:
+  0  stopped by SIGINT/SIGTERM, or --check passed
+  2  bad command line, or a venue has no API keys
+  3  bad config, or the address cannot be bound
+  4  venue reference data failed to load
 ```
 <!-- END cli-help -->
 
@@ -593,8 +643,12 @@ commands (one per datagram; the reply starts with ok or error)
                                            orders cancelled; the position stays)
   unkill                                   clear it and quote again (SIGHUP)
   stop                                     shut the session down (SIGTERM)
-  handoff                                  shut down for the process waiting on the
-                                           instance lock (fastmm-live --standby)
+  handoff [keep]                           shut down for the process waiting on the
+                                           instance lock (fastmm-live --standby); keep:
+                                           leave the orders resting for it to adopt
+  succession                               the orders an earlier session left: settled
+                                           (adopted or cancelled) or still waiting
+  journal                                  the path of the journal this session writes
   log-reopen                               open the log file again (SIGUSR1)
   universe add VENUE:SYM [--tier T]        list a symbol while the session runs: the venue
                                            reads its rules and the engine takes it at the

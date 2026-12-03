@@ -630,6 +630,17 @@ enum class ControlCommand : std::uint8_t {
   // 1 granted, 0 refused; the engine then enables the instrument and gives it the tier asked for.
   // A connector ignores it.
   Claim = 25,
+  // The session's lease from its sentinel ([engine] sentinel, live/sentinel.hpp; arg 1: held, 0:
+  // lost). Lost: quoting stops, the quotes are pulled and every working order is cancelled, as the
+  // sentinel is about to do; held again: quoting may resume. fastmm-live sends a lost before the
+  // engine starts, so nothing is quoted before the first grant.
+  Lease = 26,
+  // The session hands its resting orders to a successor (fastmm-live, a `handoff keep` on the
+  // control socket; arg: bit per venue whose orders stay): nothing new is sent from here (no order,
+  // no replace, no quote), the quotes are held where they rest, and on every other venue they are
+  // pulled and the working orders cancelled. The successor adopts what rests at its first
+  // reconciliation (EngineConfig::adopt_venues).
+  HandOver = 27,
 };
 [[nodiscard]] constexpr std::string_view to_string(ControlCommand c) noexcept {
   switch (c) {
@@ -685,6 +696,10 @@ enum class ControlCommand : std::uint8_t {
       return "Retire";
     case ControlCommand::Claim:
       return "Claim";
+    case ControlCommand::Lease:
+      return "Lease";
+    case ControlCommand::HandOver:
+      return "HandOver";
   }
   return "?";
 }

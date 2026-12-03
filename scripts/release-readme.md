@@ -7,6 +7,7 @@ libstdc++ and libgcc are linked in.
 |---|---|
 | `fastmm-live` | the engine |
 | `fastmm-gateway` | shared venue connections for several engines |
+| `fastmm-sentinel` | cancels an engine's orders from another host when its lease runs out |
 | `fastmm-ctl` | commands to a running engine or gateway |
 | `fastmm-top` | live dashboard of a session |
 | `fastmm-pnl` | P&L from a journal |

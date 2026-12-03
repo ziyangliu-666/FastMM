@@ -98,6 +98,11 @@ struct VenueCapabilities {
   // VenueCaps::internal_transfer) once it is given the credentials: a pool treasury
   // ([venues.<primary>.treasury]) needs it.
   bool internal_transfer = false;
+  // Can carry on with an order an earlier session left resting ([engine] succession = "adopt"):
+  // closing its connections at a requested shutdown leaves the account's orders where they are,
+  // and an order it learns of from its open-order snapshot it can cancel and replace like one it
+  // sent (the snapshot gives each its type and time in force).
+  bool adopt_orders = false;
 };
 
 // One `[venues.<name>]` key a venue owns. `doc` is the Meaning column of the configuration

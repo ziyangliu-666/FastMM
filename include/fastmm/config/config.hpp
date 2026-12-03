@@ -94,11 +94,30 @@ struct EngineSection {
   // --takeover: how long the new process waits for the running one to release the lock after it
   // accepted `handoff`, ms.
   int handoff_timeout_ms = 75'000;
+  // fastmm-live: what becomes of the orders resting when a session hands over to the next process
+  // of its engine name. "cancel": the old session cancels them and the new one starts from an empty
+  // book. "adopt": --takeover asks the old session to leave them (`handoff keep`) and the new one
+  // adopts them at each venue's first reconciliation, on the venues that can
+  // (VenueCapabilities::adopt_orders); an earlier session's orders found at any start are adopted
+  // the same way. succession_timeout_ms: how long a session that left its orders waits for its
+  // successor to report them settled before it cancels them itself, ms.
+  std::string succession = "cancel";
+  int succession_timeout_ms = 10'000;
+  // fastmm-live --standby, warm: replay the running session's journal as it is written
+  // (backtest/journal_follower.hpp), so that a take-over after that session died restores the
+  // strategy state it had where its journal ends rather than the state file's.
+  bool standby_follow = false;
   // The store's markouts: the mid this many ms after each fill (core/record_stream.hpp).
   std::vector<std::int64_t> markout_ms;
   // fastmm-live: the engine thread stuck inside one turn of its loop this long (Engine::heartbeat
   // has not moved) cancels every venue's orders and exits with kExitRuntime, ms; 0: never.
   int stall_ms = 10'000;
+  // fastmm-live: the fastmm-sentinel holding this session's lease ("host:port"; empty: none), the
+  // lease in ms (renewed every quarter of it) and the key of the datagrams' HMAC, a ${VAR}
+  // reference resolved at start (live/sentinel.hpp).
+  std::string sentinel;
+  int sentinel_lease_ms = 1000;
+  std::string sentinel_key;
   std::uint64_t rng_seed = 1;
   std::size_t md_ring_bytes = 4U << 20;
   std::size_t order_ring_bytes = 1U << 20;

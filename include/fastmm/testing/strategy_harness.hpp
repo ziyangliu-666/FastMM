@@ -165,6 +165,23 @@ class StrategyHarness {
   }
   void pull_quotes() { control(ControlCommand::PullQuotes); }
   void resume_quotes() { control(ControlCommand::ResumeQuotes); }
+  // The sentinel's lease held or lost (ControlCommand::Lease, as fastmm-live sends it).
+  void lease(bool held) {
+    ControlMsg c{};
+    init_header(c, EventType::Control);
+    c.command = ControlCommand::Lease;
+    c.arg = held ? 1 : 0;
+    push(c.hdr);
+  }
+  // The orders handed to a successor (ControlCommand::HandOver, as fastmm-live sends it for a
+  // `handoff keep`); `kept`: bit per venue whose orders stay.
+  void hand_over(std::uint32_t kept = ~0U) {
+    ControlMsg c{};
+    init_header(c, EventType::Control);
+    c.command = ControlCommand::HandOver;
+    c.arg = kept;
+    push(c.hdr);
+  }
   // Reduce-only mode on or off, for the whole session or one instrument (ctx.reduce_only).
   void reduce_only(bool on, InstrumentId id = InstrumentId::invalid()) {
     ControlMsg c{};

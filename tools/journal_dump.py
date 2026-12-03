@@ -107,7 +107,8 @@ CONTROL_COMMANDS = ("Stop", "PullQuotes", "ResumeQuotes", "TripKill", "ResetKill
                     "FlushStats", "RecalibrateTsc", "TripVenueKill", "Flatten", "SetLimits",
                     "Reconcile", "SetUnderlyingLimit", "TakeOver", "Transfer", "ResetLossBudget",
                     "ReduceOnly", "PoolHome", "PoolSweep", "BaseFlow", "MdDemand",
-                    "ListInstrument", "InstrumentListed", "SetTier", "Retire", "Claim")
+                    "ListInstrument", "InstrumentListed", "SetTier", "Retire", "Claim", "Lease",
+                    "HandOver")
 TIERS = ("known", "watched", "quoted")
 LIST_CAUSES = ("requested", "discovered", "first_data")  # InstrumentListMsg::cause
 MD_LEVELS = {0: "none", 1: "full", 2: "top"}  # ControlCommand::MdDemand's arg
