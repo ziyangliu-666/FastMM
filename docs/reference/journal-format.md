@@ -182,7 +182,7 @@ Message layouts are the structs in `include/fastmm/core/messages.hpp`; `EventTyp
 | 5 to 10 | `OrderAck`, `OrderReject`, `OrderCancelAck`, `OrderCancelReject`, `OrderFill`, `OrderExpired` | order events |
 | 11 | `PositionUpdate` | a venue's position |
 | 12 | `Timer` | byte 68 (`engine`) = 1: the engine's `max_param_age_ms` deadline, not a strategy timer |
-| 13, 14, 15 | `Control`, `ConnectionState`, `Reconcile` | control commands, channel states, reconciliation records. From format 7: `ListInstrument` (21, 128 B: the symbol at 80, the tier in `arg`), `InstrumentListed` (22), `SetTier` (23, the tier in `arg`) and `Claim` (25: outbound, a strategy asks the gateway for an instrument; inbound, the answer, `arg` 1 granted); `MdDemand`'s `arg` is 0 none, 1 the whole book, 2 the top of book and trades |
+| 13, 14, 15 | `Control`, `ConnectionState`, `Reconcile` | control commands, channel states, reconciliation records. From format 7: `ListInstrument` (21, 128 B: the symbol at 80, the tier in `arg`), `InstrumentListed` (22), `SetTier` (23, the tier in `arg`), `Retire` (24), `Claim` (25: outbound, a strategy asks the gateway for an instrument; inbound, the answer, `arg` 1 granted), `Lease` (26: `arg` 1 the sentinel's lease held, 0 lost) and `HandOver` (27: `arg` a bit per venue whose orders stay for the successor); `MdDemand`'s `arg` is 0 none, 1 the whole book, 2 the top of book and trades |
 | 16 | `LatencySample` | latency stamps |
 | 17, 18, 19 | `OutNewOrder`, `OutCancel`, `OutReplace` | copies of sent orders; the `[ab]` arm at 92 (`OutNewOrder`) and 144 (`OutReplace`): 0 none, k + 1 arm k |
 | 20 to 23 | `OrderAddL3`, `OrderExecL3`, `OrderCancelL3`, `OrderReplaceL3` | L3 order book events |

@@ -6592,7 +6592,7 @@ class Engine {
   FASTMM_NOINLINE bool adopt_order(const ReconcileMsg& m) noexcept {
     const ClientOrderId id = m.cl_ord_id;
     if (!own_order_id(id) || cl_ord_id_epoch(id) >= cfg_.session_epoch) return false;
-    if (!instruments_.contains(m.hdr.instrument) || not_trading_[m.hdr.instrument.value])
+    if (!instruments_.contains(m.hdr.instrument) || closed_[m.hdr.instrument.value] != 0)
       return false;
     if (oms_.classify(id) != OrderClass::Unknown) return false;
     OmsUpdate u = oms_.adopt(m, 0, now_);
