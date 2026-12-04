@@ -86,11 +86,13 @@ class FixedArray {
  private:
   static T* allocate(std::size_t n) {
     if (n == 0) return nullptr;
+    // NOLINTNEXTLINE(bugprone-sizeof-expression): T may be a pointer
     return static_cast<T*>(::operator new(n * sizeof(T), std::align_val_t{kAlign}));
   }
   void release() noexcept {
     if (p_ == nullptr) return;
     std::destroy_n(p_, n_);
+    // NOLINTNEXTLINE(bugprone-multi-level-implicit-pointer-conversion): T may be a pointer
     ::operator delete(p_, std::align_val_t{kAlign});
     p_ = nullptr;
     n_ = 0;
