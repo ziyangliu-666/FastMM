@@ -229,6 +229,7 @@ class Venue {
   // VenueCaps::discovery reads the venue's instrument list every rule's refresh_s and emits an
   // InstrumentListMsg (cause kDiscovered, no id) into the order sink for each instrument a rule
   // matches that the symbol table does not hold, once per session. Others ignore them.
+  // NOLINTNEXTLINE(performance-unnecessary-value-param): a sink the connectors move from
   virtual void set_universe(std::vector<UniverseRule> /*rules*/) {}
   // The account's fee rates on this venue's instruments in `instruments`, fetched from the venue
   // (Binance Spot with fetch_fees = true: GET /api/v3/account/commission per symbol). Main thread,
