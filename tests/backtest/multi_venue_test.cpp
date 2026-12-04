@@ -636,7 +636,7 @@ TEST_CASE("backtest.multi_venue: a [[universe]] rule lists its instrument at its
   CHECK(listed_at >= kStartNs + 7'000'000);
   std::size_t bbb_orders = 0;
   for (std::size_t i = 0; i < r.orders.size(); ++i)
-    bbb_orders += r.orders.instrument[i] == 1 ? 1 : 0;
+    bbb_orders += r.orders.instrument[i] == 1 ? 1U : 0U;
   CHECK(bbb_orders > 10);
 }
 

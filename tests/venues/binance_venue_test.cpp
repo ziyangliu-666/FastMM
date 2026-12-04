@@ -986,7 +986,10 @@ TEST_CASE("binance.venue: [[universe]] hands the engine the matching symbols the
   rule.base = "ETH";
   rule.tier = Tier::Watched;
   rule.refresh_s = 3600;
-  venue.set_universe({rule, UniverseRule{.venue = "binance", .match = "BTC*"}});
+  UniverseRule btc;
+  btc.venue = "binance";
+  btc.match = "BTC*";
+  venue.set_universe({rule, btc});
   REQUIRE(venue.load_reference_data(instruments));
   REQUIRE(symbols.build(instruments));
   venue.attach(symbols, instruments, md.sink, orders.sink, &outbound);
