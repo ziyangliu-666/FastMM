@@ -350,7 +350,11 @@ TEST_CASE("handoff: orders left for a successor that never settles them are canc
 // and adopts the orders the dead process left, as a handoff's successor does, and with
 // standby_follow it has replayed the dead session's journal up to where it ends.
 TEST_CASE("handoff: a warm standby adopts the orders of a session that died") {
-  ServerFixture fx;
+  // No market orders: the dead session's orders rest through the standby's catching up and its
+  // takeover however long a sanitizer build makes them.
+  sim::server::SimServerConfig sc = test_server_config();
+  sc.generator.market_rate_per_s = 0.0;
+  ServerFixture fx(std::move(sc));
   SessionFiles f = adopting_config(fx, "handoff-crash");
   {
     std::string text = fastmm::test::read_file(f.config);

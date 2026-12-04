@@ -375,10 +375,23 @@ TEST_CASE("sentinel: without its sentinel a session does not quote, and stops wh
   pid_t sentinel = start_sentinel(f, port, slog);
   REQUIRE_MESSAGE(wait_until([&] { return open_orders(fx) > 0; }, 30000),
                   "the session never quoted: " << fastmm::test::read_file(f.config + ".log"));
-  // The sentinel goes away: the session pulls its own quotes and keeps running.
+  // The sentinel goes away: the session pulls its own quotes and keeps running. Its open orders
+  // count once the engine has seen the lease lost; before, a requote can leave none for a moment.
+  const auto lost_count = [&] {
+    const std::string text = fastmm::test::read_file(f.config + ".log");
+    std::size_t n = 0;
+    for (std::size_t at = text.find("sentinel lease lost"); at != std::string::npos;
+         at = text.find("sentinel lease lost", at + 1))
+      ++n;
+    return n;
+  };
+  const std::size_t lost_before = lost_count();
   REQUIRE(::kill(sentinel, SIGKILL) == 0);
   CHECK(reap(sentinel) == -1);
   const std::uint64_t cancel_alls = fx.server.stats().cancel_all_requests;
+  REQUIRE_MESSAGE(
+      wait_until([&] { return lost_count() > lost_before; }, 5000),
+      "the session never lost its lease: " << fastmm::test::read_file(f.config + ".log"));
   REQUIRE_MESSAGE(wait_until([&] { return open_orders(fx) == 0; }, 5000),
                   "the session kept its orders: " << fastmm::test::read_file(f.config + ".log"));
   CHECK(fx.server.stats().cancel_all_requests == cancel_alls);  // its own cancels, not a sweep
