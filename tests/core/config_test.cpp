@@ -972,11 +972,24 @@ asset = "USDT"
 TEST_CASE("core.pool_plan: at most eight accounts, each venue in one pool") {
   PoolPlan plan;
   CHECK_FALSE(plan.add(VenueId{0}, VenueId{0}));
-  CHECK_FALSE(plan.add(VenueId{1}, VenueId{9}));
+  CHECK_FALSE(plan.add(VenueId{1}, VenueId{static_cast<std::uint8_t>(kMaxVenues)}));
   for (std::uint8_t v = 1; v < 8; ++v) CHECK(plan.add(VenueId{v}, VenueId{0}));
   CHECK(plan.members(VenueId{0}).size() == 8);
+  CHECK_FALSE(plan.add(VenueId{8}, VenueId{0}));  // the pool is full
   CHECK_FALSE(plan.add(VenueId{1}, VenueId{2}));  // already a member
   CHECK_FALSE(plan.add(VenueId{0}, VenueId{3}));  // a primary cannot join another pool
+  // Venue ids past 8: a second pool whose members come in any order and list in id order.
+  CHECK(plan.add(VenueId{30}, VenueId{20}));
+  CHECK(plan.add(VenueId{21}, VenueId{20}));
+  const PoolMembers high = plan.members(VenueId{20});
+  REQUIRE(high.size() == 3);
+  CHECK(high[0] == VenueId{20});
+  CHECK(high[1] == VenueId{21});
+  CHECK(high[2] == VenueId{30});
+  CHECK(plan.pooled(VenueId{20}));
+  CHECK(plan.pooled(VenueId{30}));
+  CHECK_FALSE(plan.pooled(VenueId{19}));
+  CHECK(plan.members(VenueId{19}).size() == 1);
   PoolPlan small;
   CHECK(small.add(VenueId{1}, VenueId{0}));
   CHECK_FALSE(small.add(VenueId{2}, VenueId{1}));  // a member is nobody's primary

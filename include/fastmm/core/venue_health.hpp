@@ -40,7 +40,7 @@ struct VenueHealthView {
 
 class VenueHealth {
  public:
-  static constexpr std::size_t kVenues = 8;  // kMaxVenues
+  static constexpr std::size_t kVenues = kMaxVenues;
   static constexpr std::size_t kBuckets = 8;
   static constexpr Duration kBucket = seconds(1);
   static constexpr Duration kWindow = Duration{kBucket.ns * static_cast<std::int64_t>(kBuckets)};

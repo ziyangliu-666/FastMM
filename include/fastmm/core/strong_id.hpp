@@ -35,6 +35,11 @@ struct StrongId {
 // indexed by this.
 using InstrumentId = StrongId<struct InstrumentTag, std::uint32_t>;
 using VenueId = StrongId<struct VenueTag, std::uint8_t>;
+// Venue ids are dense from 0, one per [venues.<name>] table, an account of a pool included: a
+// session has at most kMaxVenues of them. 31 is what the kill switch has room for, a bit per venue
+// after the global one in one 32-bit word (RiskEngine::venue_bit); the engine's other bit sets
+// per venue are 32-bit too.
+inline constexpr std::size_t kMaxVenues = 31;
 // 48-bit: session_epoch(16) << 32 | seq(32). 0 is never issued.
 using ClientOrderId = StrongId<struct ClientOrderTag, std::uint64_t, 0>;
 using VenueOrderId = FixedString<40>;

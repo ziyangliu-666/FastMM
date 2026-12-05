@@ -39,11 +39,14 @@ struct PoolMembers {
 };
 
 struct PoolPlan {
-  static constexpr std::size_t kVenues = 8;  // == kMaxVenues (core/transport.hpp)
+  static constexpr std::size_t kVenues = kMaxVenues;
   static constexpr std::size_t kMaxMembers = PoolMembers::kMax;  // primary included
 
   // primary_of[v]: the primary of member v; invalid where v is not a member.
   std::array<VenueId, kVenues> primary_of{};
+  // by_primary[p]: the accounts of primary p's pool in members() order, empty where p has no
+  // members. Kept by add(), so that members() and pooled() read one entry, not every venue id.
+  std::array<PoolMembers, kVenues> by_primary{};
   bool active = false;
 
   // Makes `member` an account of `primary`'s pool. False when either id is out of range, the two
@@ -55,6 +58,12 @@ struct PoolPlan {
     if (primary_of[member.value].valid() || primary_of[primary.value].valid()) return false;
     if (members(primary).size() >= kMaxMembers) return false;
     primary_of[member.value] = primary;
+    PoolMembers& m = by_primary[primary.value];
+    m = PoolMembers{};
+    m.venue[m.count++] = primary;
+    for (std::size_t v = 0; v < kVenues; ++v) {
+      if (primary_of[v] == primary) m.venue[m.count++] = VenueId{static_cast<std::uint8_t>(v)};
+    }
     active = true;
     return true;
   }
@@ -68,17 +77,14 @@ struct PoolPlan {
   // `primary` has members (or is one).
   [[nodiscard]] bool pooled(VenueId primary) const noexcept {
     if (!active || primary.value >= kVenues) return false;
-    if (primary_of[primary.value].valid()) return true;
-    return std::ranges::any_of(primary_of, [primary](VenueId p) { return p == primary; });
+    return primary_of[primary.value].valid() || !by_primary[primary.value].empty();
   }
   // The accounts of `primary`'s pool, `primary` first; just `primary` where it has none.
   [[nodiscard]] PoolMembers members(VenueId primary) const noexcept {
+    if (primary.value < kVenues && !by_primary[primary.value].empty())
+      return by_primary[primary.value];
     PoolMembers m;
-    if (!primary.valid()) return m;
-    m.venue[m.count++] = primary;
-    for (std::size_t v = 0; v < kVenues && m.count < PoolMembers::kMax; ++v) {
-      if (primary_of[v] == primary) m.venue[m.count++] = VenueId{static_cast<std::uint8_t>(v)};
-    }
+    if (primary.valid()) m.venue[m.count++] = primary;
     return m;
   }
   // `account` may take orders for `primary`'s instruments: it is the primary or one of its members.

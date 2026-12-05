@@ -191,6 +191,7 @@ class RiskEngine {
     return (kill_.load(std::memory_order_acquire) & venue_bit(v)) != 0;
   }
   // Bit 0 is the global flag; venues 0..30 get bits 1..31 (venues beyond share bit 31).
+  static_assert(kKillVenueSlots == kMaxVenues, "every venue id has a kill bit of its own");
   [[nodiscard]] static constexpr std::uint32_t venue_bit(VenueId v) noexcept {
     return 1U << (1U + (v.value < 31U ? v.value : 30U));
   }

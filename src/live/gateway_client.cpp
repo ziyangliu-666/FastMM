@@ -12,6 +12,7 @@
 #include <cerrno>
 #include <cstring>
 #include <filesystem>
+#include <iterator>
 #include <new>
 #include <string>
 #include <system_error>
@@ -239,11 +240,12 @@ std::unique_ptr<GatewayClient> GatewayClient::attach(const std::string& path,
   if (pr == 0) return fail("the gateway did not answer the attach request");
   if (pr < 0) return fail(std::string("poll: ") + std::strerror(errno));
   // The gateway's table may be larger than this process's: room for the largest one.
-  std::vector<std::byte> in(sizeof(gw::AttachReply) + 8 * sizeof(gw::VenueInfo) +
+  std::vector<std::byte> in(sizeof(gw::AttachReply) + kMaxVenuesConfig * sizeof(gw::VenueInfo) +
                             kInstrumentLimit * sizeof(Instrument));
-  int fds[10];
+  // The two wake pages, then a wake descriptor per venue.
+  int fds[kMaxVenuesConfig + 2];
   std::size_t nfds = 0;
-  const ssize_t n = gw::recv_with_fds(c->fd_, in.data(), in.size(), fds, 10, &nfds);
+  const ssize_t n = gw::recv_with_fds(c->fd_, in.data(), in.size(), fds, std::size(fds), &nfds);
   // Owned by the client from here on, so every failure below closes them.
   if (nfds >= 2) {
     c->page_ = gw::map_wake_page(fds[0]);
@@ -277,7 +279,7 @@ std::unique_ptr<GatewayClient> GatewayClient::attach(const std::string& path,
   if (static_cast<std::size_t>(n) != need || rep.hdr.bytes != need)
     return fail("attach reply of " + std::to_string(n) + " bytes, expected " +
                 std::to_string(need));
-  if (rep.venue_count > 8 || rep.instrument_count > kInstrumentLimit)
+  if (rep.venue_count > kMaxVenuesConfig || rep.instrument_count > kInstrumentLimit)
     return fail("attach reply names too many venues or instruments");
   if (c->page_ == nullptr || c->wake_count_ != rep.venue_count)
     return fail("the attach reply carries " + std::to_string(nfds) + " descriptor(s), expected " +

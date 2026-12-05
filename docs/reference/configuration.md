@@ -105,7 +105,7 @@ Every FastMM program reads one TOML file passed with `--config <file.toml>`. Exa
 
 ## `[venues.<name>]`
 
-One table per venue; `<name>` is how instruments refer to it.
+One table per venue; `<name>` is how instruments refer to it. A session or a gateway takes up to 31 of them, a pool's accounts included.
 
 <!-- BEGIN config-keys venues.* -->
 | Key | Type | Required | Meaning |

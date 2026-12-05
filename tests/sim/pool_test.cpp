@@ -10,6 +10,7 @@
 #include "fastmm/sim/sim_transport.hpp"
 #include "fastmm/strategies/quoting.hpp"
 
+#include <array>
 #include <map>
 #include <memory>
 #include <vector>
@@ -33,11 +34,11 @@ constexpr InstrumentId kBtc{0};
 constexpr VenueId kPrimary{0};
 constexpr VenueId kMember{1};
 
-InstrumentTable make_table() {
+InstrumentTable make_table(VenueId venue = kPrimary) {
   InstrumentTable t;
   Instrument i{};
   i.symbol = "BTCUSDT";
-  i.venue = kPrimary;
+  i.venue = venue;
   i.flags = Instrument::kEnabled;
   i.tick = px("0.01");
   i.lot = qt("0.00001");
@@ -652,4 +653,70 @@ TEST_CASE("sim.pool: each account's position report adds up to the instrument's 
   CHECK(rig.engine->position(kBtc).avg_px == px("130"));
   report(kMember, "-2", "130");
   CHECK(rig.engine->position(kBtc).qty == qt("-2"));
+}
+
+namespace {
+
+// Sends one deep bid to each account of the pool, named, once the book and balances are there.
+struct EachAccount {
+  VenueId primary;
+  PoolMembers pool;
+  std::vector<ClientOrderId> sent;
+  std::map<std::uint64_t, VenueId> venue_of;  // by client order id, from the order's events
+
+  template <class Ctx, class Book>
+  void on_book(Ctx& ctx, InstrumentId id, const Book& b) noexcept {
+    if (!sent.empty() || !b.is_valid() || !ctx.balances_live()) return;
+    pool = ctx.pool(primary);
+    const Price deep = b.best_bid().price - ctx.instrument(id).ticks(2000);
+    for (const VenueId a : pool)
+      sent.push_back(*ctx.send(NewOrderRequest::limit(id, Side::Buy, deep, qt("0.01")).account(a)));
+  }
+  template <class Ctx>
+  void on_order_update(Ctx&, const OmsUpdate& u) noexcept {
+    venue_of[u.order.cl_ord_id.value] = u.order.venue;
+  }
+};
+
+}  // namespace
+
+TEST_CASE("sim.pool: a pool on venue ids past the first eight takes orders on every account") {
+  constexpr VenueId kHigh{20};
+  const std::array<VenueId, 3> members = {VenueId{24}, VenueId{27}, VenueId{30}};
+  const InstrumentTable table = make_table(kHigh);
+  SimClock clock{Timestamp{seconds(1'700'000'000).ns}};
+  SimTransportConfig tc;
+  tc.seed = 7;
+  tc.fees = FeeModel::from_bps(0.0, 0.0);
+  tc.accounts = {account(kHigh, "1", "100000")};
+  for (const VenueId m : members) {
+    REQUIRE(tc.pools.add(m, kHigh));
+    tc.accounts.push_back(account(m, "1", "100000"));
+  }
+  SimTransport transport(clock, table, tc);
+  InlineFeed feed{1 << 22};
+  EachAccount probe{kHigh, {}, {}, {}};
+  EngineConfig cfg;
+  cfg.risk.max_order_qty = qt("1");
+  cfg.risk.max_position = qt("5");
+  cfg.risk.max_open_orders = 16;
+  cfg.pools = tc.pools;
+  Engine<EachAccount, SimClock, SimTransport, InlineFeed> engine(
+      cfg, table, clock, transport, feed, probe);
+  MarketGenerator gen(gen_params(), 7, kBtc, clock.now(), clock.now() + seconds(1));
+  SimDriver driver(clock, transport, feed, EngineHooks::for_engine(engine));
+  driver.set_generator(&gen, 20);
+  driver.run_all();
+  driver.finish();
+
+  REQUIRE(probe.pool.size() == 4);
+  CHECK(probe.pool[0] == kHigh);
+  for (std::size_t k = 0; k < members.size(); ++k) CHECK(probe.pool[k + 1] == members[k]);
+  REQUIRE(probe.sent.size() == 4);
+  for (std::size_t k = 0; k < probe.sent.size(); ++k) {
+    CHECK(probe.venue_of.at(probe.sent[k].value) == probe.pool[k]);
+    CHECK(transport.order_venue(probe.sent[k]) == probe.pool[k]);
+  }
+  CHECK(engine.stats().risk_rejects == 0);
+  CHECK(engine.venue_name(VenueId{30}) == "venue 30");
 }

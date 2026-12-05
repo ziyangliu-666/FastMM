@@ -727,7 +727,7 @@ enum class KillReason : std::uint8_t {
 };
 // Kill reasons are kept per venue id for ids 0..kKillVenueSlots-1; higher ids share the last slot,
 // as they share the last kill bit (RiskEngine::venue_bit).
-inline constexpr std::size_t kKillVenueSlots = 31;
+inline constexpr std::size_t kKillVenueSlots = 31;  // == kMaxVenues (core/strong_id.hpp)
 [[nodiscard]] constexpr std::string_view to_string(KillReason r) noexcept {
   switch (r) {
     case KillReason::None:
