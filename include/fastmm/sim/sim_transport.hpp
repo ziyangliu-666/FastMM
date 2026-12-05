@@ -62,8 +62,10 @@
 #include "fastmm/sim/sim_account.hpp"
 #include "fastmm/sim/venue_order.hpp"
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <span>
@@ -809,8 +811,22 @@ class SimTransport final : public MatchingSink {
   static constexpr unsigned kOrderWire = 0;
   static constexpr unsigned kUserWire = 1;
   static constexpr unsigned kMdWire = 2;
-  [[nodiscard]] static std::uint32_t wire_bit(const Link& l, unsigned wire) noexcept {
-    return std::uint32_t{1} << (3U * l.index + wire);
+  // Bit 3 * link + wire of busy_: in bit order the venues in order, each one's order wire before
+  // its private stream before its md wire.
+  static constexpr unsigned kWireBits = 3 * kMaxVenues;
+  static constexpr unsigned kNoWire = kWireBits;
+  [[nodiscard]] static unsigned wire_bit(const Link& l, unsigned wire) noexcept {
+    return (3U * l.index) + wire;
+  }
+  void set_busy(unsigned bit) noexcept { busy_[bit / 64] |= std::uint64_t{1} << (bit % 64); }
+  void clear_busy(unsigned bit) noexcept { busy_[bit / 64] &= ~(std::uint64_t{1} << (bit % 64)); }
+  // f(bit) for each busy wire, in bit order.
+  template <class F>
+  void for_each_busy(F&& f) {
+    for (unsigned w = 0; w < std::size(busy_); ++w) {
+      for (std::uint64_t m = busy_[w]; m != 0; m &= m - 1)
+        f((w * 64) + static_cast<unsigned>(std::countr_zero(m)));
+    }
   }
   [[nodiscard]] static std::unique_ptr<MsgRing>& wire_ptr(Link& l, unsigned w) noexcept {
     if (w == kOrderWire) return l.order_wire;
@@ -823,11 +839,10 @@ class SimTransport final : public MatchingSink {
     while (!ring->try_push(&h, h.len)) {
       if (ring->capacity() >= kMaxMdWireBytes || !grow_wire(ring)) return false;
     }
-    busy_ |= wire_bit(l, w);
+    set_busy(wire_bit(l, w));
     return true;
   }
-  std::uint32_t busy_ = 0;
-  static_assert(3 * kMaxVenues <= 32);
+  std::uint64_t busy_[(kWireBits + 63) / 64] = {};
   bool move_head(MsgRing& ring, InlineFeed& feed, EventType& type) noexcept;
 
   const SimClock& clock_;

@@ -161,7 +161,7 @@ inline constexpr std::uint32_t kResumeExecutions = 1U << 0;
 inline constexpr std::uint32_t kStrategyBlocks = 1U << 1;
 // Over all venues: store::Recovery::kMaxKnownExecIds for each of kMaxVenues, so a strategy's store
 // always fits (gateway_client.cpp checks). A request carrying more is refused, never truncated.
-inline constexpr std::uint32_t kMaxKnownExecIds = 1024;
+inline constexpr std::uint32_t kMaxKnownExecIds = 4096;
 
 // The session epochs of the strategy's earlier sessions (store::Recovery::session_epochs): the
 // executions of their orders are its own.
@@ -241,8 +241,8 @@ struct WakePage {
   struct alignas(64) Line {
     SleepFlag flag;
   };
-  Line engine;  // the strategy's feed Waker (a shared futex)
-  Line net[8];  // venue i's network thread is blocked in its reactor
+  Line engine;                 // the strategy's feed Waker (a shared futex)
+  Line net[kMaxVenuesConfig];  // venue i's network thread is blocked in its reactor
 };
 inline constexpr std::size_t kWakePageBytes = 4096;
 static_assert(sizeof(WakePage) <= kWakePageBytes);
@@ -267,7 +267,8 @@ ssize_t recv_with_fds(
 // The largest attach reply and request, for the process's instrument capacity
 // (core/capacity.hpp).
 [[nodiscard]] inline std::size_t max_datagram() noexcept {
-  return sizeof(AttachReply) + 8 * sizeof(VenueInfo) + max_instruments() * sizeof(Instrument);
+  return sizeof(AttachReply) + kMaxVenuesConfig * sizeof(VenueInfo) +
+         max_instruments() * sizeof(Instrument);
 }
 [[nodiscard]] inline std::size_t max_request() noexcept {
   return sizeof(AttachRequest) + kMaxKnownExecIds * sizeof(ExecId) +
@@ -397,9 +398,9 @@ class GatewayClient {
   int fd_ = -1;
   std::uint32_t attach_id_ = 0;
   std::uint16_t epoch_ = 0;
-  gw::WakePage* page_ = nullptr;      // this attachment's: its engine's flag
-  gw::WakePage* net_page_ = nullptr;  // the gateway's: its network threads' flags
-  int wake_fds_[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+  gw::WakePage* page_ = nullptr;         // this attachment's: its engine's flag
+  gw::WakePage* net_page_ = nullptr;     // the gateway's: its network threads' flags
+  int wake_fds_[kMaxVenuesConfig] = {};  // [0, wake_count_)
   std::size_t wake_count_ = 0;
   bool gateway_blocks_ = false;
   std::size_t instrument_room_ = 0;

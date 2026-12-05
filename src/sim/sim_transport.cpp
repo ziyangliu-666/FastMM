@@ -743,7 +743,7 @@ EventHeader* SimTransport::push_md_at(Link& l, const EventHeader& md, Timestamp 
   h->t1_delta = h->t2_delta = 0;
   h->seq = 0;
   l.md_wire->commit();
-  busy_ |= wire_bit(l, kMdWire);
+  set_busy(wire_bit(l, kMdWire));
   return h;
 }
 
@@ -1526,7 +1526,7 @@ void SimTransport::push_md_wire(EventHeader& h, Timestamp venue_ts) noexcept {
   }
   std::memcpy(p, &h, h.len);
   l.md_wire->commit();
-  busy_ |= wire_bit(l, kMdWire);
+  set_busy(wire_bit(l, kMdWire));
   ++stats_.md_forwarded;
 }
 
@@ -1669,25 +1669,21 @@ Timestamp SimTransport::head_ts(MsgRing& ring) noexcept {
 
 Timestamp SimTransport::next_inbound_ts() noexcept {
   Timestamp t = Timestamp::max();
-  for (std::uint32_t m = busy_; m != 0; m &= m - 1) {
-    const auto b = static_cast<unsigned>(std::countr_zero(m));
-    t = std::min(t, head_ts(wire(at(b / 3), b % 3)));
-  }
+  for_each_busy([&](unsigned b) { t = std::min(t, head_ts(wire(at(b / 3), b % 3))); });
   return t;
 }
 
 SimTransport::Inbound SimTransport::next_inbound() noexcept {
   Timestamp a = Timestamp::max();
   Timestamp b = Timestamp::max();
-  for (std::uint32_t m = busy_; m != 0; m &= m - 1) {
-    const auto bit = static_cast<unsigned>(std::countr_zero(m));
+  for_each_busy([&](unsigned bit) {
     const Timestamp ts = head_ts(wire(at(bit / 3), bit % 3));
     if (bit % 3 == kMdWire) {
       b = std::min(b, ts);
     } else {
       a = std::min(a, ts);
     }
-  }
+  });
   return a <= b ? Inbound{a, false} : Inbound{b, true};
 }
 
@@ -1709,12 +1705,11 @@ EventType SimTransport::deliver_next_inbound(InlineFeed& feed) noexcept {
   // the lower venue, and an order connection's message before its private stream's.
   // The busy wires in bit order are the venues in order, each one's order wire before its private
   // stream before its md wire, so the strict comparisons keep the ties as listed.
-  unsigned ord = 32;
-  unsigned md = 32;
+  unsigned ord = kNoWire;
+  unsigned md = kNoWire;
   Timestamp a = Timestamp::max();
   Timestamp b = Timestamp::max();
-  for (std::uint32_t m = busy_; m != 0; m &= m - 1) {
-    const auto bit = static_cast<unsigned>(std::countr_zero(m));
+  for_each_busy([&](unsigned bit) {
     const Timestamp ts = head_ts(wire(at(bit / 3), bit % 3));
     if (bit % 3 == kMdWire) {
       if (ts < b) {
@@ -1725,10 +1720,10 @@ EventType SimTransport::deliver_next_inbound(InlineFeed& feed) noexcept {
       a = ts;
       ord = bit;
     }
-  }
+  });
   EventType t = EventType::Padding;
-  const unsigned take = ord != 32 && a <= b ? ord : md;
-  if (take == 32) return t;
+  const unsigned take = ord != kNoWire && a <= b ? ord : md;
+  if (take == kNoWire) return t;
   Link& l = at(take / 3);
   MsgRing& ring = wire(l, take % 3);
   if (move_head(ring, feed, t)) {
@@ -1738,7 +1733,7 @@ EventType SimTransport::deliver_next_inbound(InlineFeed& feed) noexcept {
       ++stats_.md_delivered;
     }
   }
-  if (ring.try_peek() == nullptr) busy_ &= ~(std::uint32_t{1} << take);
+  if (ring.try_peek() == nullptr) clear_busy(take);
   return t;
 }
 

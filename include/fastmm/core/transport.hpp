@@ -19,6 +19,7 @@
 #include "fastmm/core/thread_utils.hpp"
 #include "fastmm/core/time.hpp"
 
+#include <bit>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -27,7 +28,6 @@
 
 namespace fastmm {
 
-inline constexpr std::size_t kMaxVenues = 8;
 inline constexpr std::size_t kMaxFeedRings = 16;
 inline constexpr std::uint32_t kFeedBudgetPerRing = 64;  // anti-starvation (5.1), the default
 
@@ -240,9 +240,8 @@ class LiveTransport {
     }
     sent_ += ok;
     if (wake_ != nullptr) {
-      for (std::uint32_t v = 0; v < kMaxVenues; ++v) {
-        if ((touched & (1U << v)) != 0) wake_(wake_ctx_, VenueId{static_cast<std::uint8_t>(v)});
-      }
+      for (std::uint32_t m = touched; m != 0; m &= m - 1)
+        wake_(wake_ctx_, VenueId{static_cast<std::uint8_t>(std::countr_zero(m))});
     }
     return ok;
   }

@@ -128,7 +128,7 @@ struct Account {
   // realized - fees of the earlier runs, from the kill file (minus this run's, after a clear-kill)
   std::atomic<std::int64_t> carry{0};
   std::size_t venue_count = 0;
-  std::array<VenueSlot*, 8> slots{};  // their reactors are woken by a trip
+  std::array<VenueSlot*, kMaxVenuesConfig> slots{};  // their reactors are woken by a trip
   std::atomic<bool> tripped{false};
   std::atomic<std::int64_t> trip_net{0};                  // the net PnL that tripped it
   std::atomic<KillReason> trip_reason{KillReason::None};  // GatewayMaxLoss, GatewayOperator
@@ -160,7 +160,7 @@ struct Account {
   FxPlan fx;                  // set before the network threads start
   std::int64_t stale_ns = 0;  // [risk] stale_md_ms: a mark older than this is not current; 0: off
   std::array<Rate, kMaxCurrencies> rates;
-  std::array<std::array<Totals, kMaxCurrencies>, 8> venues;      // per venue, per currency
+  std::array<std::array<Totals, kMaxCurrencies>, kMaxVenuesConfig> venues;  // per venue, currency
   FixedArray<std::atomic<std::int64_t>> qty{max_instruments()};  // raw Qty per instrument
   // [gateway.underlying]: the net position per base asset over every venue. Each network thread
   // publishes, for its own instruments of an underlying, the leaves of the orders working at the
@@ -3626,7 +3626,7 @@ class Gateway {
   FixedArray<std::bitset<Account::kMaxSlots>> share_seeded_{max_instruments()};
   FixedArray<std::int64_t> unexplained_logged_{max_instruments()};
   FixedArray<std::string> shared_logged_{max_instruments()};
-  std::array<Logged, 8> logged_{};
+  std::array<Logged, kMaxVenuesConfig> logged_{};  // by venue
   std::uint32_t next_id_ = 0;
   Account& acct_;
   std::string kill_path_;
@@ -3689,8 +3689,8 @@ int run_gateway(const Config& cfg, const GatewayOptions& opts) {
     std::fprintf(stderr, "%s: no [[instruments]] configured\n", prog);
     return kExitConfig;
   }
-  if (cfg.venues.empty() || cfg.venues.size() > 8) {
-    std::fprintf(stderr, "%s: a gateway runs 1 to 8 venues\n", prog);
+  if (cfg.venues.empty() || cfg.venues.size() > kMaxVenuesConfig) {
+    std::fprintf(stderr, "%s: a gateway runs 1 to %zu venues\n", prog, kMaxVenuesConfig);
     return kExitConfig;
   }
   if (cfg.gateway.orders_per_sec < 0 || cfg.gateway.burst < 0) {

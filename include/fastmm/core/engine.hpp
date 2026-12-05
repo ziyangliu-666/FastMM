@@ -713,7 +713,11 @@ class Engine {
   // EngineConfig::venue_names[v], or "venue <id>" when it names none.
   [[nodiscard]] std::string_view venue_name(VenueId v) const noexcept {
     static constexpr std::string_view kById[] = {
-        "venue 0", "venue 1", "venue 2", "venue 3", "venue 4", "venue 5", "venue 6", "venue 7"};
+        "venue 0",  "venue 1",  "venue 2",  "venue 3",  "venue 4",  "venue 5",  "venue 6",
+        "venue 7",  "venue 8",  "venue 9",  "venue 10", "venue 11", "venue 12", "venue 13",
+        "venue 14", "venue 15", "venue 16", "venue 17", "venue 18", "venue 19", "venue 20",
+        "venue 21", "venue 22", "venue 23", "venue 24", "venue 25", "venue 26", "venue 27",
+        "venue 28", "venue 29", "venue 30"};
     static_assert(std::size(kById) == kMaxVenues);
     if (v.value < cfg_.venue_names.size() && !cfg_.venue_names[v.value].empty())
       return cfg_.venue_names[v.value];
@@ -2788,7 +2792,7 @@ class Engine {
                                      std::string_view text = {}) noexcept {
     RejectFold* fold = nullptr;
     std::uint32_t folded = 0;
-    if (id.value < inst_cap_ && account.value < kMaxVenues) {
+    if (id.value < inst_cap_ && account.value < fold_venues_) {
       fold = &reject_folds_[reject_fold_index(id, side, account)];
       const bool same = fold->reason == reason && fold->source == source && fold->flags == flags;
       const bool run = same && now_.ns - fold->seen_ns < RejectRecord::kFoldMaxNs;
@@ -2838,11 +2842,11 @@ class Engine {
     f.last_ns = now_.ns;
     f.hold_ns = std::min(f.hold_ns * 2, RejectRecord::kFoldMaxNs);
   }
-  [[nodiscard]] static std::size_t reject_fold_index(InstrumentId id,
-                                                     Side side,
-                                                     VenueId account) noexcept {
+  [[nodiscard]] std::size_t reject_fold_index(InstrumentId id,
+                                              Side side,
+                                              VenueId account) const noexcept {
     return (((static_cast<std::size_t>(id.value) * 2) + (side == Side::Sell ? 1U : 0U)) *
-            kMaxVenues) +
+            fold_venues_) +
            account.value;
   }
   // Folds that have counted refusals and whose hold has passed by `now`: recorded with each
@@ -2859,8 +2863,8 @@ class Engine {
         continue;
       }
       flush_reject_fold(f,
-                        InstrumentId{static_cast<std::uint32_t>(k / (2 * kMaxVenues))},
-                        (k / kMaxVenues) % 2 == 0 ? Side::Buy : Side::Sell);
+                        InstrumentId{static_cast<std::uint32_t>(k / (2 * fold_venues_))},
+                        (k / fold_venues_) % 2 == 0 ? Side::Buy : Side::Sell);
     }
     reject_folds_pending_ = left;
   }
@@ -2868,8 +2872,8 @@ class Engine {
     for (std::size_t k = 0; k < reject_fold_count_; ++k) {
       if (reject_folds_[k].pending != 0)
         flush_reject_fold(reject_folds_[k],
-                          InstrumentId{static_cast<std::uint32_t>(k / (2 * kMaxVenues))},
-                          (k / kMaxVenues) % 2 == 0 ? Side::Buy : Side::Sell);
+                          InstrumentId{static_cast<std::uint32_t>(k / (2 * fold_venues_))},
+                          (k / fold_venues_) % 2 == 0 ? Side::Buy : Side::Sell);
     }
   }
   void emit_reject(RejectReason reason,
@@ -4242,6 +4246,7 @@ class Engine {
 
   // ---- operator scopes and flatten -------------------------------------------------------------
 
+  static_assert(kMaxVenues <= 32, "the bit sets per venue id are 32-bit");
   [[nodiscard]] static constexpr std::uint32_t venue_mask(VenueId v) noexcept {
     return v.value < 32U ? (1U << v.value) : 0U;
   }
@@ -7364,6 +7369,19 @@ class Engine {
   const std::size_t list_cap_ = std::clamp(cfg_.max_instruments, instruments_.size(), inst_cap_);
   // A copy of `t` with room for list_cap_ instruments, made before anything points into it: the
   // instruments listed while the session runs go in without allocating or moving the others.
+  // The venue ids [0, n) the session's refusals can name: its configured venues
+  // (EngineConfig::venue_names), its instruments' venues and the accounts of their pools.
+  static std::size_t venue_span(const InstrumentTable& t, const EngineConfig& c) noexcept {
+    std::size_t n = std::max<std::size_t>(c.venue_names.size(), 1);
+    const auto take = [&n](VenueId v) {
+      if (v.valid()) n = std::max<std::size_t>(n, v.value + std::size_t{1});
+    };
+    for (const Instrument& inst : t) take(inst.venue);
+    for (std::size_t v = 0; v < PoolPlan::kVenues; ++v) {
+      if (c.pools.primary_of[v].valid()) take(VenueId{static_cast<std::uint8_t>(v)});
+    }
+    return std::min(n, kMaxVenues);
+  }
   static InstrumentTable reserved(const InstrumentTable& t, std::size_t max) {
     InstrumentTable copy(t);
     copy.reserve(std::clamp(max, t.size(), std::max(max_instruments(), t.size())));
@@ -7440,7 +7458,9 @@ class Engine {
   // on the side and into the record of each fill.
   std::unique_ptr<QuoteContext[]> quote_ctx_ = std::make_unique<QuoteContext[]>(inst_cap_ * 2);
   // RejectRecord folding, per instrument and side (record_reject).
-  const std::size_t reject_fold_count_ = inst_cap_ * 2 * kMaxVenues;
+  // The venue ids a refusal can name: every configured venue's, and every account of the pools.
+  const std::size_t fold_venues_ = venue_span(instruments_, cfg_);
+  const std::size_t reject_fold_count_ = inst_cap_ * 2 * fold_venues_;
   std::unique_ptr<RejectFold[]> reject_folds_ = std::make_unique<RejectFold[]>(reject_fold_count_);
   bool reject_folds_pending_ = false;  // a fold may hold counted refusals
   ParamUpdateMsg last_param_{};

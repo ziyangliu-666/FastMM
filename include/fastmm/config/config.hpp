@@ -39,7 +39,7 @@
 
 namespace fastmm {
 
-inline constexpr std::size_t kMaxVenuesConfig = 8;  // == kMaxVenues (transport.hpp)
+inline constexpr std::size_t kMaxVenuesConfig = kMaxVenues;  // core/strong_id.hpp
 // The most redundant market-data connections a venue opens ([venues.*] md_copies).
 inline constexpr int kMaxMdCopies = 8;
 // The shortest [venues.<name>] fill_audit_interval_s: an audit reads every subscribed symbol.

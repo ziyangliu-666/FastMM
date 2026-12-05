@@ -567,6 +567,7 @@ struct FeedGroup {
   FixedArray<std::uint8_t> venue_of;
   std::unique_ptr<MarketView> market;
   std::array<MdQueue, kMaxVenues> queues;
+  std::size_t queue_span = 0;  // queues [0, queue_span) have had a message
   std::array<Timestamp, kMaxVenues> last_arrival{};
   // Per venue, the messages pushed and popped, and the OwnLevelsMsg of a run that goes right
   // ahead of one of them (SimTransport::own_levels): in `own`, with the message it goes ahead of
@@ -599,6 +600,7 @@ struct FeedGroup {
     if (arrival < last_arrival[v]) arrival = last_arrival[v];
     last_arrival[v] = arrival;
     EventHeader& h = queues[v].push(md);
+    queue_span = std::max<std::size_t>(queue_span, v + std::size_t{1});
     h.exch_ts = now;
     h.recv_ts = arrival;
     h.t0_cycles = Cycles{static_cast<std::uint64_t>(arrival.ns)};
@@ -620,7 +622,7 @@ struct FeedGroup {
   // The key of the message that goes next and its venue (the lowest on a tie); false: none.
   bool next(sim::SimKey& key, std::size_t& venue) const noexcept {
     bool any = false;
-    for (std::size_t v = 0; v < kMaxVenues; ++v) {
+    for (std::size_t v = 0; v < queue_span; ++v) {
       const EventHeader* h = queues[v].head();
       if (h == nullptr || (any && !(h->recv_ts < key.t))) continue;
       key = sim::SimKey{h->recv_ts, sim::SimKey::kMarketData};

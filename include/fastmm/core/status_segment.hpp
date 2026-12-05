@@ -59,9 +59,10 @@ inline constexpr std::uint64_t kStatusMagic = 0x315441545353464DULL;  // "MFSSTA
 // 28: the capacity price's refusals: priced out, and observed (would have been).
 // 30: the [[windows]] (open, next edge) and the tzdata release; quote obstacles 12 (window) and
 //     13 (not trading).
-inline constexpr std::uint32_t kStatusVersion = 30;
+// 31: a row for each of 31 venues (kMaxVenues) instead of 8; quote obstacle 14 (tier).
+inline constexpr std::uint32_t kStatusVersion = 31;
 inline constexpr std::size_t kStatusMaxArms = 16;  // kMaxAbArms
-inline constexpr std::size_t kStatusMaxVenues = 8;
+inline constexpr std::size_t kStatusMaxVenues = kMaxVenues;
 inline constexpr std::size_t kStatusMaxRejectReasons = 6;  // per kind (risk, venue)
 inline constexpr std::size_t kStatusMaxUnderlyings = 8;    // the first 8 of kMaxUnderlyings
 inline constexpr std::size_t kStatusMaxBalances = 32;      // kMaxLiveBalances
