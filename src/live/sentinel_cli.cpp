@@ -51,9 +51,9 @@ constexpr const char* kFooter =
     "  3  bad config, or the address cannot be bound\n"
     "  4  venue reference data failed to load";
 
-volatile std::sig_atomic_t g_sentinel_signal = 0;
+std::atomic<int> g_sentinel_signal{0};  // the signal handler writes it, the watcher thread reads it
 extern "C" void on_sentinel_signal(int sig) {
-  g_sentinel_signal = sig;
+  g_sentinel_signal.store(sig, std::memory_order_relaxed);
 }
 
 // One guarded session: its configuration and venues, which outlive the sweeps.
@@ -264,7 +264,7 @@ int sentinel(int argc, char** argv) {
   std::atomic<bool> stop{false};
   std::thread watcher([&stop] {
     while (!stop.load()) {
-      if (g_sentinel_signal != 0) stop.store(true);
+      if (g_sentinel_signal.load(std::memory_order_relaxed) != 0) stop.store(true);
       std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
   });
