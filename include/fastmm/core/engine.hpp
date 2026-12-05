@@ -275,8 +275,8 @@ class Engine {
         spin_(cfg.spin_mode),
         reject_log_(cfg.reject_log_interval),
         fx_on_(cfg.fx.active()),
-        quoting_enabled_(cfg.quoting_enabled),
-        params_stale_(cfg.max_param_age.ns > 0) {
+        quoting_off_(static_cast<std::uint8_t>((cfg.quoting_enabled ? 0 : kOffOperator) |
+                                               (cfg.max_param_age.ns > 0 ? kOffParams : 0))) {
     // Every hook the strategy declares must match the engine's call (strategies/hooks.hpp).
     static_assert(verify_strategy<Strategy, Context, Book>());
     // Quotes are replaced in place on the instruments whose venue supports it; [engine]
@@ -771,7 +771,7 @@ class Engine {
   // The session has handed its orders to a successor (ControlCommand::HandOver).
   [[nodiscard]] bool handed_over() const noexcept { return handed_over_; }
   [[nodiscard]] bool quoting_enabled() const noexcept {
-    return quoting_enabled_ && !lease_lost_ && !reconciling() && !params_stale_ && !risk_.killed();
+    return quoting_off_ == 0 && !reconciling() && !risk_.killed();
   }
   // ... and this instrument was not pulled on its own, nor its venue (ControlCommand::PullQuotes
   // with a scope, an engine-owned flatten, an open [[windows]] window).
@@ -807,9 +807,9 @@ class Engine {
   // Venues whose first reconciliation has not ended (EngineConfig::await_reconcile).
   [[nodiscard]] std::uint32_t awaiting_reconcile() const noexcept { return awaiting_; }
   // max_param_age is set and no ParamUpdate was applied within it (or none yet).
-  [[nodiscard]] bool params_stale() const noexcept { return params_stale_; }
+  [[nodiscard]] bool params_stale() const noexcept { return (quoting_off_ & kOffParams) != 0; }
   // The session's sentinel lease is lost or not granted yet (ControlCommand::Lease).
-  [[nodiscard]] bool lease_lost() const noexcept { return lease_lost_; }
+  [[nodiscard]] bool lease_lost() const noexcept { return (quoting_off_ & kOffLease) != 0; }
   // The first reason the global kill switch was set for (None while it is not set).
   [[nodiscard]] KillReason kill_reason() const noexcept { return kill_reason_; }
   // Engine time the global kill switch was set (0 while it is not set).
@@ -880,6 +880,17 @@ class Engine {
   [[nodiscard]] OrderBudget order_budget(VenueId v) const noexcept {
     OrderBudget b;
     const std::int64_t t = now().ns;
+    venue_budget(v, t, b);
+    b.local_tokens = risk_.bucket().available(Timestamp{t});
+    b.local_wait_ns = risk_.bucket().wait_ns(Timestamp{t});
+    b.wait_ns = b.wait_from(t);
+    return b;
+  }
+  // The venue's part of order_budget (its windows and pause, as of `t`); `b` is left as it is
+  // when the venue publishes none.
+  void venue_budget([[maybe_unused]] VenueId v,
+                    [[maybe_unused]] std::int64_t t,
+                    [[maybe_unused]] OrderBudget& b) const noexcept {
     if constexpr (requires(const Transport& tr, OrderBudget& o) {
                     { tr.venue_budget(v, o) } -> std::same_as<bool>;
                   }) {
@@ -900,10 +911,6 @@ class Engine {
         }
       }
     }
-    b.local_tokens = risk_.bucket().available(Timestamp{t});
-    b.local_wait_ns = risk_.bucket().wait_ns(Timestamp{t});
-    b.wait_ns = b.wait_from(t);
-    return b;
   }
 
   // ---- strategy state ([strategy] state_file) ------------------------------------------------
@@ -3692,7 +3699,7 @@ class Engine {
     emit_param(m);
     if constexpr (requires { strategy_.apply_param_update(m); }) strategy_.apply_param_update(m);
     if (cfg_.max_param_age.ns > 0) {
-      params_stale_ = false;
+      set_quoting_off(kOffParams, false);
       param_deadline_ = now_ + cfg_.max_param_age;
       param_deadline_armed_ = true;
       if (param_timer_.valid()) static_cast<void>(timers_.cancel(param_timer_));
@@ -3730,7 +3737,7 @@ class Engine {
   // timer.
   FASTMM_NOINLINE void expire_params() noexcept {
     param_deadline_armed_ = false;
-    params_stale_ = true;
+    set_quoting_off(kOffParams, true);
     ++stats_.param_expiries;
     FASTMM_LOG_WARN(
         "no parameter update for {} ms (max_param_age_ms): quotes pulled until the next",
@@ -3753,7 +3760,7 @@ class Engine {
         } else if (c.hdr.venue.valid()) {
           pull_venue(c.hdr.venue);
         } else {
-          quoting_enabled_ = false;
+          set_quoting_off(kOffOperator, true);
           pull_all_quotes();
         }
         break;
@@ -3767,7 +3774,7 @@ class Engine {
           // A resume without a scope is the operator taking the session back: every scoped pull is
           // cleared and a flatten that is still running is abandoned (the strategy quotes again).
           // An open window's pull stays: the schedule, not the operator, ends it.
-          quoting_enabled_ = true;
+          set_quoting_off(kOffOperator, false);
           for (std::uint8_t& p : inst_pulled_) p &= static_cast<std::uint8_t>(~kPulledByOperator);
           venue_pulled_ = 0;
           if (flatten_state_ == FlattenState::Working) end_flatten(FlattenState::Stopped);
@@ -3875,7 +3882,7 @@ class Engine {
           kill_ts_ = Timestamp{};
           venue_kill_reasons_.fill(KillReason::None);
         }
-        quoting_enabled_ = true;
+        set_quoting_off(kOffOperator, false);
         publish_live(latency_pub_.load());
         break;
       case ControlCommand::RecalibrateTsc:
@@ -3987,8 +3994,8 @@ class Engine {
   // quotes through the quote manager and every other working order (a strategy's own sends) with
   // a mass cancel; nothing is quoted until the lease is held again.
   FASTMM_NOINLINE void set_lease(bool held) noexcept {
-    if (held == !lease_lost_) return;
-    lease_lost_ = !held;
+    if (held == !lease_lost()) return;
+    set_quoting_off(kOffLease, !held);
     if (held) {
       FASTMM_LOG_WARN("sentinel lease held: quoting may resume");
       return;
@@ -4437,7 +4444,7 @@ class Engine {
       for (Handle<Order> h : handles) static_cast<void>(submit_cancel(h));
       flush_out();
     } else {
-      quoting_enabled_ = false;
+      set_quoting_off(kOffOperator, true);
       pull_all_quotes();
       mass_cancel();
     }
@@ -4569,7 +4576,7 @@ class Engine {
   void on_kill(KillReason reason, bool planned_stop = false) noexcept {
     risk_band_stale_ = true;
     ++stats_.kills;
-    quoting_enabled_ = false;
+    set_quoting_off(kOffOperator, true);
     if (kill_reason_ == KillReason::None) {
       kill_reason_ = reason;
       kill_ts_ = now();
@@ -5004,7 +5011,8 @@ class Engine {
     const std::int64_t reserve = quotes_.params().room_reserve;
     if (reserve < 0) return false;
     if (o.side == Side::Buy ? target <= o.price : target >= o.price) return false;
-    const OrderBudget b = order_budget(o.venue);
+    OrderBudget b;
+    venue_budget(o.venue, now().ns, b);
     if (FASTMM_LIKELY(!b.venue_known)) return false;
     if (b.venue_paused) return true;
     return std::min({b.orders_10s.remaining(), b.orders_1m.remaining(), b.orders_1d.remaining()}) <=
@@ -6729,7 +6737,7 @@ class Engine {
     ++stats_.reconcile_requests;
   }
 
-  void queue_out(const EventHeader& m) noexcept {
+  FASTMM_FORCE_INLINE void queue_out(const EventHeader& m) noexcept {
     FASTMM_ASSERT(m.len <= kOutSlotBytes);
     if (out_batch_.full()) flush_out();
     std::byte* slot = out_storage_ + out_batch_.size() * kOutSlotBytes;
@@ -7489,7 +7497,20 @@ class Engine {
   const bool homes_on_ = cfg_.pools.active && cfg_.homes.active();
   bool latched_ = false;
   bool in_engine_ = false;  // inside step(), drain(), start() or finish()
-  bool quoting_enabled_;
+  // Why quoting is off, other than a reconciliation or the kill switch, a bit per reason:
+  // quoting_enabled(), which each event asks several times, tests them as one byte.
+  //   kOffOperator  EngineConfig::quoting_enabled false, ControlCommand::Disable, a whole-session
+  //                 flatten, a kill
+  //   kOffParams    max_param_age passed, or no ParamUpdate yet
+  //   kOffLease     ControlCommand::Lease: the sentinel's lease is not held
+  static constexpr std::uint8_t kOffOperator = 1;
+  static constexpr std::uint8_t kOffParams = 2;
+  static constexpr std::uint8_t kOffLease = 4;
+  std::uint8_t quoting_off_;
+  void set_quoting_off(std::uint8_t reason, bool on) noexcept {
+    quoting_off_ =
+        static_cast<std::uint8_t>(on ? (quoting_off_ | reason) : (quoting_off_ & ~reason));
+  }
   // queue_.enabled(), next to the flags every event reads: without queue tracking the market-data
   // handlers do not touch the tracker's lines.
   bool queue_on_ = false;
@@ -7506,8 +7527,6 @@ class Engine {
   // The reconciliation in progress was preceded by a complete execution replay, so what it reports
   // is the venue's own and nothing in it has to be estimated (ReconcileMsg::kExecutionsExact).
   bool reconcile_exact_ = false;
-  bool params_stale_;        // max_param_age passed, or no ParamUpdate yet
-  bool lease_lost_ = false;  // ControlCommand::Lease: the sentinel's lease is not held
   // Bit per venue whose first reconciliation adopts an earlier session's orders (adopt_venues).
   std::uint32_t adopting_ = 0;
   // ControlCommand::HandOver: the session handed its orders over; the venues whose orders stay.
