@@ -82,8 +82,7 @@ Result<FactorPlan, std::string> build_factor_plan(const InstrumentTable& table,
     FactorDef d;
     const auto max = non_negative(f.max_net);
     if (!max)
-      return fail(
-          fmt::format("{} max_net: '{}' is not a non-negative decimal", where, f.max_net));
+      return fail(fmt::format("{} max_net: '{}' is not a non-negative decimal", where, f.max_net));
     d.max_net = *max;
     if (f.options == "venue_delta") {
       d.options = OptionLoading::Delta;
@@ -106,7 +105,8 @@ Result<FactorPlan, std::string> build_factor_plan(const InstrumentTable& table,
     d.hold = milliseconds(f.hold_ms);
     if (name == FactorsSpec::kWildcard) {
       if (p.wildcard)
-        return fail(std::string("[factors.\"*\"] and [risk.underlying.\"*\"] both name every base asset"));
+        return fail(
+            std::string("[factors.\"*\"] and [risk.underlying.\"*\"] both name every base asset"));
       if (!f.unit.empty())
         return fail(std::string("[factors.\"*\"] makes base asset factors: it takes no unit"));
       p.wildcard = true;
@@ -114,9 +114,8 @@ Result<FactorPlan, std::string> build_factor_plan(const InstrumentTable& table,
       continue;
     }
     if (name.empty() || name.size() > FactorName::kCapacity)
-      return fail(fmt::format("{}: the name must be 1 to {} characters",
-                              where,
-                              FactorName::kCapacity));
+      return fail(
+          fmt::format("{}: the name must be 1 to {} characters", where, FactorName::kCapacity));
     if (p.find(name) >= 0)
       return fail(fmt::format(
           "{}: named twice (names ignore case; [risk.underlying.{}] names it too?)", where, name));
@@ -168,17 +167,15 @@ Result<FactorPlan, std::string> build_factor_plan(const InstrumentTable& table,
     std::size_t n = 0;
     for (std::size_t f = 0; f < p.factors.size(); ++f) {
       const FactorDef& d = p.factors[f];
-      bool on = d.unit == inst.id ||
-                (!d.unit.valid() && same_currency(d.name.view(), inst.base.view()) &&
-                 loads_base(inst, d));
+      bool on =
+          d.unit == inst.id || (!d.unit.valid() && same_currency(d.name.view(), inst.base.view()) &&
+                                loads_base(inst, d));
       for (const LoadingDef& l : p.loadings) on = on || (l.id == inst.id && l.factor == f);
       n += on ? 1U : 0U;
     }
     if (n > ExposureLedger::kSlots)
-      return fail(fmt::format("{}: loads {} factors; at most {}",
-                              inst.symbol.view(),
-                              n,
-                              ExposureLedger::kSlots));
+      return fail(fmt::format(
+          "{}: loads {} factors; at most {}", inst.symbol.view(), n, ExposureLedger::kSlots));
   }
   return p;
 }
@@ -237,7 +234,10 @@ void ExposureLedger::recount_limited() noexcept {
   for (std::uint16_t f = 0; f < count_; ++f) limited_ += factors_[f].max_net > 0 ? 1U : 0U;
 }
 
-void ExposureLedger::set_window(FactorId f, Duration window, Qty max_change, Duration hold) noexcept {
+void ExposureLedger::set_window(FactorId f,
+                                Duration window,
+                                Qty max_change,
+                                Duration hold) noexcept {
   if (f.value >= count_) return;
   Window& w = windows_[f.value];
   const bool on = window.ns > 0 && max_change.is_positive();
@@ -461,7 +461,8 @@ ExposureView ExposureLedger::view(FactorId f, Timestamp now) const noexcept {
 
 void ExposureLedger::window_add(std::uint16_t f, std::int64_t d, Timestamp now) noexcept {
   Window& w = windows_[f];
-  const std::int64_t width = std::max<std::int64_t>(w.span_ns / static_cast<std::int64_t>(kBuckets), 1);
+  const std::int64_t width =
+      std::max<std::int64_t>(w.span_ns / static_cast<std::int64_t>(kBuckets), 1);
   if (!w.started || now.ns - w.head_start >= w.span_ns + width) {
     w.started = true;
     // First fill, or the whole window has passed since the last one.
