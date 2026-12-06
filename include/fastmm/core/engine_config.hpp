@@ -4,6 +4,7 @@
 #include "fastmm/core/account_pool.hpp"
 #include "fastmm/core/balance_book.hpp"
 #include "fastmm/core/capacity_price.hpp"
+#include "fastmm/core/exposure.hpp"
 #include "fastmm/core/fees.hpp"
 #include "fastmm/core/fill_cluster.hpp"
 #include "fastmm/core/fx.hpp"
@@ -15,7 +16,6 @@
 #include "fastmm/core/risk.hpp"
 #include "fastmm/core/thread_utils.hpp"
 #include "fastmm/core/time.hpp"
-#include "fastmm/core/underlying.hpp"
 #include "fastmm/core/windows.hpp"
 
 #include <cstdint>
@@ -163,9 +163,9 @@ struct EngineConfig {
   // Maker/taker rates per instrument (fee_table, config/config.hpp), what StrategyContext::fees
   // reports. The simulated venue charges fills with the same table; a live venue reports its own.
   FeeTable fees;
-  // [risk.underlying]: the underlyings with a net position limit and their instruments (inactive:
-  // none).
-  UnderlyingPlan underlying;
+  // [factors] and [risk.underlying] (core/exposure.hpp): the risk factors, their limits and
+  // windows, and the loadings the configuration gives (inactive: none).
+  FactorPlan factors;
   // [risk] check_balance and the initial margin rates ([[instruments]] initial_margin) the balance
   // check and the estimate use (core/balance_book.hpp).
   BalanceConfig balance;

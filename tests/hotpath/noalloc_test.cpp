@@ -489,7 +489,7 @@ TEST_CASE("hotpath.noalloc: engine step with a net limit per underlying") {
   REQUIRE(table.add(inv));
   UnderlyingSpec spec;
   spec.max_net["BTC"] = "1";
-  auto plan = build_underlying_plan(table, spec);
+  auto plan = build_factor_plan(table, FactorsSpec{}, spec);
   REQUIRE(plan.has_value());
   SimClock clock{Timestamp{seconds(1000).ns}};
   NullTransport transport;
@@ -502,7 +502,7 @@ TEST_CASE("hotpath.noalloc: engine step with a net limit per underlying") {
   cfg.risk.max_order_qty = qt("1");
   cfg.risk.max_open_orders = 8;
   cfg.quotes.min_requote_interval = Duration{};
-  cfg.underlying = *plan;
+  cfg.factors = *plan;
   using E = Engine<BasicMM, SimClock, NullTransport, InlineFeed>;
   auto engine = std::make_unique<E>(cfg, table, clock, transport, feed, strategy, &journal_ring);
   engine->warm_up();
@@ -531,7 +531,7 @@ TEST_CASE("hotpath.noalloc: engine step with a net limit per underlying") {
     while (engine->step() > 0) ++n;
     CHECK(n > 0);
   }
-  CHECK(engine->risk().underlying_on());
+  CHECK(engine->risk().factors_on());
   CHECK(engine->stats().orders_sent >= 2);
   CHECK(engine->stats().risk_rejects == 0);
 }

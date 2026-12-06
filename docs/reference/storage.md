@@ -397,7 +397,7 @@ One row per `[risk]` key a `fastmm-ctl limits` changed, keyed `(session_id, seq,
 | Column | Meaning |
 |---|---|
 | `ts_ns`, `day` | when the engine applied it |
-| `key` | `max_loss`, `check_balance`, `underlying.BTC.max_net`; empty when the command changed nothing |
+| `key` | `max_loss`, `check_balance`, `factor.BTC.max_net`; empty when the command changed nothing |
 | `before`, `after` | the values as `[risk]` writes them |
 | `forced` | 1 when `--force` turned a limit off |
 

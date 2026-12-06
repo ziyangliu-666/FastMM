@@ -373,13 +373,20 @@ class QuoteManager {
   [[nodiscard]] bool side_held(Side side) const noexcept {
     return side_held_[static_cast<std::size_t>(side)];
   }
-  // The same for one instrument (the engine's hazard groups, core/hazard.hpp): the side is held
-  // while either hold is on.
-  void hold_side(InstrumentId id, Side side, bool on) noexcept {
-    state_[id.value].side_held[static_cast<std::size_t>(side)] = on;
+  // The same for one instrument, by holder: the engine's hazard groups (core/hazard.hpp) and the
+  // exposure windows (core/exposure.hpp) hold and release on their own. The side is held while
+  // any hold is on.
+  static constexpr std::uint8_t kHoldHazard = 1U << 0;
+  static constexpr std::uint8_t kHoldFactor = 1U << 1;
+  void hold_side(InstrumentId id, Side side, bool on, std::uint8_t holder = kHoldHazard) noexcept {
+    std::uint8_t& h = state_[id.value].side_held[static_cast<std::size_t>(side)];
+    h = static_cast<std::uint8_t>(on ? (h | holder) : (h & ~holder));
   }
   [[nodiscard]] bool side_held(InstrumentId id, Side side) const noexcept {
-    return state_[id.value].side_held[static_cast<std::size_t>(side)];
+    return state_[id.value].side_held[static_cast<std::size_t>(side)] != 0;
+  }
+  [[nodiscard]] bool side_held(InstrumentId id, Side side, std::uint8_t holder) const noexcept {
+    return (state_[id.value].side_held[static_cast<std::size_t>(side)] & holder) != 0;
   }
   // Cancels the instrument's working quotes on `side`, now; one still pending is cancelled when its
   // ack arrives. The other side and the desired quotes stay as they are. Returns the actions
@@ -665,7 +672,7 @@ class QuoteManager {
     bool pulled = false;
     bool paused = false;     // pause_quotes(): orders held where they rest until resume()
     bool resumable = false;  // paused or pulled with keep_desired: resume() re-applies `desired`
-    bool side_held[2] = {};  // hold_side(id, side)
+    std::uint8_t side_held[2] = {};   // hold_side(id, side, on, holder): the holders' bits
     bool venue_no_replace = false;    // the venue cannot amend in place (set_replace)
     bool replace = false;             // supports_replace && !venue_no_replace
     Duration backoff[2] = {};         // current backoff per side (0 = none)
@@ -677,7 +684,7 @@ class QuoteManager {
 
   [[nodiscard]] bool held(const InstState& st, Side side) const noexcept {
     const auto i = static_cast<std::size_t>(side);
-    return side_held_[i] || st.side_held[i];
+    return side_held_[i] || st.side_held[i] != 0;
   }
   [[nodiscard]] static bool backing_off(const InstState& st, Side side, Timestamp now) noexcept {
     const auto i = static_cast<std::size_t>(side);

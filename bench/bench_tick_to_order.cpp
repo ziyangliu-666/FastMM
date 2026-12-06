@@ -112,7 +112,7 @@ class Rig {
     if (underlying) {
       UnderlyingSpec spec;
       spec.max_net["BTC"] = "1000";
-      if (auto plan = build_underlying_plan(table_, spec)) ec.underlying = *plan;
+      if (auto plan = build_factor_plan(table_, FactorsSpec{}, spec)) ec.factors = *plan;
     }
     engine_ = std::make_unique<SimEngine>(ec, table_, *clock_, *transport_, *feed_, strategy_);
     engine_->warm_up();

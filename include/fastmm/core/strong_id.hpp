@@ -44,6 +44,8 @@ inline constexpr std::size_t kMaxVenues = 31;
 using ClientOrderId = StrongId<struct ClientOrderTag, std::uint64_t, 0>;
 using VenueOrderId = FixedString<40>;
 using TimerId = StrongId<struct TimerTag, std::uint32_t>;
+// A risk factor of the session's exposure ledger (core/exposure.hpp), dense from 0.
+using FactorId = StrongId<struct FactorTag, std::uint16_t>;
 using ExecId = FixedString<40>;
 
 static_assert(std::is_trivially_copyable_v<InstrumentId>);

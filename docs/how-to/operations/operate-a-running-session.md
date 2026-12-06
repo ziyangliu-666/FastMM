@@ -109,7 +109,7 @@ A strategy that publishes its own parameters (`LiveStrategy::set_params`) number
 
 ## Change a limit
 
-The keys are the `[risk]` keys, `check_balance` included, and `underlying.<BASE>.max_net` for a base with a `[risk.underlying.<BASE>]` section. Keys you do not name keep their values.
+The keys are the `[risk]` keys, `check_balance` included, and `factor.<NAME>.max_net` for a factor of the session (`[factors]`, `[risk.underlying]`; `underlying.<BASE>.max_net` is the older name). Keys you do not name keep their values.
 
 ```bash
 fastmm-ctl --name mm limits max_position=0.5 orders_per_sec=10

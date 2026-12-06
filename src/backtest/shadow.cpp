@@ -271,7 +271,7 @@ BacktestConfig shadow_config(const JournalReader& prologue,
   }
   if (table.size() != 0) cfg.instruments = table;
   if (cfg.accounting.configured()) cfg.engine.fx = cfg.fx_plan(cfg.instruments);
-  if (cfg.underlying.configured()) cfg.engine.underlying = cfg.underlying_plan(cfg.instruments);
+  if (cfg.factors_configured()) cfg.engine.factors = cfg.factor_plan(cfg.instruments);
   if (prologue.has_session()) {
     cfg.engine.rng_seed = h.rng_seed;
     for (sim::SimVenueConfig& v : cfg.transport.venues)

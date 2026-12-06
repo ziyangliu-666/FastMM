@@ -163,8 +163,7 @@ TEST_CASE("integration.control: limits sends the whole limit set, edited") {
   CHECK(f.sent.size() == 2);
 }
 
-TEST_CASE(
-    "integration.control: limits underlying.<BASE>.max_net sends one message per underlying") {
+TEST_CASE("integration.control: limits factor.<NAME>.max_net sends one message per factor") {
   Fake f;
   f.plane.underlyings = {{"BTC", qt("0.5")}, {"ETH", Qty{}}};
   CHECK(f.run("limits underlying.eth.max_net=20").starts_with("ok"));
@@ -180,9 +179,10 @@ TEST_CASE(
   CHECK(m.flags == 0);
 
   // With a [risk] key: the SetLimits first, then the underlying. Lifting BTC's limit needs --force.
+  // underlying.<BASE> is the older name of the same key.
   CHECK(f.run("limits max_position=3 underlying.BTC.max_net=0")
-            .find("turns off underlying.BTC.max_net") != std::string::npos);
-  CHECK(f.run("limits max_position=3 underlying.BTC.max_net=0 --force").starts_with("ok"));
+            .find("turns off factor.BTC.max_net") != std::string::npos);
+  CHECK(f.run("limits max_position=3 factor.BTC.max_net=0 --force").starts_with("ok"));
   REQUIRE(f.sent.size() == 3);
   CHECK(reinterpret_cast<const ControlMsg*>(f.sent[1].data())->command ==
         ControlCommand::SetLimits);
@@ -192,11 +192,11 @@ TEST_CASE(
   CHECK(m2.flags == kLimitsForced);
 
   // Nothing is sent when any key is wrong.
-  CHECK(f.run("limits underlying.SOL.max_net=1").find("no [risk.underlying] section") !=
-        std::string::npos);
+  CHECK(f.run("limits factor.SOL.max_net=1").find("not in this session") != std::string::npos);
   CHECK(f.run("limits underlying.BTC.max_net=-1").starts_with("error"));
   CHECK(f.run("limits underlying.BTC.max_gross=1").starts_with("error"));
   CHECK(f.run("limits underlying..max_net=1").starts_with("error"));
+  CHECK(f.run("limits factor.BTC.max=1").starts_with("error"));
   CHECK(f.run("limits max_position=1 underlying.SOL.max_net=1").starts_with("error"));
   CHECK(f.sent.size() == 3);
 }

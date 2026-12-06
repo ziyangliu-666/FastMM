@@ -1,5 +1,6 @@
-// Net position per underlying ([risk.underlying], core/underlying.hpp): the plan, the conversion to
-// base units, RiskEngine's check and the engine gathering positions and open orders across venues.
+// Net position per underlying ([risk.underlying], core/underlying.hpp): the plan the gateway uses,
+// the conversion to base units, and the engine, where each underlying is a base asset factor of the
+// exposure ledger (core/exposure.hpp) with the same limits as before.
 #include "fastmm/core/underlying.hpp"
 
 #include "test_support.hpp"
@@ -151,109 +152,6 @@ TEST_CASE("core.underlying: contracts convert to base units, an inverse one at t
   CHECK_FALSE(underlying_exceeds(0, 0, qt("100").raw));
 }
 
-TEST_CASE("core.underlying: RiskEngine counts open orders, excludes a replaced order's leaves") {
-  const InstrumentTable t = make_table();
-  const Timestamp now{seconds(100).ns};
-  RiskEngine risk(RiskLimits{}, now);
-  risk.set_underlying(plan_of(t, spec("0.5")));
-  CHECK(risk.underlying_on());
-  Position flat{};
-  const auto inputs =
-      [&](InstrumentId id, const std::vector<Qty>& pos, const std::vector<Qty>& open) {
-        return risk.underlying_inputs(
-            id,
-            t,
-            now,
-            [&](InstrumentId j) { return pos[j.value]; },
-            [&](InstrumentId j) { return open[j.value]; });
-      };
-  const std::vector<Qty> none(6, Qty{});
-  RiskInputs in{};
-  in.now = now;
-  in.position = &flat;
-  in.underlying = inputs(kOkx, none, none);
-  CHECK(in.underlying.limited);
-  OrderIntent buy{kOkx, VenueId{2}, Side::Buy, OrderType::Limit, px("50000"), qt("50")};
-  CHECK(risk.check_new(buy, t[kOkx], in) == RejectReason::None);  // 0.5 BTC
-  buy.qty = qt("51");
-  CHECK(risk.check_new(buy, t[kOkx], in) == RejectReason::MaxUnderlyingNet);
-
-  // 0.3 BTC of buys working on USD-M: 21 OKX contracts more is 0.51.
-  std::vector<Qty> open = none;
-  open[kUsdm.value] = qt("0.3");
-  in.underlying = inputs(kOkx, none, open);
-  buy.qty = qt("20");
-  CHECK(risk.check_new(buy, t[kOkx], in) == RejectReason::None);
-  buy.qty = qt("21");
-  CHECK(risk.check_new(buy, t[kOkx], in) == RejectReason::MaxUnderlyingNet);
-  // A replace of a working 10-contract OKX buy (counted in `open`) to 30 contracts: 0.3 + 0.1 +
-  // 0.3 - 0.1 = 0.6 with it counted twice; 0.5 without.
-  open[kOkx.value] = qt("10");
-  in.underlying = inputs(kOkx, none, open);
-  Order working{};
-  working.qty = qt("10");
-  buy.qty = qt("20");
-  CHECK(risk.check_replace(buy, working, t[kOkx], in) == RejectReason::None);
-  buy.qty = qt("21");
-  CHECK(risk.check_replace(buy, working, t[kOkx], in) == RejectReason::MaxUnderlyingNet);
-
-  // A flatten passes no position: not checked.
-  RiskInputs flatten = in;
-  flatten.position = nullptr;
-  buy.qty = qt("1000");
-  CHECK(risk.check_new(buy, t[kOkx], flatten) == RejectReason::None);
-
-  // The inverse contract: without a mark its own orders cannot be measured; with no position or
-  // orders it does not stop the others.
-  OrderIntent inv{kInverse, VenueId{3}, Side::Sell, OrderType::Limit, px("50000"), qt("100")};
-  in.underlying = inputs(kInverse, none, none);
-  CHECK(risk.check_new(inv, t[kInverse], in) == RejectReason::UnderlyingMarkUnknown);
-  in.underlying = inputs(kUsdm, none, none);
-  OrderIntent usdm{kUsdm, VenueId{0}, Side::Buy, OrderType::Limit, px("50000"), qt("0.1")};
-  CHECK(risk.check_new(usdm, t[kUsdm], in) == RejectReason::None);
-  // Holding 150 contracts short (-0.3 BTC at 50000) with no mark: nothing on BTC can be measured.
-  std::vector<Qty> pos = none;
-  pos[kInverse.value] = qt("-150");
-  in.underlying = inputs(kUsdm, pos, none);
-  CHECK_FALSE(in.underlying.known);
-  CHECK(risk.check_new(usdm, t[kUsdm], in) == RejectReason::UnderlyingMarkUnknown);
-  risk.on_book(kInverse, px("50000"), now);
-  in.underlying = inputs(kUsdm, pos, none);
-  CHECK(in.underlying.net == qt("-0.3").raw);
-  usdm.qty = qt("0.8");  // -0.3 + 0.8 = 0.5
-  CHECK(risk.check_new(usdm, t[kUsdm], in) == RejectReason::None);
-  usdm.qty = qt("0.801");
-  CHECK(risk.check_new(usdm, t[kUsdm], in) == RejectReason::MaxUnderlyingNet);
-  // A stale mark is no mark.
-  RiskLimits stale;
-  stale.stale_md = milliseconds(500);
-  risk.set_limits(stale, now);
-  risk.on_book(kUsdm, px("50000"), now + milliseconds(600));
-  const Timestamp later = now + milliseconds(600);
-  in.now = later;
-  in.underlying = risk.underlying_inputs(
-      kUsdm,
-      t,
-      later,
-      [&](InstrumentId j) { return pos[j.value]; },
-      [&](InstrumentId j) { return none[j.value]; });
-  CHECK(risk.check_new(usdm, t[kUsdm], in) == RejectReason::UnderlyingMarkUnknown);
-
-  // Other base assets and options are not limited.
-  in.underlying = inputs(kEth, none, none);
-  CHECK_FALSE(in.underlying.limited);
-  in.underlying = inputs(kOption, none, none);
-  CHECK_FALSE(in.underlying.limited);
-
-  // The limit changes at run time; 0 lifts it.
-  CHECK(risk.set_underlying_limit(0, Qty{}));
-  CHECK_FALSE(risk.underlying_on());
-  CHECK(risk.set_underlying_limit(0, qt("0.2")));
-  CHECK(risk.underlying_limit(0) == qt("0.2"));
-  CHECK_FALSE(risk.set_underlying_limit(1, qt("1")));
-  CHECK_FALSE(risk.set_underlying_limit(0, qt("-1")));
-}
-
 // ---- the engine --------------------------------------------------------------------------------
 
 namespace {
@@ -287,7 +185,9 @@ struct Rig {
 
   explicit Rig(const EngineConfig& base, const UnderlyingSpec& s) {
     EngineConfig cfg = base;
-    cfg.underlying = plan_of(table, s);
+    auto plan = build_factor_plan(table, FactorsSpec{}, s);
+    REQUIRE_MESSAGE(plan.has_value(), plan.error());
+    cfg.factors = *plan;
     engine = std::make_unique<E>(cfg, table, clock, transport, feed, strategy);
     engine->warm_up();
     engine->start();
@@ -409,12 +309,23 @@ TEST_CASE("core.underlying: an inverse contract counts at the mark and fails clo
   r.book(kInverse, "39999.5", "40000.5");
   CHECK(r.published(0).net_raw == qt("-0.375").raw);
 
-  // BTCUSD's book goes stale: nothing on BTC can be measured, on any venue.
-  r.clock.advance(seconds(6));
+  // A mark that moves less than ExposureLedger::kMarkStepBps keeps the loading.
+  r.book(kInverse, "40000", "40000.5");
+  CHECK(r.published(0).net_raw == qt("-0.375").raw);
+}
+
+TEST_CASE("core.underlying: an inverse position before the contract's first mark stops the rest") {
+  EngineConfig cfg;
+  Rig r(cfg, spec("0.5"));
   r.book(kUsdm, "49999.9", "50000.1");
+  // Short 150 BTCUSD with no mark yet: nothing on BTC can be measured, on any venue.
+  r.fill(kInverse, Side::Sell, "50000", "150");
   CHECK_FALSE(r.published(0).known);
   CHECK(r.order(kUsdm, Side::Sell, "51000", "0.001") == RejectReason::UnderlyingMarkUnknown);
-  r.book(kInverse, "39999.5", "40000.5");
+  CHECK(r.engine->risk_headroom(kUsdm).underlying_buy_qty == Qty{});
+  r.book(kInverse, "49999.5", "50000.5");
+  CHECK(r.published(0).known);
+  CHECK(r.published(0).net_raw == qt("-0.3").raw);
   CHECK(r.order(kUsdm, Side::Sell, "51000", "0.001") == RejectReason::None);
 }
 
@@ -422,7 +333,7 @@ TEST_CASE("core.underlying: SetUnderlyingLimit changes the limit at run time") {
   EngineConfig cfg;
   Rig r(cfg, spec("0"));  // tracked, no limit
   r.book(kUsdm, "49999.9", "50000.1");
-  CHECK_FALSE(r.engine->risk().underlying_on());
+  CHECK_FALSE(r.engine->risk().factors_on());
   CHECK(r.order(kUsdm, Side::Buy, "49000", "2") == RejectReason::None);
   CHECK(r.published(0).max_net_raw == 0);
 
@@ -433,20 +344,20 @@ TEST_CASE("core.underlying: SetUnderlyingLimit changes the limit at run time") {
   m.name = UnderlyingName("BTC");
   m.arg = static_cast<std::uint64_t>(qt("1").raw);
   r.push(m);
-  CHECK(r.engine->risk().underlying_limit(0) == qt("1"));
+  CHECK(r.engine->exposure(FactorId{0}).max_net == qt("1"));
   CHECK(r.published(0).max_net_raw == qt("1").raw);
   CHECK(r.order(kUsdm, Side::Buy, "49000", "0.001") == RejectReason::MaxUnderlyingNet);
   // An index the session does not have changes nothing.
   m.underlying = 3;
   m.arg = 0;
   r.push(m);
-  CHECK(r.engine->risk().underlying_limit(0) == qt("1"));
+  CHECK(r.engine->exposure(FactorId{0}).max_net == qt("1"));
 }
 
 TEST_CASE("core.underlying: without a plan the engine checks nothing more") {
   EngineConfig cfg;
   Rig r(cfg, UnderlyingSpec{});
-  CHECK_FALSE(r.engine->risk().underlying_on());
+  CHECK_FALSE(r.engine->risk().factors_on());
   r.book(kUsdm, "49999.9", "50000.1");
   CHECK(r.order(kUsdm, Side::Buy, "49000", "100") == RejectReason::None);
   CHECK(r.engine->risk_headroom(kUsdm).underlying_buy_qty == Qty::max());
@@ -537,7 +448,7 @@ TEST_CASE("core.underlying: an instrument listed on a new base is limited by the
   UnderlyingSpec s;
   s.max_net["*"] = "1";
   Rig r(cfg, s);
-  REQUIRE(r.engine->risk().underlying_on());
+  REQUIRE(r.engine->risk().factors_on());
   InstrumentListMsg m{};
   init_header(m, EventType::InstrumentList, InstrumentId{}, VenueId{0});
   m.inst = make("SOLUSDT", "SOL", 0);

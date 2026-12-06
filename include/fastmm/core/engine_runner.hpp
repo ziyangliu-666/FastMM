@@ -3,13 +3,13 @@
 // for a (strategy, transport kind) pair; run()/stop() are called once each, never on the
 // hot path. EngineRunner<E> adapts a concrete Engine instantiation.
 #include "fastmm/core/enums.hpp"
+#include "fastmm/core/exposure.hpp"
 #include "fastmm/core/latency.hpp"
 #include "fastmm/core/messages.hpp"
 #include "fastmm/core/perp_book.hpp"
 #include "fastmm/core/pool_homes.hpp"
 #include "fastmm/core/quote_diag.hpp"
 #include "fastmm/core/reject_counters.hpp"
-#include "fastmm/core/underlying.hpp"
 #include "fastmm/core/windows.hpp"
 
 #include <array>
@@ -199,15 +199,21 @@ struct EngineLiveStats {
   std::int64_t param_last_ns = 0;
   ParamUpdateMsg::Origin param_last_origin = ParamUpdateMsg::Origin::Strategy;
   char param_last_source[ParamUpdateMsg::kSourceLen] = {};
-  // [risk.underlying], by the index of the session's UnderlyingPlan: the net position in base units
-  // (raw Qty; not known while an inverse contract with a position has no current mark) and the
-  // limit the engine applies now (0: none).
+  // [factors] / [risk.underlying], by factor (core/exposure.hpp): the net exposure and the open
+  // orders' worst case each way in factor units (raw Qty; not known while a member with an unknown
+  // loading has a position or orders), the limit the engine applies now (0: none), and the side a
+  // tripped window holds (+1: the side adding long).
   struct Underlying {
+    FactorName name;
     std::int64_t net_raw = 0;
     std::int64_t max_net_raw = 0;
+    std::int64_t open_long_raw = 0;
+    std::int64_t open_short_raw = 0;
+    std::int8_t held = 0;
     bool known = true;
   };
-  std::array<Underlying, kMaxUnderlyings> underlyings{};
+  std::uint32_t factor_count = 0;
+  std::array<Underlying, kMaxFactors> underlyings{};
   // The balance table, in its order (the first kMaxLiveBalances rows).
   std::uint32_t balance_count = 0;
   std::array<LiveBalance, kMaxLiveBalances> balances{};

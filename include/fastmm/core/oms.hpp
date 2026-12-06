@@ -253,6 +253,20 @@ class Oms {
   [[nodiscard]] Qty open_qty(InstrumentId id, Side s) const noexcept {
     return open_qty_[id.value][static_cast<std::size_t>(s)];
   }
+  // The instruments whose open quantity changed since the last drain_open: fn(id, buy, sell) for
+  // each, with its open buys and sells now (raw Qty), and the list starts again. The exposure
+  // ledger (core/exposure.hpp) follows the open orders this way: the order paths only mark the
+  // instrument, with no branch and no call.
+  [[nodiscard]] bool open_dirty() const noexcept { return n_dirty_ != 0; }
+  template <class Fn>
+  void drain_open(Fn&& fn) const noexcept {
+    for (std::uint32_t i = 0; i < n_dirty_; ++i) {
+      const InstrumentId id = dirty_ids_[i];
+      open_dirty_[id.value] = 0;
+      fn(id, open_qty_[id.value][0].raw, open_qty_[id.value][1].raw);
+    }
+    n_dirty_ = 0;
+  }
   // Best price among our own open orders on (instrument, side); Price{} if none. For STP.
   [[nodiscard]] Price best_own_px(InstrumentId id, Side s) const noexcept {
     return best_own_[id.value][static_cast<std::size_t>(s)];
@@ -301,6 +315,7 @@ class Oms {
     ++stats_.open;
     ++open_per_inst_[o.instrument.value];
     open_qty_[o.instrument.value][static_cast<std::size_t>(o.side)] += o.qty;
+    open_changed(o.instrument);
     Price& best = best_own_[o.instrument.value][static_cast<std::size_t>(o.side)];
     if (best.is_zero() || better(o.side, o.price, best)) best = o.price;
     return h;
@@ -566,6 +581,7 @@ class Oms {
     if (cum < before) cum = before;  // out-of-order cum: never go backwards
     if (cum > o.qty) cum = o.qty;
     open_qty_[o.instrument.value][static_cast<std::size_t>(o.side)] -= (cum - before);
+    open_changed(o.instrument);
     o.cum_qty = cum;
     if (o.venue_order_id.empty()) o.venue_order_id = m.venue_order_id;
     u.changed = true;
@@ -686,6 +702,7 @@ class Oms {
     ++stats_.open;
     ++open_per_inst_[o.instrument.value];
     open_qty_[o.instrument.value][static_cast<std::size_t>(o.side)] += o.leaves_qty();
+    open_changed(o.instrument);
     Price& best = best_own_[o.instrument.value][static_cast<std::size_t>(o.side)];
     if (best.is_zero() || better(o.side, o.price, best)) best = o.price;
     u.prev = OrderState::PendingNew;
@@ -826,6 +843,7 @@ class Oms {
     if (cum <= o.cum_qty) return;
     const Qty diff = cum - o.cum_qty;
     open_qty_[o.instrument.value][static_cast<std::size_t>(o.side)] -= diff;
+    open_changed(o.instrument);
     o.cum_qty = cum;
     u.missed_qty += diff;
     u.changed = true;
@@ -1011,6 +1029,7 @@ class Oms {
     o.qty = o.pending_qty;
     if (o.cum_qty > o.qty) o.cum_qty = o.qty;
     open += o.leaves_qty();
+    open_changed(o.instrument);
     o.pending_cl_ord_id = ClientOrderId{};
     o.pending_price = Price{};
     o.pending_qty = Qty{};
@@ -1022,6 +1041,13 @@ class Oms {
     } else if (old_px == best) {
       recompute_best_own(o.instrument, o.side);
     }
+  }
+  // The instrument's open quantity changed: drain_open reports it once.
+  FASTMM_FORCE_INLINE void open_changed(InstrumentId id) noexcept {
+    std::uint8_t& d = open_dirty_[id.value];
+    if (d != 0) return;
+    d = 1;
+    dirty_ids_[n_dirty_++] = id;
   }
   void clear_pending(Order& o) noexcept {
     if (o.pending_cl_ord_id.valid() && o.pending_cl_ord_id != o.cl_ord_id)
@@ -1043,6 +1069,7 @@ class Oms {
     --open_per_inst_[o.instrument.value];
     const std::size_t s = static_cast<std::size_t>(o.side);
     open_qty_[o.instrument.value][s] -= o.leaves_qty();
+    open_changed(o.instrument);
     if (o.pending_cl_ord_id.valid() && o.pending_cl_ord_id != o.cl_ord_id)
       drop_open(o.pending_cl_ord_id);
     // The estimate goes with the order into its terminal record, which its id names from now on:
@@ -1117,6 +1144,10 @@ class Oms {
   FixedArray<std::array<Price, 2>> best_own_{max_instruments()};
   FixedArray<std::array<Qty, 2>> open_qty_{max_instruments()};
   FixedArray<std::uint32_t> open_per_inst_{max_instruments()};
+  // open_changed / drain_open: each instrument at most once in dirty_ids_.
+  mutable FixedArray<std::uint8_t> open_dirty_{max_instruments()};
+  mutable FixedArray<InstrumentId> dirty_ids_{max_instruments()};
+  mutable std::uint32_t n_dirty_ = 0;
   ReconcileScope recon_scope_[std::numeric_limits<VenueId::rep_type>::max() + 1U] = {};
   // OrderTrail by pool slot, apart from Order so the order record keeps its 128-byte layout, and by
   // recently_terminal_ ring slot for the orders that ended (on the heap: the OMS is large already).

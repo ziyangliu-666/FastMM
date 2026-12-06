@@ -37,6 +37,7 @@ constexpr std::string_view kUsage =
     "  params [--instrument SYM]                the parameters' values, and the sequence\n"
     "                                           numbers published and applied\n"
     "  limits <key>=<value> ... [--force]       new risk limits (the [risk] keys, and\n"
+    "                                           factor.<NAME>.max_net or its older name\n"
     "                                           underlying.<BASE>.max_net); turning one\n"
     "                                           off (0, false) needs --force\n"
     "  ab                                       the [ab] test: its arms, the block, the end\n"
@@ -464,24 +465,27 @@ std::string control_command(std::string_view request, ControlPlane& plane) {
     RiskLimits next = plane.limits;
     bool check_balance = plane.check_balance;
     bool plain = false;
-    // underlying.<BASE>.max_net: one message per underlying, after the [risk] keys.
+    // factor.<NAME>.max_net (underlying.<BASE>.max_net, the same): one message per factor, after
+    // the [risk] keys.
     std::vector<std::pair<std::size_t, Qty>> und;
-    constexpr std::string_view kUnd = "underlying.";
     constexpr std::string_view kMaxNet = ".max_net";
     for (const auto& [key, value] : scope.values) {
       const std::string_view k = key;
-      if (k.starts_with(kUnd)) {
-        if (!k.ends_with(kMaxNet) || k.size() <= kUnd.size() + kMaxNet.size())
-          return error("'" + key + "': expected underlying.<BASE>.max_net");
+      const std::string_view prefix = k.starts_with("factor.")       ? "factor."
+                                      : k.starts_with("underlying.") ? "underlying."
+                                                                     : "";
+      if (!prefix.empty()) {
+        if (!k.ends_with(kMaxNet) || k.size() <= prefix.size() + kMaxNet.size())
+          return error("'" + key + "': expected " + std::string(prefix) + "<NAME>.max_net");
         const std::string_view name =
-            k.substr(kUnd.size(), k.size() - kUnd.size() - kMaxNet.size());
+            k.substr(prefix.size(), k.size() - prefix.size() - kMaxNet.size());
         std::size_t u = 0;
         while (u < plane.underlyings.size() && !same_currency(plane.underlyings[u].first, name))
           ++u;
         if (u == plane.underlyings.size())
-          return error("underlying " + std::string(name) +
-                       " has no [risk.underlying] section in this session (add one, max_net = 0 "
-                       "tracks it without a limit, and restart)");
+          return error("factor " + std::string(name) +
+                       " is not in this session (add a [factors] or [risk.underlying] section, "
+                       "max_net = 0 tracks it without a limit, and restart)");
         const auto q = Qty::from_decimal(value);
         if (!q || q->raw < 0) return error("'" + value + "' is not a non-negative decimal");
         und.emplace_back(u, *q);
@@ -503,7 +507,7 @@ std::string control_command(std::string_view request, ControlPlane& plane) {
     if (plane.check_balance && !check_balance) off.emplace_back("check_balance");
     for (const auto& [u, max_net] : und) {
       if (plane.underlyings[u].second.is_positive() && max_net.is_zero())
-        off.push_back("underlying." + plane.underlyings[u].first + ".max_net");
+        off.push_back("factor." + plane.underlyings[u].first + ".max_net");
     }
     if (!off.empty() && !force) {
       std::string names;

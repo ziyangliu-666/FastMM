@@ -1463,28 +1463,44 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
         b.empty() ? std::string_view("?") : std::string_view(b));
   }
 
-  // [risk.underlying]: net position limits per base asset, over the instruments of the table (with
-  // the venues' multipliers and kInverse, known from here on).
-  UnderlyingPlan underlying_plan;
-  if (cfg.risk.underlying.configured()) {
-    auto plan = build_underlying_plan(instruments, cfg.risk.underlying, "risk");
+  // [factors] and [risk.underlying] (core/exposure.hpp): the risk factors and their loadings,
+  // over the instruments of the table (with the venues' multipliers and kInverse, known from here
+  // on).
+  FactorPlan factor_plan;
+  if (cfg.risk.underlying.configured() || !cfg.factors.empty() || cfg.factors_spec().configured()) {
+    auto plan = build_factor_plan(instruments, cfg.factors_spec(), cfg.risk.underlying);
     if (!plan) {
       std::fprintf(stderr, "%s: %s\n", prog, plan.error().c_str());
       return kExitConfig;
     }
-    underlying_plan = *plan;
-    for (std::size_t u = 0; u < underlying_plan.count; ++u) {
+    factor_plan = std::move(*plan);
+    for (const FactorDef& f : factor_plan.factors) {
       std::string members;
-      for (const InstrumentId id : underlying_plan.instruments(u)) {
-        const Instrument& i = instruments.get(id);
+      for (const Instrument& i : instruments) {
+        const bool unit = f.unit == i.id;
+        bool loads =
+            unit || (!f.unit.valid() && same_currency(f.name.view(), i.base.view()) &&
+                     (i.asset_class == AssetClass::Option ? f.options != OptionLoading::None
+                                                          : counts_toward_underlying(i)));
+        for (const LoadingDef& l : factor_plan.loadings) {
+          loads = loads || (l.id == i.id && same_currency(factor_plan.factors[l.factor].name.view(),
+                                                          f.name.view()));
+        }
+        if (!loads) continue;
         if (!members.empty()) members += ", ";
         members += venue_names[i.venue.value] + ":" + std::string(i.symbol.view());
         if (i.inverse()) members += " (inverse)";
       }
-      FASTMM_LOG_INFO("risk: underlying {} max_net={} over {}",
-                      underlying_plan.names[u],
-                      underlying_plan.max_net[u],
-                      members);
+      FASTMM_LOG_INFO("risk: factor {} max_net={} over {}",
+                      f.name.view(),
+                      f.max_net,
+                      members.empty() ? std::string("no instrument yet") : members);
+      if (f.window.ns > 0)
+        FASTMM_LOG_INFO("risk: factor {} window={}ms max_change={} hold={}ms",
+                        f.name.view(),
+                        f.window.millis(),
+                        f.max_change,
+                        f.hold.millis());
     }
   }
 
@@ -1853,7 +1869,7 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
   deps.engine.balance = balance_config(cfg, &instruments, &venue_names);
   deps.engine.venue_names = venue_names;
   deps.engine.perp = perp_config(cfg);
-  deps.engine.underlying = underlying_plan;
+  deps.engine.factors = factor_plan;
   // A dry run quotes on paper (live/paper_venue.hpp): the engine runs as it would live. A strategy
   // attached to a gateway has no venue of its own to put paper in front of, and does not quote.
   deps.engine.quoting_enabled = !(opts.dry_run && via_gateway);
@@ -2689,9 +2705,9 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
     snap.realized_pnl_raw = live.stats.realized_pnl_raw;
     snap.unrealized_pnl_raw = live.stats.unrealized_pnl_raw;
     snap.fees_raw = live.stats.fees_raw;
-    for (std::size_t u = 0; u < underlying_plan.count && u < kStatusMaxUnderlyings; ++u) {
+    for (std::size_t u = 0; u < live.factor_count && u < kStatusMaxUnderlyings; ++u) {
       StatusUnderlying& su = snap.underlyings[u];
-      set_status_name(su.name, underlying_plan.names[u].view());
+      set_status_name(su.name, live.underlyings[u].name.view());
       su.net_raw = live.underlyings[u].net_raw;
       su.max_net_raw = live.underlyings[u].max_net_raw;
       su.known = live.underlyings[u].known ? 1 : 0;
@@ -2890,9 +2906,10 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
   plane.limits = cfg.risk_limits();
   plane.check_balance = cfg.risk.check_balance;
   plane.totals_one_currency = fx_plan.active() || !instruments.settlement_mix().mixed();
-  for (std::size_t u = 0; u < underlying_plan.count; ++u)
-    plane.underlyings.push_back(
-        {std::string(underlying_plan.names[u].view()), underlying_plan.max_net[u]});
+  // The plan's factors, by the index the engine gives them (a factor the wildcard makes while the
+  // session runs is not among them).
+  for (const FactorDef& f : factor_plan.factors)
+    plane.underlyings.push_back({std::string(f.name.view()), f.max_net});
   plane.submit = [&](const EventHeader& h) {
     if (!control_ring.try_push(&h, h.len)) return false;
     feed.notify();

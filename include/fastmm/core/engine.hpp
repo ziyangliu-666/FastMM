@@ -315,7 +315,7 @@ class Engine {
       own_shown_ = std::make_unique<OwnShown[]>(list_cap_);
       own_shown_ids_.reserve(list_cap_);
     }
-    risk_.set_underlying(cfg.underlying);
+    setup_exposure();
     balances_->build(instruments_, cfg.fees, cfg.balance, &cfg_.pools);
     {
       // The instruments listed while the session runs, each on every account of its venue's pool.
@@ -695,9 +695,45 @@ class Engine {
   [[nodiscard]] bool gone(InstrumentId id) const noexcept {
     return instruments_.contains(id) && (life_[id.value] & kLifeGone) != 0;
   }
-  // The instrument's group in [risk.underlying], -1 for none.
+  // The factor of the instrument's base asset ([factors.<BASE>], [risk.underlying.<BASE>]) when it
+  // loads it, -1 for none.
   [[nodiscard]] int underlying_of(InstrumentId id) const noexcept {
-    return instruments_.contains(id) ? cfg_.underlying.underlying_of(id) : -1;
+    if (!instruments_.contains(id)) return -1;
+    const FactorId f = exposure_.find(instruments_.get(id).base.view());
+    return f.valid() && !exposure_.meta(f).unit.valid() && exposure_.loads(id, f)
+               ? static_cast<int>(f.value)
+               : -1;
+  }
+  // ctx.factor, exposure, loading, set_loading (core/exposure.hpp).
+  [[nodiscard]] FactorId factor(std::string_view name) const noexcept {
+    return exposure_.find(name);
+  }
+  [[nodiscard]] std::size_t factor_count() const noexcept { return exposure_.size(); }
+  [[nodiscard]] std::string_view factor_name(FactorId f) const noexcept {
+    return exposure_.name(f);
+  }
+  [[nodiscard]] ExposureView exposure(FactorId f) const noexcept {
+    sync_open();
+    return exposure_.view(f, now());
+  }
+  [[nodiscard]] Ratio loading(InstrumentId id, FactorId f) const noexcept {
+    return Ratio::from_raw(instruments_.contains(id) ? exposure_.loading(id, f) : 0);
+  }
+  // `k` of factor `f` per contract of `id` from now on (0 removes it); false when the factor does
+  // not exist or the instrument loads kSlots factors already.
+  bool set_loading(InstrumentId id, FactorId f, Ratio k) noexcept {
+    if (!instruments_.contains(id) || f.value >= exposure_.size()) return false;
+    follow_exposure();
+    sync_open();
+    return exposure_.set_loading(id, f, k.raw);
+  }
+  // A factor a strategy adds at run time (start-up: on_start), with no limit; the one of that name
+  // when it exists. Invalid when every factor is taken.
+  FactorId add_factor(std::string_view name) noexcept {
+    if (const FactorId f = exposure_.find(name); f.valid()) return f;
+    const FactorId f = exposure_.add_factor(name, Qty{});
+    if (f.valid()) follow_exposure();
+    return f;
   }
   [[nodiscard]] const Position& position(InstrumentId id) const noexcept {
     return positions_.get(id);
@@ -851,6 +887,7 @@ class Engine {
   // check_new would use.
   [[nodiscard]] RiskHeadroom risk_headroom(InstrumentId id) const noexcept {
     if (!instruments_.contains(id)) return {};
+    sync_open();
     const Timestamp now = this->now();
     RiskInputs buy{now,
                    &positions_.get(id),
@@ -861,10 +898,6 @@ class Engine {
                    Price{}};
     RiskInputs sell = buy;
     sell.open_same_side = oms_.open_qty(id, Side::Sell);
-    if (risk_.underlying_on()) {
-      buy.underlying = underlying_inputs(id, Side::Buy);
-      sell.underlying = underlying_inputs(id, Side::Sell);
-    }
     RiskHeadroom h = risk_.headroom(instruments_.get(id), buy, sell, net_pnl());
     if (balances_live_ && book(id).is_valid()) {
       const Price mid = book(id).mid();
@@ -1585,6 +1618,7 @@ class Engine {
     if (FASTMM_UNLIKELY(quotes_.backoff_due(now_))) retry_backed_off();
     if (FASTMM_UNLIKELY(cluster_on_) && cluster_.lift_due(now_)) lift_fill_cluster();
     if (FASTMM_UNLIKELY(hazard_on_) && hazard_.lift_due(now_)) lift_hazard();
+    if (FASTMM_UNLIKELY(factor_windows_on_) && exposure_.lift_due(now_)) lift_factor_holds();
     if (FASTMM_UNLIKELY(capacity_on_)) capacity_clock();
     // A replayed timer that fired from the wheel looks at the windows where the session did: inside
     // its call (on_recorded_timer), so a window timer it re-arms takes the session's timer id.
@@ -1796,6 +1830,8 @@ class Engine {
       // The engine clock, which the stale check compares against: recv_ts is the network thread's
       // wall clock, and a host clock step moves it relative to the engine's TscClock.
       risk_.on_book(id, mid, now);
+      if (FASTMM_UNLIKELY(factor_marks_on_) && exposure_.follows_mark(id))
+        exposure_.on_mark(id, mid);
       if (FASTMM_LIKELY(!perp_.marking()) || perp_.mid_marks(id, now))
         positions_.mark(id, mid, inst);
       // The max_loss budget's band for this instrument no longer holds once its mid leaves it.
@@ -1848,6 +1884,168 @@ class Engine {
       if (inst.venue == v) quotes_.pull_quotes(inst, oms_, place);
     }
     flush_out();
+  }
+
+  // ---- the exposure ledger (core/exposure.hpp) -----------------------------------------------
+  // The plan's factors, then each instrument's loadings. The OMS and the positions feed the ledger
+  // once a factor exists.
+  void setup_exposure() {
+    exposure_.configure(inst_cap_);
+    risk_.set_exposure(&exposure_);
+    for (const FactorDef& d : cfg_.factors.factors) add_planned_factor(d);
+    for (const Instrument& inst : instruments_) place_factors(inst);
+    if (exposure_.size() > 0) follow_exposure();
+    risk_.exposure_changed();
+  }
+  FactorId add_planned_factor(const FactorDef& d) noexcept {
+    const FactorId f = exposure_.add_factor(d.name.view(), d.max_net);
+    if (!f.valid()) {
+      FASTMM_LOG_ERROR("factor {}: no room (at most {} factors)", d.name.view(), kMaxFactors);
+      return f;
+    }
+    exposure_.set_meta(f, ExposureLedger::Meta{d.unit, d.options});
+    if (d.window.ns > 0) {
+      exposure_.set_window(f, d.window, d.max_change, d.hold);
+      factor_windows_on_ = true;
+    }
+    return f;
+  }
+  // The loadings an instrument has from the plan: its multiplier on its base asset's factor (one
+  // the wildcard makes, for a base no factor names yet), 1 on the factor it is the unit of, and
+  // those [[instruments]] give.
+  void place_factors(const Instrument& inst) noexcept {
+    const FactorPlan& p = cfg_.factors;
+    if (!p.active()) return;
+    const bool option = inst.asset_class == AssetClass::Option;
+    FactorId base = exposure_.find(inst.base.view());
+    if (base.valid() && exposure_.meta(base).unit.valid()) base = FactorId{};
+    if (!base.valid() && !exposure_.find(inst.base.view()).valid() && p.wildcard &&
+        !inst.base.empty() &&
+        (option ? p.wildcard_def.options != OptionLoading::None : counts_toward_underlying(inst))) {
+      FactorDef d = p.wildcard_def;
+      d.name = FactorName(inst.base.view());
+      base = add_planned_factor(d);
+      if (base.valid()) {
+        follow_exposure();
+        risk_.exposure_changed();
+      }
+    }
+    bool placed = true;
+    if (base.valid()) {
+      const ExposureLedger::Meta m = exposure_.meta(base);
+      if (option) {
+        if (m.options != OptionLoading::None)
+          placed = exposure_.set_option(inst.id, base, m.options, inst.contract_multiplier);
+      } else if (counts_toward_underlying(inst) && inst.contract_multiplier.is_positive()) {
+        placed = inst.inverse()
+                     ? exposure_.set_inverse(inst.id, base, inst.contract_multiplier)
+                     : exposure_.set_loading(inst.id, base, inst.contract_multiplier.raw);
+      }
+    }
+    for (std::uint16_t f = 0; f < exposure_.size(); ++f) {
+      if (exposure_.meta(FactorId{f}).unit == inst.id)
+        placed = exposure_.set_loading(inst.id, FactorId{f}, kFixedScale) && placed;
+    }
+    for (const LoadingDef& l : p.loadings) {
+      if (l.id == inst.id)
+        placed = exposure_.set_loading(inst.id, FactorId{l.factor}, l.k.raw) && placed;
+    }
+    if (!placed)
+      FASTMM_LOG_ERROR("{}: more than {} factor loadings; the rest are left out",
+                       inst.symbol.view(),
+                       ExposureLedger::kSlots);
+    factor_marks_on_ = exposure_.follows_marks();
+  }
+  // The OMS and the positions feed the ledger from now on, starting from what they hold.
+  void follow_exposure() noexcept {
+    if (exposure_on_) return;
+    exposure_on_ = true;
+    oms_.drain_open([](InstrumentId, std::int64_t, std::int64_t) noexcept {});
+    for (const Instrument& inst : instruments_) {
+      exposure_.sync(inst.id,
+                     positions_.get(inst.id).qty.raw,
+                     oms_.open_qty(inst.id, Side::Buy).raw,
+                     oms_.open_qty(inst.id, Side::Sell).raw);
+    }
+  }
+  // The open orders the OMS changed since the last call go to the ledger (Oms::drain_open): before
+  // a risk check reads it, and before a strategy does. Const for the const reads; the ledger and
+  // the OMS's list of changed instruments are what it moves.
+  FASTMM_FORCE_INLINE void sync_open() const noexcept {
+    if (FASTMM_UNLIKELY(exposure_on_) && oms_.open_dirty()) drain_open();
+  }
+  FASTMM_NOINLINE void drain_open() const noexcept {
+    oms_.drain_open([this](InstrumentId id, std::int64_t buy, std::int64_t sell) noexcept {
+      exposure_.on_open(id, buy, sell);
+    });
+  }
+  // The instrument's position changed (`fill`: a fill changed it, which the windows count).
+  FASTMM_FORCE_INLINE void exposure_position(InstrumentId id, bool fill) noexcept {
+    if (FASTMM_LIKELY(!exposure_on_)) return;
+    exposure_.on_position(id, positions_.get(id).qty.raw, fill, now_);
+    if (FASTMM_UNLIKELY(exposure_.trips_pending())) on_factor_trips();
+  }
+  // A factor's window tripped: the side that adds to it in the direction its fills went is
+  // cancelled now and held on every instrument that loads it until the hold runs out.
+  FASTMM_NOINLINE void on_factor_trips() noexcept {
+    Placer place{this};
+    bool pulled = false;
+    exposure_.take_trips([&](FactorId f, std::int8_t dir, Timestamp until) noexcept {
+      std::uint32_t members = 0;
+      exposure_.for_each_member(f, [&](InstrumentId id, std::int64_t) noexcept {
+        if (!instruments_.contains(id)) return;
+        ++members;
+        for (const Side side : {Side::Buy, Side::Sell}) {
+          const bool want = exposure_.holds(id, side);
+          const bool was = quotes_.side_held(id, side, QuoteManager::kHoldFactor);
+          if (want == was) continue;
+          quotes_.hold_side(id, side, want, QuoteManager::kHoldFactor);
+          if (want) quotes_.pull_side(instruments_.get(id), side, oms_, now_, place);
+        }
+      });
+      const ExposureView v = exposure_.view(f, now_);
+      FASTMM_LOG_INFO(
+          "factor {}: net moved more than {} within {} ms; the side adding {} held on {} "
+          "instruments for {} ms (net {})",
+          exposure_.name(f),
+          v.max_change,
+          window_ms(f),
+          dir > 0 ? "long" : "short",
+          members,
+          (until - now_).millis(),
+          v.net);
+      pulled = true;
+    });
+    if (pulled) flush_out();
+  }
+  [[nodiscard]] std::int64_t window_ms(FactorId f) const noexcept {
+    for (const FactorDef& d : cfg_.factors.factors) {
+      if (same_currency(d.name.view(), exposure_.name(f))) return d.window.millis();
+    }
+    return cfg_.factors.wildcard_def.window.millis();
+  }
+  // Window holds that ran out: the strategy's last quotes go back where no other hold remains.
+  FASTMM_NOINLINE void lift_factor_holds() noexcept {
+    Placer place{this};
+    bool placed = false;
+    exposure_.lift(now_, [&](FactorId f, std::int8_t) noexcept {
+      FASTMM_LOG_INFO("factor {}: window hold over", exposure_.name(f));
+      exposure_.for_each_member(f, [&](InstrumentId id, std::int64_t) noexcept {
+        if (!instruments_.contains(id)) return;
+        bool lifted = false;
+        for (const Side side : {Side::Buy, Side::Sell}) {
+          if (!quotes_.side_held(id, side, QuoteManager::kHoldFactor) || exposure_.holds(id, side))
+            continue;
+          quotes_.hold_side(id, side, false, QuoteManager::kHoldFactor);
+          lifted = true;
+        }
+        if (lifted && quoting_enabled(id)) {
+          quotes_.reapply(instruments_.get(id), oms_, now_, place);
+          placed = true;
+        }
+      });
+    });
+    if (placed) flush_out();
   }
 
   // ---- the fill-cluster guard (core/fill_cluster.hpp) ----------------------------------------
@@ -2049,6 +2247,9 @@ class Engine {
 
   void on_option_ticker(const OptionTickerMsg& m) noexcept {
     track_feed_lag(m.hdr);
+    // [factors] options: the option's loading follows the venue's greeks.
+    if (FASTMM_UNLIKELY(exposure_.follows_options()) && exposure_.follows_option(m.hdr.instrument))
+      exposure_.on_option(m.hdr.instrument, m.delta, m.vega);
     const Cycles t2 = clock_.cycles();
     record_md_hops(t2);
     if constexpr (has_hook(Hook::OptionTicker)) {
@@ -2256,19 +2457,7 @@ class Engine {
       positions_.set_currency(id, c);
       risk_.set_currency(id, c);
     }
-    const std::uint8_t underlyings = cfg_.underlying.count;
-    if (const int u = cfg_.underlying.place(inst); u >= 0) {
-      // A base the wildcard made an underlying of: the risk check's plan follows.
-      if (cfg_.underlying.count != underlyings &&
-          risk_.add_underlying(cfg_.underlying.max_net[static_cast<std::size_t>(u)]) != u) {
-        FASTMM_LOG_ERROR("{}: the risk check has no room for underlying {}",
-                         inst.symbol.view(),
-                         cfg_.underlying.names[static_cast<std::size_t>(u)].view());
-      } else {
-        cfg_.underlying.add(id, static_cast<std::size_t>(u));
-        risk_.add_underlying_member(id, static_cast<std::size_t>(u));
-      }
-    }
+    place_factors(inst);
     if (homes_on_ && cfg_.pools.pooled(inst.venue)) {
       const bool swept_sells = !cfg_.homes.of(inst.venue).homes() &&
                                inst.venue.value < kMaxVenues && lanes_[inst.venue.value];
@@ -3144,6 +3333,7 @@ class Engine {
     const std::int64_t pos_before = positions_.get(u.order.instrument).qty.raw;
     positions_.on_fill(
         u.order.instrument, u.order.side, u.order.price, u.missed_qty, Notional{}, inst);
+    exposure_position(u.order.instrument, true);
     note_held(u.order.instrument, u.order.venue, u.order.side, u.missed_qty);
     if (balances_live_)
       balances_->on_fill(u.order.instrument,
@@ -3447,7 +3637,10 @@ class Engine {
         fee = Notional{};
       }
       const std::int64_t pos_before = positions_.get(id).qty.raw;
-      if (booked.is_positive()) positions_.on_fill(id, side, f.price, booked, fee, inst);
+      if (booked.is_positive()) {
+        positions_.on_fill(id, side, f.price, booked, fee, inst);
+        exposure_position(id, true);
+      }
       if (FASTMM_UNLIKELY(pools_on_) && booked.is_positive())
         note_held(id, from_order ? u.order.venue : f.hdr.venue, side, booked);
       if (FASTMM_UNLIKELY(balances_live_)) {
@@ -3582,6 +3775,10 @@ class Engine {
   // the instrument's position is their sum (the average price weighted by size); without one the
   // report is the position.
   void set_reported_position(InstrumentId id, VenueId account, Qty qty, Price avg_px) noexcept {
+    set_position_as_reported(id, account, qty, avg_px);
+    exposure_position(id, false);
+  }
+  void set_position_as_reported(InstrumentId id, VenueId account, Qty qty, Price avg_px) noexcept {
     const Instrument& inst = instruments_.get(id);
     if (FASTMM_LIKELY(!pools_on_) || !cfg_.pools.pooled(inst.venue)) {
       positions_.set(id, qty, avg_px, inst);
@@ -3860,12 +4057,15 @@ class Engine {
         }
         break;
       case ControlCommand::SetUnderlyingLimit: {
+        // [factors] / [risk.underlying] max_net, by the factor's index (core/exposure.hpp).
         const auto& m = msg_cast<ControlUnderlyingMsg>(&c.hdr);
         const Qty max_net = Qty::from_raw(static_cast<std::int64_t>(m.arg));
-        const Qty before = risk_.underlying_limit(m.underlying);
-        if (risk_.set_underlying_limit(m.underlying, max_net)) {
-          FASTMM_LOG_WARN("risk limit replaced by the operator: underlying.{}.max_net {} -> {}{}",
-                          m.name.view(),
+        const FactorId f{m.underlying};
+        const Qty before = exposure_.limit(f);
+        if (exposure_.set_limit(f, max_net)) {
+          risk_.exposure_changed();
+          FASTMM_LOG_WARN("risk limit replaced by the operator: factor {} max_net {} -> {}{}",
+                          exposure_.name(f),
                           before,
                           max_net,
                           (m.flags & kLimitsForced) != 0 ? " (--force)" : "");
@@ -3876,11 +4076,12 @@ class Engine {
               static_cast<std::uint8_t>(balances_->check_enabled());
           r.underlying_before = before.raw;
           r.underlying_after = max_net.raw;
-          r.underlying = m.name;
+          r.underlying = FixedString<8>(exposure_.name(f));
+          r.factor = FactorName(exposure_.name(f));
           r.forced = static_cast<std::uint8_t>((m.flags & kLimitsForced) != 0);
           emit_limits(r);
         } else {
-          FASTMM_LOG_WARN("underlying limit for index {} ({}) ignored: not in this session",
+          FASTMM_LOG_WARN("factor limit for index {} ({}) ignored: not in this session",
                           m.underlying,
                           m.name.view());
         }
@@ -4714,6 +4915,7 @@ class Engine {
       if (FASTMM_UNLIKELY(quotes_.backoff_due(now_))) retry_backed_off();
       if (FASTMM_UNLIKELY(cluster_on_) && cluster_.lift_due(now_)) lift_fill_cluster();
       if (FASTMM_UNLIKELY(hazard_on_) && hazard_.lift_due(now_)) lift_hazard();
+      if (FASTMM_UNLIKELY(factor_windows_on_) && exposure_.lift_due(now_)) lift_factor_holds();
       if (FASTMM_UNLIKELY(capacity_on_)) capacity_clock();
       check_windows();
       call_batch_end();
@@ -4801,6 +5003,7 @@ class Engine {
     if (FASTMM_UNLIKELY(quotes_.backoff_due(now_))) retry_backed_off();
     if (FASTMM_UNLIKELY(cluster_on_) && cluster_.lift_due(now_)) lift_fill_cluster();
     if (FASTMM_UNLIKELY(hazard_on_) && hazard_.lift_due(now_)) lift_hazard();
+    if (FASTMM_UNLIKELY(factor_windows_on_) && exposure_.lift_due(now_)) lift_factor_holds();
     if (FASTMM_UNLIKELY(capacity_on_)) capacity_clock();
     // A window timer re-arms itself in here: window_timer_ is the next one after this.
     check_windows();
@@ -5211,6 +5414,7 @@ class Engine {
         !capacity_admits(inst, account, req.side, req.price, req.qty, *buy, false))
       return fail(RejectReason::PricedOut);
     OrderIntent oi{req.instrument, account, req.side, req.type, req.price, req.qty, req.tif};
+    sync_open();
     RiskInputs in{now,
                   flatten ? nullptr : &positions_.get(req.instrument),
                   positions_.gross_exposure(),
@@ -5219,8 +5423,6 @@ class Engine {
                   oms_.open_count(req.instrument),
                   flatten ? Price{} : oms_.best_own_px(req.instrument, opposite(req.side)),
                   health_.gated(inst.venue, now)};
-    if (FASTMM_UNLIKELY(risk_.underlying_on()) && !flatten)
-      in.underlying = underlying_inputs(req.instrument, req.side);
     if (FASTMM_UNLIKELY(balances_live_) && balances_->check_enabled())
       in.balance_short = !balance_covers(inst,
                                          account,
@@ -5321,17 +5523,6 @@ class Engine {
       if (members[i] == account) return i;
     }
     return 0;
-  }
-
-  // [risk.underlying]: the position and same-side open orders of the order's underlying, over its
-  // instruments. Out of line: without a limit the order path does not reach it.
-  FASTMM_NOINLINE UnderlyingInputs underlying_inputs(InstrumentId id, Side side) const noexcept {
-    return risk_.underlying_inputs(
-        id,
-        instruments_,
-        now_,
-        [this](InstrumentId j) { return positions_.get(j).qty; },
-        [this, side](InstrumentId j) { return oms_.open_qty(j, side); });
   }
 
   // ---- homes (core/pool_homes.hpp) -------------------------------------------------------------
@@ -6250,6 +6441,7 @@ class Engine {
     Price px = books_[g.first.value].mid();
     if (!px.is_positive()) px = p.last_mark.is_positive() ? p.last_mark : p.avg_px;
     positions_.adjust(g.first, Qty::from_raw(flow), px, inst);
+    exposure_position(g.first, false);
     g.last = kNoOffset;
     emit_position(g.first);
     if (risk_.on_pnl(net_pnl())) on_kill(KillReason::MaxLoss);
@@ -6335,6 +6527,7 @@ class Engine {
     const Instrument& inst = instruments_.get(o.instrument);
     const Timestamp now = now_;
     OrderIntent oi{o.instrument, o.venue, o.side, o.type, px, qty, o.tif};
+    sync_open();
     RiskInputs in{now,
                   &positions_.get(o.instrument),
                   positions_.gross_exposure(),
@@ -6343,8 +6536,6 @@ class Engine {
                   oms_.open_count(o.instrument),
                   oms_.best_own_px(o.instrument, opposite(o.side)),
                   health_.gated(o.venue, now)};
-    if (FASTMM_UNLIKELY(risk_.underlying_on()))
-      in.underlying = underlying_inputs(o.instrument, o.side);
     if (FASTMM_UNLIKELY(balances_live_) && balances_->check_enabled())
       in.balance_short = !balance_covers(inst,
                                          o.venue,
@@ -6948,15 +7139,18 @@ class Engine {
     live.param_last_ns = last_param_ts_.ns;
     live.param_last_origin = last_param_.origin;
     std::memcpy(live.param_last_source, last_param_.source, sizeof(live.param_last_source));
-    for (std::size_t u = 0; u < cfg_.underlying.count; ++u) {
-      auto& e = live.underlyings[u];
-      e.known = risk_.underlying_net(
-          u,
-          instruments_,
-          now_,
-          [this](InstrumentId j) { return positions_.get(j).qty; },
-          e.net_raw);
-      e.max_net_raw = risk_.underlying_limit(u).raw;
+    sync_open();
+    live.factor_count = static_cast<std::uint32_t>(exposure_.size());
+    for (std::uint16_t f = 0; f < exposure_.size(); ++f) {
+      const ExposureView v = exposure_.view(FactorId{f}, now_);
+      auto& e = live.underlyings[f];
+      e.name = FactorName(exposure_.name(FactorId{f}));
+      e.known = v.known;
+      e.net_raw = v.net.raw;
+      e.max_net_raw = v.max_net.raw;
+      e.open_long_raw = v.open_long.raw;
+      e.open_short_raw = v.open_short.raw;
+      e.held = v.held;
     }
     const std::size_t rows = std::min(balances_->size(), kMaxLiveBalances);
     live.balance_count = static_cast<std::uint32_t>(rows);
@@ -7060,6 +7254,8 @@ class Engine {
           mid = Price::from_raw((bid.raw + ask.raw) / 2);
         }
         risk_.on_book(id, mid, r.mid_ts);
+        if (FASTMM_UNLIKELY(factor_marks_on_) && exposure_.follows_mark(id))
+          exposure_.on_mark(id, mid);
         positions_.mark(id, mid, instruments_.get(id));
       }
       if (r.trade_at > seen) risk_.on_trade(InstrumentId{i}, r.trade);
@@ -7440,7 +7636,11 @@ class Engine {
   bool interest_any_stale_ = true;
   Oms oms_;
   RiskEngine risk_;
-  VenueHealth health_;  // feed lag and ack RTT per venue, and the feed-lag gate
+  // [factors] / [risk.underlying]: exposure per risk factor (core/exposure.hpp). Configured always
+  // (a strategy may set loadings with no factor configured); the OMS and the positions feed it once
+  // a factor exists (exposure_on_).
+  mutable ExposureLedger exposure_;  // mutable: sync_open() brings it up to date from const reads
+  VenueHealth health_;               // feed lag and ack RTT per venue, and the feed-lag gate
   Duration feed_lag_limit_ = milliseconds(cfg_.risk.max_feed_lag_ms);  // [risk] max_feed_lag_ms
   // [risk] fill_cluster_names: the fill-cluster guard (core/fill_cluster.hpp).
   FillCluster cluster_;
@@ -7448,6 +7648,8 @@ class Engine {
   // [[risk.hazard]]: the hazard groups (core/hazard.hpp).
   Hazard hazard_;
   bool hazard_on_ = false;
+  bool factor_marks_on_ = false;    // an inverse loading follows its mid (book_changed)
+  bool factor_windows_on_ = false;  // a [factors] table has a window: its holds are lifted per step
   // The held-fill counts at each side's last lift, for the log line of the next.
   struct HazardSeen {
     std::uint64_t fills = 0;
@@ -7568,6 +7770,7 @@ class Engine {
   bool queue_on_ = false;
   // A venue has reported balances: orders update their holds and check_balance applies.
   bool balances_live_ = false;
+  bool exposure_on_ = false;       // the OMS and the positions feed exposure_ (follow_exposure)
   std::uint32_t reconciling_ = 0;  // bit per venue between its reconciliation's Begin and End
   static constexpr Duration kReconcileHold = milliseconds(250);
   Timestamp reconcile_hold_until_{};  // check_reconcile_hold: the held quotes are pulled after it

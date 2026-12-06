@@ -80,9 +80,10 @@ struct RiskHeadroom {
   // down to the lot.
   Qty buy_qty = Qty::max();
   Qty sell_qty = Qty::max();
-  // Largest buy / sell of this instrument passing [risk.underlying] max_net (the underlying's net
-  // plus its open orders on that side, over every instrument), in this instrument's contracts,
-  // rounded down to the lot; zero while an inverse contract of the underlying has no mark.
+  // Largest buy / sell of this instrument every limited factor it loads admits ([factors] and
+  // [risk.underlying] max_net: the factor's net plus its open orders in the order's direction, over
+  // every instrument), the tightest of them, in this instrument's contracts, rounded down to the
+  // lot; zero while a loading of the factor is unknown (an inverse contract without a mark).
   Qty underlying_buy_qty = Qty::max();
   Qty underlying_sell_qty = Qty::max();
   // Exposure an order may open: max_gross_notional minus the gross exposure, and per direction

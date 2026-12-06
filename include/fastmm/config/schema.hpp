@@ -921,6 +921,12 @@ inline constexpr KeySpec kConfigSchema[] = {
      false,
      "taker fee of this instrument, bps. Overrides the venue's fees table"},
     {"instruments[]",
+     "loadings",
+     KeyType::Table,
+     false,
+     "factor exposure per contract of this instrument, by factor: loadings = { SOXL = \"0.021\" } "
+     "(a [factors] table names each); a strategy may change them (ctx.set_loading)"},
+    {"instruments[]",
      "initial_margin",
      KeyType::Any,
      false,
@@ -1218,6 +1224,43 @@ inline constexpr KeySpec kConfigSchema[] = {
      "refuse an order that would take the net position in this base asset, open orders on the "
      "order's side included, further past this; base units (contracts times contract_multiplier, "
      "inverse contracts at the mark), decimal; 0: tracked, no limit"},
+    // [factors]
+    {"factors.*",
+     "max_net",
+     KeyType::Any,
+     false,
+     "refuse an order that would take this factor's net exposure, open orders in the order's "
+     "direction included, further past this; factor units, decimal (default 0: tracked, no limit)"},
+    {"factors.*",
+     "unit",
+     KeyType::String,
+     false,
+     "\"venue:SYMBOL\": the factor's unit is one contract of that instrument, which loads 1; "
+     "others load it through [[instruments]] loadings or ctx.set_loading (default: the factor is "
+     "the base asset of its name, which every instrument of that base loads)"},
+    {"factors.*",
+     "options",
+     KeyType::String,
+     false,
+     "how options on this base asset load it: \"venue_delta\" (the venue's delta times the "
+     "multiplier, on every option ticker), \"venue_vega\", or \"none\" (default)"},
+    {"factors.*",
+     "window_ms",
+     KeyType::Int,
+     false,
+     "local market-maker protection: fills that move the net more than max_change within this "
+     "window hold the side that adds more, on every instrument that loads the factor (default 0: "
+     "off)"},
+    {"factors.*",
+     "max_change",
+     KeyType::Any,
+     false,
+     "the net change from fills within window_ms that trips the hold; factor units, decimal"},
+    {"factors.*",
+     "hold_ms",
+     KeyType::Int,
+     false,
+     "how long a tripped window holds the adding side (default 500)"},
     // [gateway]
     {"gateway",
      "orders_per_sec",

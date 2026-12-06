@@ -704,6 +704,7 @@ Line and recovery keys apply to the multicast feed; `rx_backend` selects how it 
 | `option_type` | string |  | call \| put |
 | `maker_bps` | number |  | maker fee of this instrument, bps; negative = rebate. Overrides the venue's fees table |
 | `taker_bps` | number |  | taker fee of this instrument, bps. Overrides the venue's fees table |
+| `loadings` | table |  | factor exposure per contract of this instrument, by factor: loadings = { SOXL = "0.021" } (a [factors] table names each); a strategy may change them (ctx.set_loading) |
 | `initial_margin` | any |  | initial margin of a derivative, fraction of the notional (0.1 at 10x leverage), decimal; the balance check and estimate use it (default: none, an order passes while the venue reports margin available) |
 <!-- END config-keys -->
 
@@ -904,15 +905,53 @@ A limit on the net position in one base asset, in base units, over every instrum
 max_net = 0.5
 ```
 
-- A contract counts `qty * contract_multiplier` base units, an inverse one `qty * multiplier / mark` at its current mark. Options do not count. [Risk model](../explanation/risk-model.md#net-position-per-underlying) has the check and when it refuses.
+- Each underlying is a factor of the base asset's name ([`[factors]`](#factors)) with this limit. A contract counts `qty * contract_multiplier` base units, an inverse one `qty * multiplier / mark` at its last mid. Options do not count. [Risk model](../explanation/risk-model.md#factor-exposure) has the check and when it refuses.
 - The base asset is matched against each instrument's `base` without regard to case, once the venues' reference data has loaded; a base asset no instrument has (other than options) exits with code 3. At most 255.
-- `max_net = 0` tracks the underlying (status, metrics) without a limit, so `fastmm-ctl limits underlying.BTC.max_net=...` can set one at run time.
+- `max_net = 0` tracks the underlying (status, metrics) without a limit, so `fastmm-ctl limits factor.BTC.max_net=...` can set one at run time.
 - `[risk.underlying."*"]` gives every other base asset a limit of its own: each base no table names, of the session's instruments at start and of an instrument listed while the session runs ([`[[universe]]`](#universe), `fastmm-ctl universe add`) as it is listed, is an underlying with this `max_net`. One made while the session runs is not in `fastmm-ctl limits`.
 
 <!-- BEGIN config-keys risk.underlying.* -->
 | Key | Type | Required | Meaning |
 |---|---|---|---|
 | `max_net` | any | yes | refuse an order that would take the net position in this base asset, open orders on the order's side included, further past this; base units (contracts times contract_multiplier, inverse contracts at the mark), decimal; 0: tracked, no limit |
+<!-- END config-keys -->
+
+## `[factors]`
+
+A factor is a risk the session holds through several instruments, with a net exposure the engine keeps current and a limit on it. Each instrument loads a factor by a number of factor units per contract.
+
+```toml
+[factors.SOXL]
+unit = "binance_usdm:SOXLUSDT"   # one contract of it is one unit
+max_net = "400"
+window_ms = 1000                 # fills that move the net 80 within a second
+max_change = "80"                # hold the side that adds for hold_ms
+hold_ms = 500
+
+[factors.BTC]                    # no unit: the base asset BTC, as [risk.underlying.BTC]
+max_net = "2"
+options = "venue_delta"
+
+[[instruments]]
+venue = "binance_usdm"
+symbol = "MUUSDT"
+loadings = { SOXL = "0.021" }    # a beta: one contract moves like 0.021 SOXL
+```
+
+- A factor without `unit` is the base asset of its name: every instrument of that base loads `contract_multiplier`, an inverse one `multiplier / mark`. With `unit`, that instrument loads 1 and each other loads what `[[instruments]] loadings` gives it.
+- A strategy may change a loading at run time (`ctx.set_loading`, [Strategy API](strategy-api.md)); the sums move with it.
+- An instrument loads four factors at most, a session has 255. A name may not also be a `[risk.underlying]` table.
+- [Risk model](../explanation/risk-model.md#factor-exposure) has the check, the window and how inverse and option loadings follow the market.
+
+<!-- BEGIN config-keys factors.* -->
+| Key | Type | Required | Meaning |
+|---|---|---|---|
+| `max_net` | any |  | refuse an order that would take this factor's net exposure, open orders in the order's direction included, further past this; factor units, decimal (default 0: tracked, no limit) |
+| `unit` | string |  | "venue:SYMBOL": the factor's unit is one contract of that instrument, which loads 1; others load it through [[instruments]] loadings or ctx.set_loading (default: the factor is the base asset of its name, which every instrument of that base loads) |
+| `options` | string |  | how options on this base asset load it: "venue_delta" (the venue's delta times the multiplier, on every option ticker), "venue_vega", or "none" (default) |
+| `window_ms` | integer |  | local market-maker protection: fills that move the net more than max_change within this window hold the side that adds more, on every instrument that loads the factor (default 0: off) |
+| `max_change` | any |  | the net change from fills within window_ms that trips the hold; factor units, decimal |
+| `hold_ms` | integer |  | how long a tripped window holds the adding side (default 500) |
 <!-- END config-keys -->
 
 ## `[[windows]]`

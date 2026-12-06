@@ -209,6 +209,16 @@ static_assert(std::same_as<decltype(lvalue<Ctx>().hazard(0U)), HazardView>);
 static_assert(std::same_as<decltype(lvalue<Ctx>().hazard_add(0U, Side::Buy, 1.0)), void>);
 // [end:venue_state]
 
+// [start:factors]
+static_assert(std::same_as<decltype(lvalue<Ctx>().factor(std::string_view{})), FactorId>);
+static_assert(std::same_as<decltype(lvalue<Ctx>().factor_count()), std::size_t>);
+static_assert(std::same_as<decltype(lvalue<Ctx>().exposure(FactorId{})), ExposureView>);
+static_assert(std::same_as<decltype(lvalue<Ctx>().loading(InstrumentId{}, FactorId{})), Ratio>);
+static_assert(
+    std::same_as<decltype(lvalue<Ctx>().set_loading(InstrumentId{}, FactorId{}, Ratio{})), bool>);
+static_assert(std::same_as<decltype(lvalue<Ctx>().add_factor(std::string_view{})), FactorId>);
+// [end:factors]
+
 // ---- the capacity price ------------------------------------------------------------------------
 
 // [start:capacity]

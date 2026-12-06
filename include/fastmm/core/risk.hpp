@@ -8,6 +8,7 @@
 #include "fastmm/core/config_macros.hpp"
 #include "fastmm/core/containers/fixed_array.hpp"
 #include "fastmm/core/enums.hpp"
+#include "fastmm/core/exposure.hpp"
 #include "fastmm/core/fixed_point.hpp"
 #include "fastmm/core/fx.hpp"
 #include "fastmm/core/instrument.hpp"
@@ -15,7 +16,6 @@
 #include "fastmm/core/position.hpp"
 #include "fastmm/core/risk_limits.hpp"
 #include "fastmm/core/time.hpp"
-#include "fastmm/core/underlying.hpp"
 
 #include <algorithm>
 #include <array>
@@ -107,17 +107,6 @@ struct OrderIntent {
   TimeInForce tif = TimeInForce::Gtc;  // Ioc / Fok never rest (the feed-lag gate lets them pass)
 };
 
-// The order's underlying ([risk.underlying]) as RiskEngine::underlying_inputs measures it, base
-// units (raw Qty): the position now and the leaves of the open orders on the order's side, over
-// every instrument of the underlying. `limited` false: the order's instrument has no limit to
-// check.
-struct UnderlyingInputs {
-  std::int64_t net = 0;
-  std::int64_t open = 0;
-  bool limited = false;
-  bool known = true;  // false: an inverse contract that counts has no current mark
-};
-
 // Dynamic inputs the engine gathers for one check.
 struct RiskInputs {
   Timestamp now;
@@ -129,7 +118,6 @@ struct RiskInputs {
   std::uint32_t open_orders = 0;  // open orders on the instrument
   Price best_own_opposite{};      // best price of our own resting orders on the other side
   bool feed_lagged = false;       // the venue's feed-lag gate holds (VenueHealth::gated)
-  UnderlyingInputs underlying{};  // [risk.underlying]; the engine fills it when underlying_on()
   // [risk] check_balance: the account's balance on the venue does not cover the order
   // (BalanceBook::covers); the engine sets it once a venue has reported balances.
   bool balance_short = false;
@@ -256,108 +244,17 @@ class RiskEngine {
       fx_valid_[c] = false;
     }
   }
-  // ---- net position per underlying ([risk.underlying], core/underlying.hpp) -------------------
-  // Positions and open orders are converted to base units, an inverse contract's at its current
-  // mark: the last mid of a valid book, not older than stale_md when that is set. Without one, an
-  // order on the underlying is refused (UnderlyingMarkUnknown) while its limit is set; a flatten,
-  // which passes no position, is not checked.
-  void set_underlying(const UnderlyingPlan& plan) noexcept {
-    und_count_ = plan.count;
-    for (std::size_t i = 0; i < und_of_.size() && i < plan.of.size(); ++i) {
-      und_of_[i] = plan.of[i];
-      und_members_[i] = plan.members[i];
-    }
-    und_begin_ = plan.begin;
-    for (std::size_t u = 0; u < kMaxUnderlyings; ++u) und_max_[u] = plan.max_net[u].raw;
+  // ---- exposure per factor ([factors], [risk.underlying], core/exposure.hpp) -----------------
+  // The session's ledger: an order on an instrument with a loading on a limited factor is checked
+  // against the factor's net and open orders (ExposureLedger::check). Call exposure_changed()
+  // after a factor's limit changes.
+  void set_exposure(const ExposureLedger* e) noexcept {
+    exposure_ = e;
     update_flags();
   }
-  // A new underlying at the next index, with no instrument yet ([risk.underlying."*"]: the
-  // plan's place() made it). Its index, or -1 when every one is taken.
-  int add_underlying(Qty max_net) noexcept {
-    if (und_count_ >= kMaxUnderlyings || max_net.raw < 0) return -1;
-    const std::size_t u = und_count_++;
-    und_max_[u] = max_net.raw;
-    und_begin_[u + 1] = und_begin_[u];
-    update_flags();
-    return static_cast<int>(u);
-  }
-  // An instrument listed while the session runs counts towards underlying `u` from now on.
-  bool add_underlying_member(InstrumentId id, std::size_t u) noexcept {
-    return fastmm::add_underlying_member(und_of_, und_members_, und_begin_, und_count_, id, u);
-  }
-  // A new limit for underlying `u` (0 lifts it). Returns false for an index the plan does not have.
-  bool set_underlying_limit(std::size_t u, Qty max_net) noexcept {
-    if (u >= und_count_ || max_net.raw < 0) return false;
-    und_max_[u] = max_net.raw;
-    update_flags();
-    return true;
-  }
-  [[nodiscard]] Qty underlying_limit(std::size_t u) const noexcept {
-    return Qty::from_raw(u < kMaxUnderlyings ? und_max_[u] : 0);
-  }
-  // Some underlying has a limit: the engine gathers UnderlyingInputs for its orders.
-  [[nodiscard]] bool underlying_on() const noexcept { return und_on_; }
-  // The mark an inverse contract is converted at, or zero when it has no current one.
-  [[nodiscard]] Price underlying_mark(InstrumentId id, Timestamp now) const noexcept {
-    if (id.value >= md_.size()) return {};
-    const MdState& md = md_[id.value];
-    if (!md.mid.is_positive()) return {};
-    if (limits_.stale_md.ns > 0 && (!md.book_ts.valid() || now - md.book_ts > limits_.stale_md))
-      return {};
-    return md.mid;
-  }
-  // The net position of underlying `u` in base units (raw); false when an inverse contract with a
-  // position has no current mark. `position_of(id)` is the instrument's position in contracts.
-  template <class PositionOf>
-  bool underlying_net(std::size_t u,
-                      const InstrumentTable& insts,
-                      Timestamp now,
-                      PositionOf&& position_of,
-                      std::int64_t& net) const noexcept {
-    net = 0;
-    bool known = true;
-    if (u >= und_count_) return false;
-    for (std::size_t k = und_begin_[u]; k < und_begin_[u + 1]; ++k) {
-      const InstrumentId j = und_members_[k];
-      std::int64_t b = 0;
-      if (to_base_units(insts.get(j), position_of(j).raw, underlying_mark(j, now), b)) {
-        net += b;
-      } else {
-        known = false;
-      }
-    }
-    return known;
-  }
-  // What check_new/check_replace need for an order on `id` of side `side`: the underlying's
-  // position now and its open orders on that side, over every instrument of the underlying.
-  // `position_of(id)` and `open_of(id)`: an instrument's position and same-side leaves, contracts.
-  template <class PositionOf, class OpenOf>
-  [[nodiscard]] UnderlyingInputs underlying_inputs(InstrumentId id,
-                                                   const InstrumentTable& insts,
-                                                   Timestamp now,
-                                                   PositionOf&& position_of,
-                                                   OpenOf&& open_of) const noexcept {
-    UnderlyingInputs r;
-    if (id.value >= md_.size() || und_of_[id.value] == 0) return r;
-    const std::size_t u = und_of_[id.value] - 1U;
-    if (und_max_[u] <= 0) return r;
-    r.limited = true;
-    for (std::size_t k = und_begin_[u]; k < und_begin_[u + 1]; ++k) {
-      const InstrumentId j = und_members_[k];
-      const Instrument& inst = insts.get(j);
-      const Price mark = underlying_mark(j, now);
-      std::int64_t p = 0;
-      std::int64_t o = 0;
-      if (!to_base_units(inst, position_of(j).raw, mark, p) ||
-          !to_base_units(inst, open_of(j).raw, mark, o)) {
-        r.known = false;
-        return r;
-      }
-      r.net += p;
-      r.open += o;
-    }
-    return r;
-  }
+  void exposure_changed() noexcept { update_flags(); }
+  // Some factor has a limit: orders go through the ledger's check.
+  [[nodiscard]] bool factors_on() const noexcept { return factor_on_; }
 
   // The FX source of currency `c` has a valid book now (its mid came through on_book) or not.
   void on_fx_book(std::size_t c, bool valid) noexcept {
@@ -454,23 +351,13 @@ class RiskEngine {
     }
     if (limits_.max_loss.is_positive())
       h.loss_budget = Notional::from_raw(limits_.max_loss.raw + net_pnl.raw);
-    if (buy.underlying.limited && inst.id.value < md_.size()) {
-      const std::int64_t m = und_max_[und_of_[inst.id.value] - 1U];
-      const Price mark = underlying_mark(inst.id, buy.now);
-      // The same arithmetic as max_position, in base units, then back to contracts.
-      const auto room = [&](const UnderlyingInputs& u, bool is_buy) {
-        if (!u.known || (inst.inverse() && !mark.is_positive())) return Qty{};
-        const std::int64_t q = is_buy ? u.net : -u.net;
-        std::int64_t r = m - q - u.open;
-        if (q < 0) r = std::max(r, -2 * q - u.open);
-        if (r <= 0) return Qty{};
-        const Int128 c = inst.inverse()
-                             ? static_cast<Int128>(r) * mark.raw / inst.contract_multiplier.raw
-                             : static_cast<Int128>(r) * kFixedScale / inst.contract_multiplier.raw;
-        return lot_floor(inst, static_cast<std::int64_t>(c));
+    if (factor_on_ && buy.position != nullptr) {
+      const auto room = [&](Side side) {
+        const std::int64_t r = exposure_->room(inst.id, side);
+        return r == Qty::max().raw ? Qty::max() : lot_floor(inst, r);
       };
-      h.underlying_buy_qty = room(buy.underlying, true);
-      h.underlying_sell_qty = room(sell.underlying, false);
+      h.underlying_buy_qty = room(Side::Buy);
+      h.underlying_sell_qty = room(Side::Sell);
     }
     return h;
   }
@@ -517,11 +404,11 @@ class RiskEngine {
     return r;
   }
 
-  RejectReason evaluate(const OrderIntent& o,
-                        const Instrument& inst,
-                        const RiskInputs& in,
-                        Qty exclude_open,
-                        bool count_order) noexcept {
+  FASTMM_NOINLINE RejectReason evaluate(const OrderIntent& o,
+                                        const Instrument& inst,
+                                        const RiskInputs& in,
+                                        Qty exclude_open,
+                                        bool count_order) noexcept {
     const std::uint32_t kill = kill_.load(std::memory_order_acquire);
     if (FASTMM_UNLIKELY((kill & 1U) != 0) && !in.flatten) return RejectReason::KillSwitch;
     if (FASTMM_UNLIKELY((kill & venue_bit(o.venue)) != 0)) return RejectReason::VenueKilled;
@@ -604,19 +491,12 @@ class RiskEngine {
         }
       }
     }
-    // Net position per underlying: worst case in the order's direction, as max_position, over every
-    // instrument of the underlying. The engine fills the inputs only for an order on a limited
-    // underlying: without one this is one branch.
-    if (FASTMM_UNLIKELY(in.underlying.limited) && in.position != nullptr) {
-      if (!in.underlying.known) return RejectReason::UnderlyingMarkUnknown;
-      std::int64_t add = 0;
-      if (!to_base_units(
-              inst, o.qty.raw - exclude_open.raw, underlying_mark(o.instrument, in.now), add))
-        return RejectReason::UnderlyingMarkUnknown;
-      const std::int64_t dir = sign(o.side);
-      const std::int64_t worst = in.underlying.net + dir * (in.underlying.open + add);
-      if (underlying_exceeds(und_max_[und_of_[o.instrument.value] - 1U], in.underlying.net, worst))
-        return RejectReason::MaxUnderlyingNet;
+    // Net exposure per factor: worst case in the order's direction, as max_position, over every
+    // instrument that loads the factor (core/exposure.hpp). Without a limited factor this is one
+    // branch; a flatten, which passes no position, is not checked.
+    if (FASTMM_UNLIKELY(factor_on_) && in.position != nullptr) {
+      const RejectReason r = factor_check(o.instrument, o.side, o.qty.raw - exclude_open.raw);
+      if (r != RejectReason::None) return r;
     }
     if (count_order && limits_.max_open_orders > 0 && in.open_orders >= limits_.max_open_orders) {
       return RejectReason::MaxOpenOrders;
@@ -650,8 +530,7 @@ class RiskEngine {
     fx_gate_ = fx_on_ && limits_.reads_totals();
     portfolio_ = fx_gate_ || limits_.max_gross_notional.is_positive() ||
                  limits_.max_net_notional.is_positive();
-    und_on_ = false;
-    for (std::size_t u = 0; u < und_count_; ++u) und_on_ = und_on_ || und_max_[u] > 0;
+    factor_on_ = exposure_ != nullptr && exposure_->limited();
   }
   // Would a `side` order at `px` trade against our own resting order at `own_opposite`?
   static constexpr bool at_or_better_cross(Side side, Price px, Price own_opposite) noexcept {
@@ -682,16 +561,17 @@ class RiskEngine {
   bool fx_gate_ = false;    // fx_on_ and a limit that reads the totals
   bool fx_on_ = false;
   Duration fx_stale_{};  // [accounting] stale_fx_ms
-  bool und_on_ = false;  // [risk.underlying]: some underlying has a limit
+  // Out of line, so evaluate() stays the size it is without factors.
+  FASTMM_NOINLINE RejectReason factor_check(InstrumentId id,
+                                            Side side,
+                                            std::int64_t qty) const noexcept {
+    return exposure_->check(id, side, qty);
+  }
+  bool factor_on_ = false;  // a factor of exposure_ has a limit
   std::array<bool, kMaxCurrencies> fx_valid_{};
   std::array<FxSource, kMaxCurrencies> fx_src_{};
   FixedArray<std::uint8_t> fx_ccy_{max_instruments()};
-  // [risk.underlying], after the rest for the same reason (und_on_ sits with the flags above).
-  std::uint8_t und_count_ = 0;
-  std::array<std::int64_t, kMaxUnderlyings> und_max_{};  // raw base units; 0: no limit
-  FixedArray<std::uint8_t> und_of_{max_instruments()};   // 1 + underlying index; 0: none
-  FixedArray<InstrumentId> und_members_{max_instruments()};
-  std::array<std::uint32_t, kMaxUnderlyings + 1> und_begin_{};
+  const ExposureLedger* exposure_ = nullptr;
 };
 
 }  // namespace fastmm

@@ -13,6 +13,7 @@
 #include "fastmm/core/account_pool.hpp"
 #include "fastmm/core/balance_book.hpp"
 #include "fastmm/core/enums.hpp"
+#include "fastmm/core/exposure.hpp"
 #include "fastmm/core/fees.hpp"
 #include "fastmm/core/fill_cluster.hpp"
 #include "fastmm/core/fx.hpp"
@@ -336,6 +337,9 @@ struct InstrumentSection {
   std::optional<double> taker_bps;
   // A derivative's initial margin, fraction of the notional, decimal; empty: none configured.
   std::string initial_margin;
+  // [factors] loadings of this instrument: factor name -> decimal per contract
+  // (`loadings = { SOXL = "0.021" }`, core/exposure.hpp).
+  std::map<std::string, std::string> loadings;
 };
 
 struct StrategySection {
@@ -534,6 +538,9 @@ class Config {
   using LoadOptions = ConfigLoadOptions;
 
   static Config load(const std::string& path, const LoadOptions& opts = LoadOptions{});
+  // [factors] with the [[instruments]] loadings (instrument k of the configuration is
+  // InstrumentId k, as load_instruments makes them), for build_factor_plan with risk.underlying.
+  [[nodiscard]] FactorsSpec factors_spec() const;
   static Config parse(std::string_view toml,
                       const LoadOptions& opts = LoadOptions{},
                       std::string_view source_name = "<string>");
@@ -547,6 +554,9 @@ class Config {
   StrategySection strategy;
   AbSection ab;
   RiskSection risk;
+  // [factors.<name>] (core/exposure.hpp): the risk factors of the session's exposure ledger, by
+  // name ("*": every base asset no other table names). [risk.underlying] adds its base assets.
+  std::map<std::string, FactorSpec> factors;
   std::vector<WindowSection> windows;  // [[windows]]
   CapacitySection capacity;
   GatewaySection gateway;

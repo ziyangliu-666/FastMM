@@ -620,6 +620,7 @@ commands (one per datagram; the reply starts with ok or error)
   params [--instrument SYM]                the parameters' values, and the sequence
                                            numbers published and applied
   limits <key>=<value> ... [--force]       new risk limits (the [risk] keys, and
+                                           factor.<NAME>.max_net or its older name
                                            underlying.<BASE>.max_net); turning one
                                            off (0, false) needs --force
   ab                                       the [ab] test: its arms, the block, the end

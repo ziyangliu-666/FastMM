@@ -8,6 +8,7 @@
 #include "fastmm/core/capacity_price.hpp"
 #include "fastmm/core/config_macros.hpp"
 #include "fastmm/core/enums.hpp"
+#include "fastmm/core/exposure.hpp"
 #include "fastmm/core/fees.hpp"
 #include "fastmm/core/fill_cluster.hpp"
 #include "fastmm/core/fixed_point.hpp"
@@ -27,6 +28,7 @@
 #include "fastmm/core/time.hpp"
 #include "fastmm/core/venue_health.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <initializer_list>
 #include <optional>
@@ -72,7 +74,8 @@ class StrategyContext {
   [[nodiscard]] bool retiring(InstrumentId id) const noexcept { return e_->retiring(id); }
   // Past its expiry and retired: the id stays, ctx.admit refuses it.
   [[nodiscard]] bool gone(InstrumentId id) const noexcept { return e_->gone(id); }
-  // The instrument's group in [risk.underlying] (its base asset), -1 for none.
+  // The factor of the instrument's base asset ([factors.<BASE>] or [risk.underlying.<BASE>]) when
+  // it loads it, as a factor index; -1 for none.
   [[nodiscard]] int underlying(InstrumentId id) const noexcept { return e_->underlying_of(id); }
 
   // ---- market data --------------------------------------------------------------------------
@@ -297,6 +300,26 @@ class StrategyContext {
   [[nodiscard]] RiskHeadroom risk_headroom(InstrumentId id) const noexcept {
     return e_->risk_headroom(id);
   }
+  // The exposure ledger ([factors], core/exposure.hpp). factor: the factor of that name
+  // (case-insensitive), invalid for none. exposure: its net, the open orders' worst case each way,
+  // its limit and its window, in factor units. loading: what one contract of `id` carries there.
+  // set_loading: `k` per contract of `id` from now on, 0 to remove it; false when the factor does
+  // not exist or the instrument has ExposureLedger::kSlots loadings already. A loading set here
+  // replaces one that followed the mark or the option ticker. add_factor: a factor with no limit
+  // (the one of that name if it exists), for on_start.
+  [[nodiscard]] FactorId factor(std::string_view name) const noexcept { return e_->factor(name); }
+  [[nodiscard]] std::size_t factor_count() const noexcept { return e_->factor_count(); }
+  [[nodiscard]] std::string_view factor_name(FactorId f) const noexcept {
+    return e_->factor_name(f);
+  }
+  [[nodiscard]] ExposureView exposure(FactorId f) const noexcept { return e_->exposure(f); }
+  [[nodiscard]] Ratio loading(InstrumentId id, FactorId f) const noexcept {
+    return e_->loading(id, f);
+  }
+  bool set_loading(InstrumentId id, FactorId f, Ratio k) noexcept {
+    return e_->set_loading(id, f, k);
+  }
+  FactorId add_factor(std::string_view name) noexcept { return e_->add_factor(name); }
   // Feed lag and order round trip of a venue (core/venue_health.hpp), and whether the feed-lag
   // gate ([risk] max_feed_lag_ms) holds it now.
   [[nodiscard]] VenueHealthView venue_health(VenueId v) const noexcept {

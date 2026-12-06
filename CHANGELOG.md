@@ -94,6 +94,12 @@ All notable changes are recorded here (Keep a Changelog format).
 - apps: `fastmm-ctl journal` answers the path of the journal a session writes.
 - core: `JournalReader::set_pull` reads past the end of what is mapped; `IEngineRunner::snapshot_strategy_state`.
 - live: `LiveStrategy::make_replay` builds a strategy's runner on a replay.
+- core: `[factors]` tables and `[[instruments]] loadings` keep a net exposure per risk factor, updated on every fill and order change.
+- core: a factor's `max_net` refuses an order on any instrument that loads it, beta and negative loadings included.
+- core: `options = "venue_delta"` or `"venue_vega"` loads options by the venue's greeks times the multiplier.
+- core: a factor's `window_ms`/`max_change` holds the side that adds on every member for `hold_ms` once fills move it too far.
+- core: `ctx.factor`, `exposure`, `loading`, `set_loading` and `add_factor` read and change the ledger from a strategy.
+- apps: `fastmm-ctl limits factor.<NAME>.max_net=...` sets a factor's limit; `underlying.<BASE>.max_net` still works.
 
 ### Changed
 - core: a pool holds up to 31 accounts, not 8; the per-account tables are as wide as the widest pool.
@@ -106,6 +112,9 @@ All notable changes are recorded here (Keep a Changelog format).
 - core: `journal_retention_days` covers `.fmj.zst` and runs every minute in `fastmm-live`, not only at start.
 - core: the OMS keeps an `OrderTrail` per order, open or recently terminal; `request_cancel` takes the send time.
 - deps: zstd 1.5.7, built from source as `fastmm_zstd`.
+- core: `[risk.underlying.<BASE>]` is a base-asset factor of the exposure ledger; `RiskInputs::underlying` and `RiskEngine::set_underlying` are gone.
+- core: an inverse contract's base exposure uses its last mid, not refused once the book is older than `stale_md_ms`.
+- store: the limit history keys a factor change `factor.<NAME>.max_net` (was `underlying.<BASE>.max_net`).
 
 ### Fixed
 - core: a timer beyond the wheel's horizon fires at the poll that reaches its expiry, not the next.

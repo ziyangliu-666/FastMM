@@ -503,6 +503,7 @@ BacktestConfig BacktestConfig::from_config(const Config& cfg) {
   b.engine.hazard = hazard_config(cfg, b.instruments, b.venue_names);
   b.engine.windows = window_config(cfg, b.instruments, b.venue_names);
   b.underlying = cfg.risk.underlying;
+  b.factors = cfg.factors_spec();
   defer_universe(cfg, b);
   if (b.listed_at_start != 0) {
     // What the engine starts with; a listed instrument joins its underlying as it is listed.
@@ -510,9 +511,9 @@ BacktestConfig BacktestConfig::from_config(const Config& cfg) {
     for (const Instrument& i : b.instruments) {
       if (i.id.value < b.listed_at_start) static_cast<void>(start.add(i));
     }
-    b.engine.underlying = b.underlying_plan(start);
+    b.engine.factors = b.factor_plan(start);
   } else {
-    b.engine.underlying = b.underlying_plan(b.instruments);
+    b.engine.factors = b.factor_plan(b.instruments);
   }
   b.set_seed(static_cast<std::uint64_t>(bt.get_int("seed", sm.get_int("seed", 1))));
   b.source = bt.get_string("source", "");
@@ -683,10 +684,11 @@ FxPlan BacktestConfig::fx_plan(const InstrumentTable& table) {
   return *plan;
 }
 
-UnderlyingPlan BacktestConfig::underlying_plan(const InstrumentTable& table) const {
-  auto plan = build_underlying_plan(table, underlying, "risk");
+FactorPlan BacktestConfig::factor_plan(const InstrumentTable& table) const {
+  if (!factors_configured()) return {};
+  auto plan = build_factor_plan(table, factors, underlying);
   if (!plan) throw ConfigError(plan.error());
-  return *plan;
+  return std::move(*plan);
 }
 
 void BacktestConfig::set_market_bps(double spread_bps, double mid_step_bps, double depth_bps) {

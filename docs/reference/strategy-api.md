@@ -153,7 +153,7 @@ The strategy moves its own instruments between tiers. `ctx.max_instruments()` is
 | `ctx.admit(id, tier)` | moves it to `tier`, as `universe tier` does. A retire in progress ends. False for an id not in the table and for one expiring or gone |
 | `ctx.retire(id)` | reduce-only holds it, and its working orders that add to the position are cancelled (both sides when flat). Orders that reduce the position still go, whatever the tier. False for an id not in the table or gone |
 | `ctx.retiring(id)`, `ctx.gone(id)` | a retire runs; the instrument is past its expiry and retired |
-| `ctx.underlying(id)` | its `[risk.underlying]` group, -1 for none |
+| `ctx.underlying(id)` | the factor of its base asset (`[factors]`, `[risk.underlying]`) as an index, -1 for none |
 
 A retire ends once the instrument has no order open and no position left to trade (none, or less than the venue's minimum). Its tier is then `Known` and `on_instrument` runs with `Kind::Retired`, `e.from` the tier it had. The engine looks every 250 ms and after the event that asked, so `Retired` always arrives in a hook of its own, never inside the `retire` call. An order resting when the position reaches zero adds from then on and is cancelled at the next look. The engine does not trade the position away itself: the strategy quotes the side that reduces (`ctx.reduce_only(id)` is true), or the operator runs `fastmm-ctl flatten --instrument SYM`.
 
@@ -386,7 +386,7 @@ static_assert(std::same_as<decltype(lvalue<Ctx>().hazard_add(0U, Side::Buy, 1.0)
 | `open_orders` | `max_open_orders` on the instrument |
 | `max_order_qty`, `max_order_notional` | the per-order limits |
 | `buy_qty`, `sell_qty` | `max_position`, with that side's open orders counted, rounded down to the lot |
-| `underlying_buy_qty`, `underlying_sell_qty` | `[risk.underlying]` `max_net` over the underlying's instruments, in this instrument's contracts; 0 while an inverse contract of it has no mark |
+| `underlying_buy_qty`, `underlying_sell_qty` | the tightest `max_net` of the factors the instrument loads ([Factor exposure](#factor-exposure)), in its contracts; 0 while a loading of one of them is unknown |
 | `gross_notional` | the gross notional cap |
 | `net_buy_notional`, `net_sell_notional` | the net exposure an order may open |
 | `exposure_buy_notional`, `exposure_sell_notional` | those caps as one order's notional here, in the settlement currency; see below |
@@ -425,6 +425,32 @@ All fields are zero before the first sample. `venue_health` costs one lookup; `r
 | `engagements[0]`, `engagements[1]` | times the score reached the threshold on a side that was not held |
 | `held_fills[0]`, `held_fills[1]` | quote fills that arrived on a held side |
 | `held_notional[0]`, `held_notional[1]` | their notional |
+
+### Factor exposure
+
+<!-- snippet: tests/docs/strategy_api_doc_test.cpp#factors -->
+```cpp
+static_assert(std::same_as<decltype(lvalue<Ctx>().factor(std::string_view{})), FactorId>);
+static_assert(std::same_as<decltype(lvalue<Ctx>().factor_count()), std::size_t>);
+static_assert(std::same_as<decltype(lvalue<Ctx>().exposure(FactorId{})), ExposureView>);
+static_assert(std::same_as<decltype(lvalue<Ctx>().loading(InstrumentId{}, FactorId{})), Ratio>);
+static_assert(
+    std::same_as<decltype(lvalue<Ctx>().set_loading(InstrumentId{}, FactorId{}, Ratio{})), bool>);
+static_assert(std::same_as<decltype(lvalue<Ctx>().add_factor(std::string_view{})), FactorId>);
+```
+
+The engine keeps the net exposure of each [factor](../explanation/risk-model.md#factor-exposure) as fills and order changes happen; reading it costs one lookup.
+
+| Method | Returns |
+|---|---|
+| `factor(name)` | the factor of that name, case ignored; invalid for none |
+| `factor_count()`, `factor_name(f)` | the session's factors, from 0 |
+| `exposure(f)` | `ExposureView`: `net`, `open_long`, `open_short` (the working orders' worst case each way), `max_net`, `window_change`, `held` (+1 while the window holds the side that adds long, -1 short), `known` |
+| `loading(id, f)` | what one contract of `id` adds to `f`, 0 for none |
+| `set_loading(id, f, k)` | false for a factor that does not exist or a fifth loading; 0 removes one. The sums move at once |
+| `add_factor(name)` | a factor with no limit, or the one of that name; the session's limits stay with the configuration |
+
+A loading set here replaces one that followed an inverse contract's mark or an option's delta.
 
 | `OrderBudget` field | Meaning |
 |---|---|

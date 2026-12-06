@@ -98,7 +98,7 @@ Every order passes the gateway on its way to the venue. These checks run in orde
 | new orders and replaces of every strategy together, per venue; cancels always go | `orders_per_sec`, `burst` | `GatewayRateLimit` |
 | the currency's rate source is fresh | `[accounting]` | `GatewayFxRateUnknown` |
 
-An inverse contract counts at the mid of the gateway's own book. While one with a position or working orders has no book newer than `[risk] stale_md_ms`, orders on that underlying are refused. `check_balance` stays off for a venue until it reports balances. Each strategy's own `[risk]` still applies to it ([Risk model](../../explanation/risk-model.md#net-position-per-underlying)).
+An inverse contract counts at the mid of the gateway's own book. While one with a position or working orders has no book newer than `[risk] stale_md_ms`, orders on that underlying are refused. `check_balance` stays off for a venue until it reports balances. Each strategy's own `[risk]` still applies to it ([Risk model](../../explanation/risk-model.md#factor-exposure)).
 
 ## Account risk
 

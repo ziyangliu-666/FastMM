@@ -104,6 +104,6 @@ TEST_CASE("store.limits: each limits command is kept with what it changed") {
                           "2 max_loss 100 0 1",
                           "2 stp true false 1",
                           "3    0",
-                          "4 underlying.BTC.max_net 2 1.5 0",
+                          "4 factor.BTC.max_net 2 1.5 0",
                       });
 }

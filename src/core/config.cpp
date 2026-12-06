@@ -374,6 +374,76 @@ std::string underlying_key(const std::string& k) {
   return k == UnderlyingPlan::kWildcard ? "\"*\"" : k;
 }
 
+// [factors.<name>]: one table per risk factor of the exposure ledger (core/exposure.hpp).
+void parse_factors(const toml::node& node, Config& cfg) {
+  const auto* t = node.as_table();
+  if (t == nullptr)
+    fail_at(node, "[factors] must be a table of factors: [factors.BTC] max_net = \"2\"");
+  for (const auto& [k, v] : *t) {
+    const std::string name(k.str());
+    const auto* f = v.as_table();
+    if (f == nullptr)
+      fail_at(v, fmt::format("factors.{} must be a table: [factors.{}] max_net = ...", name, name));
+    validate_table(*f, "factors.*");
+    bool valid = !name.empty() && name.size() <= FactorName::kCapacity;
+    for (const char ch : name) valid = valid && ch != ':' && ch != ' ' && ch != '"' && ch != '.';
+    if (!valid && name != FactorsSpec::kWildcard)
+      fail_at(v,
+              fmt::format("[factors.{}]: the name must be 1 to {} characters, without ':', '.', "
+                          "spaces or quotes",
+                          name,
+                          FactorName::kCapacity));
+    for (const auto& [other, unused] : cfg.factors) {
+      if (same_currency(other, name))
+        fail_at(v,
+                fmt::format("[factors.{}]: {} is named already (names ignore case)", name, other));
+    }
+    for (const auto& [base, unused] : cfg.risk.underlying.max_net) {
+      if (same_currency(base, name))
+        fail_at(v,
+                fmt::format(
+                    "[factors.{}]: [risk.underlying.{}] names it already; keep one", name, base));
+    }
+    FactorSpec s;
+    const auto decimal = [&](std::string_view key, std::string& out) {
+      const toml::node* n = f->get(key);
+      if (n == nullptr) return;
+      out = stringify(*n);
+      const auto q = Qty::from_decimal(out);
+      if (!q || q->raw < 0)
+        fail_at(*n,
+                fmt::format("factors.{}.{}: '{}' is not a non-negative decimal", name, key, out));
+    };
+    decimal("max_net", s.max_net);
+    decimal("max_change", s.max_change);
+    get(*f, "unit", s.unit);
+    get(*f, "options", s.options);
+    get(*f, "window_ms", s.window_ms);
+    get(*f, "hold_ms", s.hold_ms);
+    if (!s.options.empty() && s.options != "none" && s.options != "venue_delta" &&
+        s.options != "venue_vega")
+      fail_at(*f->get("options"),
+              fmt::format("factors.{}.options must be \"none\", \"venue_delta\" or "
+                          "\"venue_vega\"",
+                          name));
+    if (s.window_ms < 0 || s.hold_ms < 0)
+      fail_at(v, fmt::format("[factors.{}]: window_ms and hold_ms must not be negative", name));
+    const bool change = !s.max_change.empty() && Qty::from_decimal(s.max_change)->is_positive();
+    if ((s.window_ms > 0) != change)
+      fail_at(v, fmt::format("[factors.{}]: window_ms and max_change go together", name));
+    if (!s.unit.empty() && !s.options.empty() && s.options != "none")
+      fail_at(v,
+              fmt::format("[factors.{}]: options load a base asset's factor; a factor with a "
+                          "unit takes none",
+                          name));
+    if (name == FactorsSpec::kWildcard && !s.unit.empty())
+      fail_at(v, "[factors.\"*\"] makes a factor of every base asset: it takes no unit");
+    cfg.factors[name] = std::move(s);
+  }
+  if (cfg.factors.size() > kMaxFactors)
+    fail_at(*t, fmt::format("[factors]: at most {}", kMaxFactors));
+}
+
 // [[universe]] (core/universe.hpp): after [venues] and the pools, whose names a rule gives. A pool
 // member lists nothing of its own: its rules name the primary.
 void parse_universe(const toml::node& node, Config& cfg) {
@@ -920,6 +990,7 @@ Config Config::parse(std::string_view text, const LoadOptions& opts, std::string
                                                         "strategy",
                                                         "ab",
                                                         "risk",
+                                                        "factors",
                                                         "windows",
                                                         "capacity",
                                                         "gateway",
@@ -1284,6 +1355,21 @@ Config Config::parse(std::string_view text, const LoadOptions& opts, std::string
       get_optional(*t, "maker_bps", i.maker_bps);
       get_optional(*t, "taker_bps", i.taker_bps);
       get_decimal(*t, "initial_margin", i.initial_margin);
+      if (const toml::node* l = t->get("loadings")) {
+        const auto* lt = l->as_table();
+        if (lt == nullptr)
+          fail_at(*l, "[[instruments]] loadings must be a table: loadings = { SOXL = \"0.021\" }");
+        for (const auto& [k, v] : *lt) {
+          const std::string k_text = stringify(v);
+          if (!Ratio::from_decimal(k_text))
+            fail_at(v,
+                    fmt::format("instrument '{}' loadings.{}: '{}' is not a decimal",
+                                i.symbol,
+                                k.str(),
+                                k_text));
+          i.loadings[std::string(k.str())] = k_text;
+        }
+      }
       if (cfg.venue(i.venue) == nullptr)
         fail_at(*t->get("venue"),
                 fmt::format("instrument '{}' references unknown venue '{}'", i.symbol, i.venue));
@@ -1499,6 +1585,9 @@ Config Config::parse(std::string_view text, const LoadOptions& opts, std::string
     get(*t, "reduce_only", r.reduce_only);
     get_underlying(*t, "risk", r.underlying);
   }
+
+  // [factors.<name>] (core/exposure.hpp), after [risk], whose [risk.underlying] names count too.
+  if (const toml::node* f = doc.get("factors")) parse_factors(*f, cfg);
 
   // [[windows]]: after [venues], whose names a scope may give.
   if (const toml::node* w = doc.get("windows")) parse_windows(*w, cfg);
@@ -1876,6 +1965,15 @@ SpinMode Config::spin_mode() const {
   return engine.spin_mode == "busy" ? SpinMode::Busy : SpinMode::Adaptive;
 }
 
+FactorsSpec Config::factors_spec() const {
+  FactorsSpec s;
+  s.factors = factors;
+  for (std::size_t i = 0; i < instruments.size(); ++i) {
+    if (!instruments[i].loadings.empty()) s.loadings[i] = instruments[i].loadings;
+  }
+  return s;
+}
+
 std::string Config::redacted() const {
   std::string out;
   auto kv = [&](std::string_view k, const auto& v) {
@@ -2032,6 +2130,12 @@ std::string Config::redacted() const {
     if (i.maker_bps) kv("maker_bps", *i.maker_bps);
     if (i.taker_bps) kv("taker_bps", *i.taker_bps);
     if (!i.initial_margin.empty()) kq("initial_margin", i.initial_margin);
+    if (!i.loadings.empty()) {
+      std::string list;
+      for (const auto& [k, v] : i.loadings)
+        list += fmt::format("{}{} = \"{}\"", list.empty() ? "" : ", ", k, v);
+      kv("loadings", fmt::format("{{ {} }}", list));
+    }
   }
   for (const UniverseRule& u : universe) {
     out += "\n[[universe]]\n";
@@ -2120,6 +2224,17 @@ std::string Config::redacted() const {
   for (const auto& [k, v] : risk.underlying.max_net) {
     fmt::format_to(std::back_inserter(out), "\n[risk.underlying.{}]\n", underlying_key(k));
     kq("max_net", v);
+  }
+  for (const auto& [k, f] : factors) {
+    fmt::format_to(std::back_inserter(out), "\n[factors.{}]\n", underlying_key(k));
+    if (!f.max_net.empty()) kq("max_net", f.max_net);
+    if (!f.unit.empty()) kq("unit", f.unit);
+    if (!f.options.empty()) kq("options", f.options);
+    if (f.window_ms != 0) {
+      kv("window_ms", f.window_ms);
+      kq("max_change", f.max_change);
+      kv("hold_ms", f.hold_ms);
+    }
   }
   for (const HazardSection& g : risk.hazard) {
     out += "\n[[risk.hazard]]\n";
@@ -2496,6 +2611,11 @@ std::string Config::effective_toml() const {
       if (i.taker_bps) t.insert("taker_bps", *i.taker_bps);
       // Only when set, so a configuration without it keeps its effective text and hash.
       if (!i.initial_margin.empty()) t.insert("initial_margin", i.initial_margin);
+      if (!i.loadings.empty()) {
+        toml::table l;
+        for (const auto& [k, v] : i.loadings) l.insert(k, v);
+        t.insert("loadings", std::move(l));
+      }
       arr.push_back(std::move(t));
     }
     root.insert("instruments", std::move(arr));
@@ -2638,6 +2758,24 @@ std::string Config::effective_toml() const {
   if (risk.reduce_only) r.insert("reduce_only", true);
   if (risk.underlying.configured()) r.insert("underlying", underlying_table(risk.underlying));
   root.insert("risk", std::move(r));
+
+  // Only when present, so a configuration without it keeps its effective text and hash.
+  if (!factors.empty()) {
+    toml::table fs;
+    for (const auto& [k, f] : factors) {
+      toml::table t;
+      if (!f.max_net.empty()) t.insert("max_net", f.max_net);
+      if (!f.unit.empty()) t.insert("unit", f.unit);
+      if (!f.options.empty()) t.insert("options", f.options);
+      if (f.window_ms != 0) {
+        t.insert("window_ms", f.window_ms);
+        t.insert("max_change", f.max_change);
+        t.insert("hold_ms", f.hold_ms);
+      }
+      fs.insert(k, std::move(t));
+    }
+    root.insert("factors", std::move(fs));
+  }
 
   // Only when present, so a configuration without it keeps its effective text and hash.
   if (!windows.empty()) {

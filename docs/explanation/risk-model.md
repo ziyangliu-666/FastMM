@@ -155,23 +155,29 @@ The conversion fails closed:
 - A currency whose rate was never known counts as zero. Nothing can trade in it before then, so only a restored or reconciled position can sit there.
 - With neither `max_loss` nor an exposure cap set, the rate refuses nothing and only feeds the reports.
 
-## Net position per underlying
+## Factor exposure
 
-`[risk.underlying.<BASE>] max_net` limits the net position in one base asset across every instrument with that `base`, on every venue ([Configuration](../reference/configuration.md#riskunderlying)). Long 0.3 BTC on Binance USD-M and short 0.3 BTC on Bybit is 0 BTC. The unit is the base asset, so the limit needs no price and no `[accounting]`.
+A factor is a risk the session holds through several instruments: a base asset traded on several venues, an index that single stocks move with, the delta of an option book. Each instrument carries up to four loadings, the factor units one contract adds, and the engine keeps per factor the net exposure, `sum(position * loading)`, and the worst case of the working orders in each direction. Fills and order changes update those sums by the difference they make, so a check reads one row and never walks the table ([Configuration](../reference/configuration.md#factors)).
 
-| Instrument | Counts as | Example |
+`[risk.underlying.<BASE>]` is the factor named after a base asset, with these loadings:
+
+| Instrument | Loads | Example |
 |---|---|---|
-| Spot or linear contract | `qty * contract_multiplier` | 30 OKX `BTC-USDT-SWAP` of 0.01 BTC = 0.3 BTC |
-| Inverse contract | `qty * multiplier / mark` | 150 contracts of 100 USD = 0.3 BTC at 50,000 USD, 0.375 BTC at 40,000 USD |
-| Option | not counted, not checked | its exposure is a delta, which needs a pricing model |
+| Spot or linear contract | `contract_multiplier` | 30 OKX `BTC-USDT-SWAP` of 0.01 BTC = 0.3 BTC |
+| Inverse contract | `multiplier / mark` | 150 contracts of 100 USD = 0.3 BTC at 50,000 USD, 0.375 BTC at 40,000 USD |
+| Option | nothing, or the venue's delta (`options = "venue_delta"`) | 10 calls at delta 0.4 = 4 BTC |
 
-The check is the underlying's version of `max_position`. It adds the position now, the open orders on the order's side across the underlying's instruments, and the order. The order is refused when that would pass `max_net` and be further from zero than now; an order towards zero always passes, even over the limit.
+Long 0.3 BTC on Binance USD-M and short 0.3 BTC on Bybit is 0 BTC. A `[factors]` table adds factors of any kind: a unit instrument that loads 1 and the loadings each other instrument gives, as a beta to an index.
 
-The mark is the instrument's last valid mid, no older than `stale_md_ms` when that is set. An inverse contract with a position or open orders and no such mark refuses every order on its underlying (`UnderlyingMarkUnknown`) until the book returns. A flatten is not checked.
+`max_net` is the factor's version of `max_position`. The check adds the net exposure, the working orders that move it the same way as the order, and the order times its loading. A buy of an instrument with a negative loading moves the factor short. The order is refused (`MaxUnderlyingNet`) when that would pass `max_net` and be further from zero than now; an order towards zero always passes, even over the limit. A flatten is not checked.
 
-The check does not count balances or margin held in the base coin, or positions outside the session. A `[risk.underlying]` section for a base that only options have is a configuration error. Behind `fastmm-gateway`, `[gateway.underlying]` holds the account's net over every strategy ([Run behind a gateway](../how-to/operations/run-behind-a-gateway.md#account-guards)).
+An inverse loading follows the instrument's mid, moving when the mid moves a basis point or more. Before its first mid the loading is unknown: an order on that instrument is refused (`UnderlyingMarkUnknown`), and once it holds a position or working orders so is every order on the factor. A loading from the venue's delta follows each option ticker the same way.
 
-`fastmm-ctl limits underlying.BTC.max_net=...` changes a limit at run time, for an underlying the configuration names; `max_net = 0` names one without a limit.
+`window_ms` and `max_change` add a protection of the market maker's own. When fills move a factor's net by more than `max_change` within `window_ms`, the side that adds to that move is held on every instrument that loads the factor for `hold_ms`: its quotes are cancelled and set_quotes places none there until the hold ends, when the strategy's last quotes go back. Direct orders and the other side are not touched.
+
+The check does not count balances or margin held in the base coin, or positions outside the session. Behind `fastmm-gateway`, `[gateway.underlying]` holds the account's net over every strategy ([Run behind a gateway](../how-to/operations/run-behind-a-gateway.md#account-guards)).
+
+`fastmm-ctl limits factor.BTC.max_net=...` changes a limit at run time; `max_net = 0` names a factor without a limit. `underlying.BTC.max_net` is the same key.
 
 ## Inverse contracts
 
@@ -195,7 +201,7 @@ The mark sets the unrealised PnL, the net PnL `max_loss` measures and the exposu
 
 Spot and other instruments without marks are valued at the mid. `mark = "mid"` values every position at its mid.
 
-The price collar, the fat-finger check, `[risk.underlying]` and the FX rates use the mid in either mode. The decision runs on the engine clock, which the journal records, so a replay values and trips at the same events. `fastmm-gateway` follows the same setting, so its `max_loss` and caps see the strategies' values.
+The price collar, the fat-finger check, inverse loadings and the FX rates use the mid in either mode. The decision runs on the engine clock, which the journal records, so a replay values and trips at the same events. `fastmm-gateway` follows the same setting, so its `max_loss` and caps see the strategies' values.
 
 ## The kill switch
 

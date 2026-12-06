@@ -557,7 +557,10 @@ class SqliteBackend final : public Backend {
         };
     std::size_t rows = 0;
     if (r.kind == LimitsRecord::kUnderlying) {
-      row("underlying." + std::string(r.underlying.view()) + ".max_net",
+      // A factor's limit ([factors], [risk.underlying]); records from before the whole name was
+      // kept have only the first 8 characters.
+      const std::string_view name = r.factor.empty() ? r.underlying.view() : r.factor.view();
+      row("factor." + std::string(name) + ".max_net",
           decimal(r.underlying_before),
           decimal(r.underlying_after));
       return;

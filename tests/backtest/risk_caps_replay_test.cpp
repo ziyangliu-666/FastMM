@@ -71,6 +71,6 @@ TEST_CASE("backtest.replay: max_net_notional refusals replay from the journal's 
 
 TEST_CASE("backtest.replay: [risk.underlying] refusals replay from the journal's configuration") {
   const BacktestConfig cfg = config_with("", "[risk.underlying.BTC]\nmax_net = \"0.003\"\n");
-  REQUIRE(cfg.engine.underlying.active());
+  REQUIRE(cfg.engine.factors.active());
   check_cap_replays(cfg, "caps_underlying.fmj", "underlying");
 }

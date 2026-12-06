@@ -195,7 +195,7 @@ void build_replay(JournalReader& reader,
     BacktestConfig c = cfg;
     deps.engine.fx = c.fx_plan(instruments);
   }
-  if (cfg.underlying.configured()) deps.engine.underlying = cfg.underlying_plan(instruments);
+  if (cfg.factors_configured()) deps.engine.factors = cfg.factor_plan(instruments);
   // Recorded by an engine that replaced quotes only if every venue it traded could.
   if (reader.has_session() && (header.header_flags & kHeaderReplacePerVenue) == 0)
     deps.engine.quotes.replace_all_venues = true;
