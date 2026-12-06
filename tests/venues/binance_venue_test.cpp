@@ -77,6 +77,8 @@ struct Harness {
   std::atomic<std::uint64_t> depth_last_update_id{100};  // the snapshot's lastUpdateId
   std::atomic<int> cancel_all_ok{0};
   std::atomic<int> cancel_all_bad{0};
+  // DELETE openOrders names fm000100000001 as cancelled (0.0004 of it filled) instead of nothing.
+  std::atomic<bool> cancel_all_names{false};
   std::atomic<bool> hold_place{false};      // order.place gets no answer (still in flight)
   std::atomic<bool> cancel_unknown{false};  // order.cancel answers -2011 "Unknown order sent."
   std::atomic<bool> hold_trades{false};     // GET myTrades answers only once released (3 s at most)
@@ -144,7 +146,11 @@ struct Harness {
       const bool ok = r.header("X-MBX-APIKEY") == kKey && signed_ok(r.query) &&
                       r.query.find("symbol=BTCUSDT") != std::string_view::npos;
       ++(ok ? cancel_all_ok : cancel_all_bad);
-      return net::HttpServerResponse::json(200, "[]");
+      if (!cancel_all_names.load()) return net::HttpServerResponse::json(200, "[]");
+      return net::HttpServerResponse::json(
+          200,
+          R"([{"symbol":"BTCUSDT","origClientOrderId":"fm000100000001","orderId":4293153,"orderListId":-1,"clientOrderId":"cx1","transactTime":1789295200200,"price":"70000.00000000","origQty":"0.00100000","executedQty":"0.00040000","cummulativeQuoteQty":"28.00000000","status":"CANCELED","timeInForce":"GTC","type":"LIMIT_MAKER","side":"BUY"},)"
+          R"({"orderListId":1929,"contingencyType":"OCO","listStatusType":"ALL_DONE","orders":[]}])");
     });
     srv.route("GET", "/api/v3/myTrades", [this](const net::HttpRequest& r) {
       ++my_trades;
@@ -671,6 +677,93 @@ TEST_CASE("binance.venue: an order still in flight is above the snapshot's water
     venue.disconnect();
     reactor.run_once(0);
   }
+  h.srv.stop();
+}
+
+TEST_CASE("binance.venue: the cancel-all on order-channel loss acks the orders it took out") {
+  // 12-05: the order channel dropped, the connector cancelled everything over REST, and the engine
+  // kept the orders for minutes (the private stream went with the channel), refusing its own new
+  // orders against them. The reply names each order: each is acked at once, with what it filled,
+  // and a snapshot follows the last reply.
+  Harness h;
+  h.cancel_all_names = true;
+  FakeVenueServer api;
+  h.serve_ws_api(api);
+  api.start();
+  InstrumentTable instruments;
+  REQUIRE(instruments.add(make_instrument("BTCUSDT", 0, "BTC", "USDT")));
+  RecordingSink md(8U << 20);
+  RecordingSink orders(1U << 20, SinkPolicy::Spin);
+  MsgRing outbound(1U << 16);
+  net::Reactor reactor;
+  SymbolTable symbols;
+  {
+    BinanceVenueConfig cfg = h.config(false);
+    cfg.ws_api_url = api.ws_base() + "/ws-api/v3";
+    cfg.cancel_on_order_channel_loss = true;
+    cfg.backoff.base_ms = 5000;  // stays down for the test
+    cfg.backoff.max_ms = 5000;
+    cfg.backoff.jitter = 0.0;
+    BinanceVenue venue(VenueId{0}, std::move(cfg));
+    REQUIRE(venue.load_reference_data(instruments));
+    REQUIRE(symbols.build(instruments));
+    venue.attach(symbols, instruments, md.sink, orders.sink, &outbound);
+    const InstrumentId ids[] = {InstrumentId{0}};
+    venue.subscribe(ids);
+    venue.connect(reactor);
+    Collected oc;
+    const auto count_state = [&](ConnState state) {
+      std::size_t n = 0;
+      for (const auto& m : oc.all) {
+        if (RecordingSink::type_of(m) == EventType::ConnectionState &&
+            RecordingSink::as<ConnectionStateMsg>(m).state == state)
+          ++n;
+      }
+      return n;
+    };
+    REQUIRE(pump_until(reactor, [&] {
+      oc.take(orders);
+      return count_state(ConnState::Live) >= 2 && oc.count(EventType::Reconcile) >= 2;
+    }));
+    OutNewOrderMsg n{};
+    init_header(n, EventType::OutNewOrder, InstrumentId{0}, VenueId{0});
+    n.cl_ord_id = decode_cl_ord_id("fm000100000001").value();
+    n.side = Side::Buy;
+    n.type = OrderType::PostOnly;
+    n.price = Price::from_decimal("70000").value();
+    n.qty = Qty::from_decimal("0.001").value();
+    REQUIRE(outbound.try_push(&n, n.hdr.len));
+    venue.on_wake();
+    REQUIRE(pump_until(reactor, [&] {
+      oc.take(orders);
+      return oc.count(EventType::OrderAck) >= 1;
+    }));
+    const std::size_t reconciles = oc.count(EventType::Reconcile);
+    const int rest_snapshots = h.rest_open_orders.load();
+
+    api.close_sessions("/ws-api/v3");
+    REQUIRE(pump_until(reactor, [&] {
+      oc.take(orders);
+      return oc.count(EventType::OrderCancelAck) == 1;
+    }));
+    CHECK(h.cancel_all_ok.load() == 1);
+    const auto* cx = oc.last<OrderCancelAckMsg>(EventType::OrderCancelAck);
+    CHECK(cx->cl_ord_id == n.cl_ord_id);
+    CHECK(cx->hdr.instrument == InstrumentId{0});
+    CHECK(cx->venue_order_id.view() == "4293153");
+    CHECK(cx->cum_qty == Qty::from_decimal("0.0004").value());
+    CHECK(cx->hdr.exch_ts.ns == 1789295200200LL * 1'000'000);
+    CHECK(venue.shadow_count() == 0);
+    // Then the open orders are read again, over REST while the channel is down.
+    REQUIRE(pump_until(reactor, [&] {
+      oc.take(orders);
+      return oc.count(EventType::Reconcile) >= reconciles + 2;
+    }));
+    CHECK(h.rest_open_orders.load() == rest_snapshots + 1);
+    venue.disconnect();
+    reactor.run_once(0);
+  }
+  api.stop();
   h.srv.stop();
 }
 

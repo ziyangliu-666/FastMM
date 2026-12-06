@@ -1469,10 +1469,12 @@ bool HyperliquidVenue::emit_fill_row(const FillRow& f) {
 
 void HyperliquidVenue::cancel_all_async() {
   if (rest_ == nullptr || !signer_.usable()) return;
+  // Every request of the cancel-all is counted; the snapshot after the last ends the orders.
   for (const std::string& dex : dexes_) {
-    static_cast<void>(info(
+    const bool queued = info(
         info_body("frontendOpenOrders", cfg_.account_address, dex),
         [this](bool ok, std::string_view body) {
+          const CancelAllAnswer answer(reconcile_);
           std::vector<OpenOrderRow> rows;
           if (!ok || !decode_open_orders(body, rows).empty()) {
             FASTMM_LOG_ERROR("{}: cancel-all could not read the open orders", cfg_.name);
@@ -1493,16 +1495,21 @@ void HyperliquidVenue::cancel_all_async() {
                 action_signer_.write_payload(a, action_signer_.next_nonce(wall_ms()), payload);
             if (n == 0) continue;
             payload.resize(n);
-            static_cast<void>(rest_->request(
+            std::weak_ptr<int> alive = alive_;
+            const bool sent = rest_->request(
                 "POST",
                 "/exchange",
                 kJsonHeaders,
                 payload,
-                [](const net::HttpResponse&) {},
-                RestLane::Orders));
+                [this, alive](const net::HttpResponse&) {
+                  if (!alive.expired()) reconcile_.cancel_all_answered();
+                },
+                RestLane::Orders);
+            if (sent) reconcile_.cancel_all_sent();
           }
         },
-        RestLane::Orders));
+        RestLane::Orders);
+    if (queued) reconcile_.cancel_all_sent();
   }
 }
 

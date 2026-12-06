@@ -84,7 +84,7 @@ The log reads `venue <id> kill switch engaged (<reason>, flags=0x2)`, then `<n> 
 ### What does not trip it
 
 - Market data lost or stale: the engine pulls that venue's quotes and requotes once the book is valid again.
-- Order channel lost: with `cancel_on_order_channel_loss = true`, the default, the connector cancels over REST, reconnects with backoff and reconciles. Repeated authentication failure ends in `VenueFatal`.
+- Order channel lost: with `cancel_on_order_channel_loss = true`, the default, the connector cancels over REST, reconnects with backoff and reconciles. The orders the cancel took out end in the engine when its replies are in: each one the reply names is acked at once (Binance Spot), and a snapshot of the open orders follows the last reply on every venue. Repeated authentication failure ends in `VenueFatal`.
 - A venue rejecting one order: counted per reason ([Troubleshooting](troubleshooting.md#orders-and-reconciliation)).
 - The [sentinel](run-a-sentinel.md)'s lease lost: the engine pulls its quotes and cancels its orders, and quotes again once the lease is granted.
 

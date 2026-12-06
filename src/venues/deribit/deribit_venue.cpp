@@ -1617,7 +1617,10 @@ void DeribitVenue::cancel_all_async() {
         auth,
         {},
         [this, alive, symbol](const net::HttpResponse& r) {
-          if (alive.expired() || r.error == net::NetError::Canceled) return;
+          if (alive.expired()) return;
+          // The reply is a count: the snapshot after the last one ends the orders.
+          reconcile_.cancel_all_answered();
+          if (r.error == net::NetError::Canceled) return;
           ++stats_.rest_requests;
           RpcEnvelope env;
           if (r.error != net::NetError::None || !decode_envelope(r.body, env) || !env.has_result) {
@@ -1631,8 +1634,11 @@ void DeribitVenue::cancel_all_async() {
           }
         },
         RestLane::Orders);
-    if (!queued)
+    if (queued) {
+      reconcile_.cancel_all_sent();
+    } else {
       FASTMM_LOG_ERROR("{}: could not queue cancel_all_by_instrument {}", cfg_.name, symbol);
+    }
   }
 }
 

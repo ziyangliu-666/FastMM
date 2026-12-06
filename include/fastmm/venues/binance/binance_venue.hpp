@@ -337,6 +337,7 @@ class BinanceVenue final : public Venue, private ReconcileHooks {
   void request_listen_key();
   void keepalive_listen_key();
   void cancel_all_async();
+  void on_cancel_all_reply(InstrumentId id, const net::HttpResponse& r);
   // ReconcileHooks: openOrders.status on the order connection, else GET /api/v3/openOrders.
   bool fetch_snapshot(std::uint64_t generation) override;
   // ReconcileHooks: account.status on the order connection, else GET /api/v3/account.

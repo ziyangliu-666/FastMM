@@ -2406,30 +2406,54 @@ void BinanceVenue::cancel_all_async() {
       continue;
     const auto target = signed_target(rr);  // made when sent
     std::weak_ptr<int> alive = alive_;
-    rest_->request(
+    const bool queued = rest_->request(
         "DELETE",
         target,
         api_headers(),
         {},
         [this, alive, id](const net::HttpResponse& r) {
-          if (alive.expired() || r.error == net::NetError::Canceled) return;
-          ++stats_.rest_requests;
-          note_rate_headers(r);
-          int code = 0;
-          std::string msg;
-          const bool nothing_open =
-              r.status == 400 && decode_rest_error(r.body, code, msg) && code == -2011;
-          if (!r.ok() && !nothing_open) {
-            ++stats_.rest_errors;
-            FASTMM_LOG_ERROR("{}: cancel-all for {} failed: status={} err={}",
-                             cfg_.name,
-                             symbols_->venue_symbol(id),
-                             r.status,
-                             net::to_string(r.error));
-          }
+          if (alive.expired()) return;
+          if (r.error != net::NetError::Canceled) on_cancel_all_reply(id, r);
+          reconcile_.cancel_all_answered();
         },
         RestLane::Orders);
+    if (queued) reconcile_.cancel_all_sent();
   }
+}
+
+// The reply names every order it took out: each is acked now, as its executionReport would have
+// been (the private stream went with the order channel).
+void BinanceVenue::on_cancel_all_reply(InstrumentId id, const net::HttpResponse& r) {
+  ++stats_.rest_requests;
+  note_rate_headers(r);
+  int code = 0;
+  std::string msg;
+  const bool nothing_open =
+      r.status == 400 && decode_rest_error(r.body, code, msg) && code == -2011;
+  if (nothing_open) return;
+  if (!r.ok()) {
+    ++stats_.rest_errors;
+    FASTMM_LOG_ERROR("{}: cancel-all for {} failed: status={} err={}",
+                     cfg_.name,
+                     symbols_->venue_symbol(id),
+                     r.status,
+                     net::to_string(r.error));
+    return;
+  }
+  const PaddedJson padded(r.body);
+  const ParseStatus st =
+      ws_api_decoder_->decode_cancel_all(padded.view(), [&](const CancelledOrderRecord& o) {
+        const auto cl = decode_cl_ord_id(o.orig_client_order_id);
+        if (!cl) return;  // not an order of this engine's: the snapshot after it deals with it
+        const OrderShadow* shadow = shadows_.find(*cl);
+        const InstrumentId inst = shadow != nullptr ? shadow->instrument : instrument_of(o.symbol);
+        if (!inst.valid()) return;
+        emit_cancel_ack(inst, *cl, o.order_id, o.executed_qty, o.transact_time_ms);
+        shadows_.erase(*cl);
+      });
+  if (st != ParseStatus::Ok)
+    FASTMM_LOG_WARN(
+        "{}: cancel-all reply for {} could not be parsed", cfg_.name, symbols_->venue_symbol(id));
 }
 
 bool BinanceVenue::cancel_all() {

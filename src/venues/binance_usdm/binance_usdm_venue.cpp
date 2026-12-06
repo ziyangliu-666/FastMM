@@ -2499,13 +2499,16 @@ void BinanceUsdmVenue::cancel_all_async() {
       continue;
     const auto target = signed_target(rr);  // made when sent
     std::weak_ptr<int> alive = alive_;
-    rest_->request(
+    // The reply names no order ({"code":200,"msg":...}): the snapshot after the last one does.
+    const bool queued = rest_->request(
         "DELETE",
         target,
         api_headers(),
         {},
         [this, alive, id](const net::HttpResponse& r) {
-          if (alive.expired() || r.error == net::NetError::Canceled) return;
+          if (alive.expired()) return;
+          reconcile_.cancel_all_answered();
+          if (r.error == net::NetError::Canceled) return;
           ++stats_.rest_requests;
           note_rate_headers(r);
           if (!r.ok()) {
@@ -2518,6 +2521,7 @@ void BinanceUsdmVenue::cancel_all_async() {
           }
         },
         RestLane::Orders);
+    if (queued) reconcile_.cancel_all_sent();
   }
 }
 

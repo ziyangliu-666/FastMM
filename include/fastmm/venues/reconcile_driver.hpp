@@ -109,6 +109,22 @@ class ReconcileHooks {
   ~ReconcileHooks() = default;
 };
 
+class ReconcileDriver;
+
+// Answers one ReconcileDriver::cancel_all_sent() request when it goes out of scope, so every way
+// out of a reply handler counts it. A handler that sends more requests of the same cancel-all
+// (read the open orders, then cancel them) counts those first, and the snapshot waits for them.
+class CancelAllAnswer {
+ public:
+  explicit CancelAllAnswer(ReconcileDriver& d) noexcept : d_(d) {}
+  CancelAllAnswer(const CancelAllAnswer&) = delete;
+  CancelAllAnswer& operator=(const CancelAllAnswer&) = delete;
+  ~CancelAllAnswer();
+
+ private:
+  ReconcileDriver& d_;
+};
+
 class ReconcileDriver {
  public:
   static constexpr std::int64_t kRetryNs = 5'000'000'000;
@@ -135,6 +151,15 @@ class ReconcileDriver {
   // The start-up sweep: a snapshot with an empty watermark. Any other request pending with it
   // turns it into an ordinary one, which finds the orders nobody holds as well.
   void sweep();
+  // A cancel-all the connector sends on its own (Venue::cancel_all's asynchronous form, on the loss
+  // of the order channel) went out as `n` requests. Once the last of them is answered, however it
+  // went, the open orders are read again (request()): an order the venue took out then ends in the
+  // engine at once, not at the next reconnect, and the engine stops working around it (self-trade
+  // checks, quote slots). A connector whose reply names the orders emits their cancel acks itself
+  // as each reply comes; the snapshot is then what covers the orders no reply named.
+  void cancel_all_sent(std::uint32_t n = 1) noexcept { cancel_all_left_ += n; }
+  void cancel_all_answered();
+  [[nodiscard]] std::uint32_t cancel_all_outstanding() const noexcept { return cancel_all_left_; }
   // The replay replay_executions() started or joined is over; `complete` when it covered
   // everything since its start.
   void replay_done(bool complete);
@@ -204,6 +229,7 @@ class ReconcileDriver {
   Want running_ = Want::None;     // the one in progress (replay or fetch)
   Want retry_want_ = Want::None;  // what the retry asks for
   std::uint64_t generation_ = 0;
+  std::uint32_t cancel_all_left_ = 0;  // cancel_all_sent() requests not answered yet
   std::int64_t fetch_started_ns_ = 0;
   std::int64_t retry_at_ns_ = 0;  // 0: none
   SentWatermark::Mark watermark_{};
@@ -225,5 +251,9 @@ class ReconcileDriver {
   std::uint64_t bal_failures_ = 0;
   std::vector<BalanceMsg> balances_;
 };
+
+inline CancelAllAnswer::~CancelAllAnswer() {
+  d_.cancel_all_answered();
+}
 
 }  // namespace fastmm::venues

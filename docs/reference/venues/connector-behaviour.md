@@ -56,7 +56,7 @@ Binance Spot and USDⓈ-M support transfers, through the master account's univer
 
 ## Dead man's switch
 
-`cancel_on_order_channel_loss` cancels over REST when the order channel drops, which needs a live process. What survives a SIGKILL, an OOM kill or a dead host is the venue's own switch.
+`cancel_on_order_channel_loss` cancels over REST when the order channel drops, which needs a live process. The private stream usually goes with the channel, so the cancel's replies tell the engine instead: an order a reply names is acked with what it filled (Binance Spot's `DELETE /api/v3/openOrders` lists them), and once the last reply is in the connector reads the open orders again (`ReconcileDriver::cancel_all_sent`, `cancel_all_answered`), which ends every order the venue no longer has. The kill switch's blocking `cancel_all()` emits nothing: it runs as the process stops. What survives a SIGKILL, an OOM kill or a dead host is the venue's own switch.
 
 | Venue | Kind | Setting | Default |
 |---|---|---|---|

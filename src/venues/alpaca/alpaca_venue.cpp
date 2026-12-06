@@ -1111,13 +1111,16 @@ void AlpacaVenue::cancel_all_async() {
   if (rest_ == nullptr || !private_on() || symbols_ == nullptr || subscribed_.empty()) return;
   std::weak_ptr<int> alive = alive_;
   const std::uint64_t gen = generation_;
-  static_cast<void>(rest_->request(
+  // Every request of the cancel-all is counted; the snapshot after the last ends the orders.
+  const bool queued = rest_->request(
       "GET",
       AlpacaOrderEncoder::open_orders_path(symbols()),
       auth_headers(false),
       {},
       [this, alive, gen](const net::HttpResponse& r) {
-        if (alive.expired() || gen != generation_) return;
+        if (alive.expired()) return;
+        const CancelAllAnswer answer(reconcile_);
+        if (gen != generation_) return;
         ++stats_.rest_requests;
         std::vector<OrderRow> rows;
         if (!r.ok() || !decode_orders(r.body, rows).empty()) {
@@ -1126,24 +1129,28 @@ void AlpacaVenue::cancel_all_async() {
           return;
         }
         for (const OrderRow& o : rows) {
-          static_cast<void>(rest_->request(
+          const bool sent = rest_->request(
               "DELETE",
               AlpacaOrderEncoder::order_path(o.id),
               auth_headers(false),
               {},
               [this, alive](const net::HttpResponse& c) {
-                if (alive.expired() || c.error == net::NetError::Canceled) return;
+                if (alive.expired()) return;
+                const CancelAllAnswer answer2(reconcile_);
+                if (c.error == net::NetError::Canceled) return;
                 ++stats_.rest_requests;
                 if (c.status >= 300 && c.status != 404) {
                   ++stats_.rest_errors;
                   FASTMM_LOG_ERROR("{}: cancel-all: {}", cfg_.name, http_error(c));
                 }
               },
-              RestLane::Orders));
+              RestLane::Orders);
+          if (sent) reconcile_.cancel_all_sent();
         }
         FASTMM_LOG_INFO("{}: cancel-all: {} open orders", cfg_.name, rows.size());
       },
-      RestLane::Orders));
+      RestLane::Orders);
+  if (queued) reconcile_.cancel_all_sent();
 }
 
 bool AlpacaVenue::cancel_all() {

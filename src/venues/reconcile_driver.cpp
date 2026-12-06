@@ -49,6 +49,7 @@ void ReconcileDriver::close() noexcept {
   running_ = Want::None;
   retry_want_ = Want::None;
   retry_at_ns_ = 0;
+  cancel_all_left_ = 0;
   orders_.clear();
   positions_.clear();
   ++bal_generation_;
@@ -60,6 +61,11 @@ void ReconcileDriver::close() noexcept {
 
 void ReconcileDriver::request() {
   want(Want::Full);
+}
+
+void ReconcileDriver::cancel_all_answered() {
+  if (cancel_all_left_ == 0) return;
+  if (--cancel_all_left_ == 0) request();
 }
 
 void ReconcileDriver::sweep() {

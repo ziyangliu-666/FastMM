@@ -675,6 +675,29 @@ ParseStatus BinanceWsApiDecoder::decode_open_orders(
   return ParseStatus::Ok;
 }
 
+ParseStatus BinanceWsApiDecoder::decode_cancel_all(
+    std::string_view json, const std::function<void(const CancelledOrderRecord&)>& fn) noexcept {
+  od::document doc;
+  od::array arr;
+  if (impl_->parser.iterate(padded(json)).get(doc) != sj::SUCCESS ||
+      doc.get_array().get(arr) != sj::SUCCESS)
+    return ParseStatus::Malformed;
+  for (auto item : arr) {
+    od::object o;
+    if (item.get_object().get(o) != sj::SUCCESS) return ParseStatus::Malformed;
+    CancelledOrderRecord rec;
+    if (o["origClientOrderId"].get_string().get(rec.orig_client_order_id) != sj::SUCCESS)
+      continue;  // an order list
+    if (o["symbol"].get_string().get(rec.symbol) != sj::SUCCESS) return ParseStatus::Malformed;
+    if (o["orderId"].get_int64().get(rec.order_id) != sj::SUCCESS) return ParseStatus::Malformed;
+    if (o["executedQty"].get_string().get(rec.executed_qty) != sj::SUCCESS) rec.executed_qty = {};
+    if (o["transactTime"].get_int64().get(rec.transact_time_ms) != sj::SUCCESS)
+      rec.transact_time_ms = 0;
+    fn(rec);
+  }
+  return ParseStatus::Ok;
+}
+
 ParseStatus BinanceWsApiDecoder::decode_order_ids(std::string_view json,
                                                   std::int64_t& order_id,
                                                   std::string_view& client_order_id) noexcept {

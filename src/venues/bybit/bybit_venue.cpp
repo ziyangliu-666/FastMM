@@ -1656,13 +1656,16 @@ void BybitVenue::cancel_all_async() {
     if (!encoder_->encode_rest_cancel_all(symbols_->venue_symbol(id), rr)) continue;
     const std::string headers = encoder_->rest_headers(rr, venue_time_ms());
     std::weak_ptr<int> alive = alive_;
-    static_cast<void>(rest_->request(
+    // Then the snapshot after the last reply ends what the cancel took out (ReconcileDriver).
+    const bool queued = rest_->request(
         "POST",
         rr.target(),
         headers,
         rr.body,
         [this, alive, id](const net::HttpResponse& r) {
-          if (alive.expired() || r.error == net::NetError::Canceled) return;
+          if (alive.expired()) return;
+          reconcile_.cancel_all_answered();
+          if (r.error == net::NetError::Canceled) return;
           ++stats_.rest_requests;
           note_rate_headers(r);
           int code = -1;
@@ -1677,7 +1680,8 @@ void BybitVenue::cancel_all_async() {
                              msg);
           }
         },
-        RestLane::Orders));
+        RestLane::Orders);
+    if (queued) reconcile_.cancel_all_sent();
   }
 }
 

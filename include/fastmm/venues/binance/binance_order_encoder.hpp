@@ -369,6 +369,17 @@ struct OpenOrderRecord {
   std::string_view tif;
 };
 
+// One order of the array DELETE /api/v3/openOrders answers with (Spot cancel-all). The order's own
+// id is origClientOrderId; clientOrderId is the cancel request's. An order list (OCO) row has no
+// origClientOrderId at the top and is skipped.
+struct CancelledOrderRecord {
+  std::string_view symbol;
+  std::int64_t order_id = 0;
+  std::string_view orig_client_order_id;
+  std::string_view executed_qty;
+  std::int64_t transact_time_ms = 0;
+};
+
 class BinanceWsApiDecoder {
  public:
   explicit BinanceWsApiDecoder(std::size_t capacity = 1U << 20);
@@ -383,6 +394,10 @@ class BinanceWsApiDecoder {
   ParseStatus decode_open_orders(std::string_view json,
                                  bool rest_array,
                                  const std::function<void(const OpenOrderRecord&)>& fn) noexcept;
+  // Iterates the array DELETE /api/v3/openOrders returns: the orders the cancel-all took out.
+  // Views point into `json`, which must carry simdjson's padding.
+  ParseStatus decode_cancel_all(
+      std::string_view json, const std::function<void(const CancelledOrderRecord&)>& fn) noexcept;
   // Iterates the bare array GET /api/v3/myTrades returns, oldest trade id first. Views point
   // into `json`.
   ParseStatus decode_my_trades(std::string_view json,

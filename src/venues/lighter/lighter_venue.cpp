@@ -1365,18 +1365,21 @@ void LighterVenue::cancel_all_async() {
   const std::string info = signed_cancel_all(kCancelAllNow, 0);
   if (info.empty()) return;
   std::weak_ptr<int> alive = alive_;
-  static_cast<void>(rest_->request(
+  // The reply is a transaction hash: the snapshot after it ends the orders.
+  const bool queued = rest_->request(
       "POST",
       "/api/v1/sendTx",
       kFormHeaders,
       send_tx_form(kTxCancelAll, info),
       [this, alive](const net::HttpResponse& r) {
         if (alive.expired()) return;
+        reconcile_.cancel_all_answered();
         TxReply tr;
         if (r.error != net::NetError::None || !decode_send_tx(r.body, tr).empty() || tr.refused)
           FASTMM_LOG_ERROR("{}: cancel-all failed: {}", cfg_.name, r.body.substr(0, 160));
       },
-      RestLane::Orders));
+      RestLane::Orders);
+  if (queued) reconcile_.cancel_all_sent();
 }
 
 bool LighterVenue::cancel_all() {
