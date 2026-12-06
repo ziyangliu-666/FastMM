@@ -2834,7 +2834,7 @@ class Gateway {
     fwd.cause = m.cause;
     fwd.hdr.recv_ts = wall_now();
     fwd.hdr.t0_cycles = rdtscp();
-    const PoolMembers members = pools_.members(venue);
+    const PoolMembers& members = pools_.members(venue);
     on_net_threads(slots_, [&](std::size_t i) {
       VenueRouter& v = *routers_[i];
       v.balances->add(inst, fees_, balance_, &pools_);

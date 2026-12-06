@@ -95,6 +95,7 @@ All notable changes are recorded here (Keep a Changelog format).
 - live: `LiveStrategy::make_replay` builds a strategy's runner on a replay.
 
 ### Changed
+- core: a pool holds up to 31 accounts, not 8; the per-account tables are as wide as the widest pool.
 - core: the instrument tables are sized at start-up from the instrument table, no longer capped at 256.
 - core: `[engine] order_slots` sets the open orders the engine holds (4096 by default, 64 to 1048576).
 - core: `[risk.underlying]` and `[gateway.underlying]` take up to 255 base assets, not 8.

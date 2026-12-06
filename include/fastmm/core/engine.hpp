@@ -342,7 +342,7 @@ class Engine {
     ro_session_ = cfg.reduce_only;
     ro_venues_ = cfg.reduce_only_venues;
     refresh_reduce_only();
-    if (pools_on_) held_ = std::make_unique<HeldTable>(inst_cap_);
+    if (pools_on_) held_ = std::make_unique<HeldTable>(inst_cap_, pool_width_);
     if (cfg.capacity.on()) {
       CapacityConfig cc = cfg.capacity;
       double min_n = 0.0;
@@ -368,7 +368,7 @@ class Engine {
         lanes_on_ = true;
       }
       if (lanes_on_) {
-        sweep_cells_ = std::make_unique<SweepCells>(inst_cap_);
+        sweep_cells_ = std::make_unique<SweepCells>(inst_cap_, pool_width_);
         sweep_seen_ = FixedArray<FixedString<8>>(inst_cap_);
         lane_out_ = std::make_unique<SpscRing<LaneIntent, kLaneRing>>();
       }
@@ -3567,7 +3567,7 @@ class Engine {
       positions_.set(id, qty, avg_px, inst);
       return;
     }
-    const PoolMembers members = cfg_.pools.members(inst.venue);
+    const PoolMembers& members = cfg_.pools.members(inst.venue);
     std::size_t k = members.size();
     for (std::size_t i = 0; i < members.size(); ++i) {
       if (members[i] == account) k = i;
@@ -3576,7 +3576,7 @@ class Engine {
       positions_.set(id, qty, avg_px, inst);  // not an account of the pool: as reported
       return;
     }
-    if (pool_pos_ == nullptr) pool_pos_ = std::make_unique<PoolPositions>(inst_cap_);
+    if (pool_pos_ == nullptr) pool_pos_ = std::make_unique<PoolPositions>(inst_cap_, pool_width_);
     PoolPosition& mine = (*pool_pos_)[id.value][k];
     if (held_ != nullptr) (*held_)[id.value][k] = qty;
     mine.qty = qty;
@@ -5296,7 +5296,7 @@ class Engine {
   }
   // `account`'s place in the pool of `primary`.
   [[nodiscard]] std::size_t pool_index(VenueId primary, VenueId account) const noexcept {
-    const PoolMembers members = cfg_.pools.members(primary);
+    const PoolMembers& members = cfg_.pools.members(primary);
     for (std::size_t i = 0; i < members.size(); ++i) {
       if (members[i] == account) return i;
     }
@@ -5440,7 +5440,7 @@ class Engine {
   [[nodiscard]] VenueId reduce_route(
       const Instrument& inst, Side side, Price px, Qty qty, bool sizing) const noexcept {
     const InstrumentId id = inst.id;
-    const PoolMembers m = cfg_.pools.members(inst.venue);
+    const PoolMembers& m = cfg_.pools.members(inst.venue);
     const std::size_t n = m.size();
     const VenueId h = home_[id.value];
     std::array<std::int64_t, PoolMembers::kMax> open_on{};
@@ -5478,7 +5478,7 @@ class Engine {
   // The home an instrument without one takes at its first adding order: the usable account that
   // holds the most of it, else the usable account at its id's turn round the pool.
   [[nodiscard]] VenueId first_home(const Instrument& inst) const noexcept {
-    const PoolMembers m = cfg_.pools.members(inst.venue);
+    const PoolMembers& m = cfg_.pools.members(inst.venue);
     const Price mid = books_[inst.id.value].mid();
     VenueId best{};
     std::int64_t most = 0;
@@ -5748,7 +5748,7 @@ class Engine {
   void sweep_pool(TransferLane& lane) noexcept {
     const VenueId primary = lane.primary();
     const LaneConfig& lc = lane.config();
-    const PoolMembers members = cfg_.pools.members(primary);
+    const PoolMembers& members = cfg_.pools.members(primary);
     std::array<SweepCandidate, 64> cands{};
     std::size_t n = 0;
     FixedArray<FixedString<8>>& seen = sweep_seen_;
@@ -6256,7 +6256,7 @@ class Engine {
   // room for it.
   [[nodiscard]] VenueId pick_account(const NewOrderRequest& req,
                                      const Instrument& inst) const noexcept {
-    const PoolMembers members = cfg_.pools.members(inst.venue);
+    const PoolMembers& members = cfg_.pools.members(inst.venue);
     const bool by_balance = balances_live_ && !inst.is_derivative();
     const Qty open = oms_.open_qty(req.instrument, req.side);
     VenueId best{};
@@ -7638,12 +7638,28 @@ class Engine {
     Price avg_px{};
     bool reported = false;
   };
-  using PoolPositions = FixedArray<std::array<PoolPosition, PoolMembers::kMax>>;
+  // A row per instrument, a column per account of the widest pool (pool_width_), by index in the
+  // pool: (*grid)[id.value][k].
+  template <class T>
+  class PoolGrid {
+   public:
+    PoolGrid(std::size_t rows, std::size_t width) : cells_(rows * width), width_(width) {}
+    [[nodiscard]] T* operator[](std::size_t row) noexcept { return &cells_[row * width_]; }
+    [[nodiscard]] const T* operator[](std::size_t row) const noexcept {
+      return &cells_[row * width_];
+    }
+
+   private:
+    FixedArray<T> cells_;
+    std::size_t width_;
+  };
+  const std::size_t pool_width_ = cfg_.pools.widest();
+  using PoolPositions = PoolGrid<PoolPosition>;
   std::unique_ptr<PoolPositions> pool_pos_;
   // With pools: each account's part of each instrument's position, from its own fills and its
   // position reports, by index in the pool (holding(); a spot instrument's is its base balance
   // once the account has reported it).
-  using HeldTable = FixedArray<std::array<Qty, PoolMembers::kMax>>;
+  using HeldTable = PoolGrid<Qty>;
   std::unique_ptr<HeldTable> held_;
   // Homes (core/pool_homes.hpp) by instrument, and a copy any thread reads (pool_load).
   FixedArray<VenueId> home_{inst_cap_};
@@ -7690,7 +7706,7 @@ class Engine {
     Timestamp retry{};
     std::int64_t planned = BalanceBook::kUnreported;
   };
-  using SweepCells = FixedArray<std::array<SweepCell, PoolMembers::kMax>>;
+  using SweepCells = PoolGrid<SweepCell>;
   std::unique_ptr<SweepCells> sweep_cells_;
   FixedArray<FixedString<8>> sweep_seen_;  // sweep_pool's base assets, with sweep_cells_
   FixedArray<bool> sweep_now_{inst_cap_};  // fastmm-ctl pool sweep SYMBOL

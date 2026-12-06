@@ -693,7 +693,7 @@ void check_pools(const toml::table& doc, const Config& cfg) {
                             v.name,
                             v.name,
                             v.name));
-    const PoolMembers members = plan.members(id);
+    const PoolMembers& members = plan.members(id);
     for (const auto& [symbol, account] : v.pool.homes) {
       const VenueId a = cfg.venue_id(account);
       if (!a.valid() || !members.contains(a))
@@ -738,7 +738,7 @@ void check_treasuries(const toml::table& doc, const Config& cfg) {
                       v.name,
                       v.name));
     }
-    const PoolMembers members = plan.members(id);
+    const PoolMembers& members = plan.members(id);
     const auto in_pool = [&](const std::string& name) {
       const VenueId a = cfg.venue_id(name);
       return a.valid() && members.contains(a);

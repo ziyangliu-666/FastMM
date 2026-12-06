@@ -162,7 +162,7 @@ class BalanceBook {
       Inst& in = inst_[i.id.value];
       place(in, i, i.venue, fees, cfg);
       if (pools == nullptr || !pools->pooled(i.venue)) continue;
-      const PoolMembers m = pools->members(i.venue);
+      const PoolMembers& m = pools->members(i.venue);
       in.first_member = static_cast<std::uint16_t>(members_.size());
       for (std::size_t k = 1; k < m.size(); ++k) {
         place(members_.emplace_back(), i, m[k], fees, cfg);
@@ -191,7 +191,7 @@ class BalanceBook {
     Inst& in = inst_[i.id.value];
     place(in, i, i.venue, fees, cfg);
     if (pools == nullptr || !pools->pooled(i.venue)) return;
-    const PoolMembers m = pools->members(i.venue);
+    const PoolMembers& m = pools->members(i.venue);
     in.first_member = static_cast<std::uint16_t>(members_.size());
     for (std::size_t k = 1; k < m.size(); ++k) {
       place(members_.emplace_back(), i, m[k], fees, cfg);

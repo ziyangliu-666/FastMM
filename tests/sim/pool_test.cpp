@@ -720,3 +720,54 @@ TEST_CASE("sim.pool: a pool on venue ids past the first eight takes orders on ev
   CHECK(engine.stats().risk_rejects == 0);
   CHECK(engine.venue_name(VenueId{30}) == "venue 30");
 }
+
+TEST_CASE("sim.pool: a pool of twelve accounts takes orders on each and sums their positions") {
+  constexpr VenueId kHead{0};
+  constexpr std::size_t kAccounts = 12;  // more than the 8 a pool held before
+  const InstrumentTable table = make_table(kHead);
+  SimClock clock{Timestamp{seconds(1'700'000'000).ns}};
+  SimTransportConfig tc;
+  tc.seed = 11;
+  tc.fees = FeeModel::from_bps(0.0, 0.0);
+  tc.accounts = {account(kHead, "1", "100000")};
+  for (std::uint8_t v = 1; v < kAccounts; ++v) {
+    REQUIRE(tc.pools.add(VenueId{v}, kHead));
+    tc.accounts.push_back(account(VenueId{v}, "1", "100000"));
+  }
+  SimTransport transport(clock, table, tc);
+  InlineFeed feed{1 << 22};
+  EachAccount probe{kHead, {}, {}, {}};
+  EngineConfig cfg;
+  cfg.risk.max_order_qty = qt("1");
+  cfg.risk.max_position = qt("50");
+  cfg.risk.max_open_orders = 32;
+  cfg.pools = tc.pools;
+  Engine<EachAccount, SimClock, SimTransport, InlineFeed> engine(
+      cfg, table, clock, transport, feed, probe);
+  MarketGenerator gen(gen_params(), 11, kBtc, clock.now(), clock.now() + seconds(1));
+  SimDriver driver(clock, transport, feed, EngineHooks::for_engine(engine));
+  driver.set_generator(&gen, 20);
+  driver.run_all();
+
+  REQUIRE(probe.pool.size() == kAccounts);
+  REQUIRE(probe.sent.size() == kAccounts);
+  for (std::size_t k = 0; k < kAccounts; ++k) {
+    CHECK(probe.pool[k] == VenueId{static_cast<std::uint8_t>(k)});
+    CHECK(probe.venue_of.at(probe.sent[k].value) == probe.pool[k]);
+    CHECK(transport.order_venue(probe.sent[k]) == probe.pool[k]);
+  }
+  CHECK(engine.stats().risk_rejects == 0);
+
+  // Each account's report is kept apart: the last account's adds to the others'.
+  for (std::uint8_t v = 0; v < kAccounts; ++v) {
+    PositionUpdateMsg m{};
+    init_header(m, EventType::PositionUpdate, kBtc, VenueId{v});
+    m.qty = qt("1");
+    m.avg_px = px(v == kAccounts - 1 ? "220" : "100");
+    engine.inject(&m.hdr);
+  }
+  CHECK(engine.position(kBtc).qty == qt("12"));
+  CHECK(engine.position(kBtc).avg_px == px("110"));
+  CHECK(engine.holding(kBtc, VenueId{11}) == qt("1"));
+  driver.finish();
+}

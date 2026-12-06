@@ -87,7 +87,11 @@ struct TreasuryConfig {
   // the ledger. weight[i], min_free[i] belong to member[i].
   PoolMembers members;
   std::array<std::string, kMax> names;
-  std::array<double, kMax> weight{1, 1, 1, 1, 1, 1, 1, 1};
+  std::array<double, kMax> weight = [] {
+    std::array<double, kMax> w{};
+    w.fill(1.0);
+    return w;
+  }();
   std::array<Notional, kMax> min_free{};
   double threshold = 0.2;                         // short below target * (1 - threshold)
   Notional min_amount;                            // smaller transfers are not made

@@ -16,12 +16,14 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 
 namespace fastmm {
 
-// The accounts of one pool, the primary first (StrategyContext::pool).
+// The accounts of one pool, the primary first (StrategyContext::pool). A pool can hold every
+// account a session has (kMaxVenues): 32 bytes.
 struct PoolMembers {
-  static constexpr std::size_t kMax = 8;
+  static constexpr std::size_t kMax = kMaxVenues;
   std::array<VenueId, kMax> venue{};
   std::uint8_t count = 0;
 
@@ -38,27 +40,53 @@ struct PoolMembers {
   }
 };
 
+static_assert(sizeof(PoolMembers) == 32);
+
+// Each of `N` venues a pool of its own.
+template <std::size_t N>
+constexpr std::array<PoolMembers, N> pool_alone() noexcept {
+  std::array<PoolMembers, N> t{};
+  for (std::size_t v = 0; v < N; ++v) {
+    t[v].venue[0] = VenueId{static_cast<std::uint8_t>(v)};
+    t[v].count = 1;
+  }
+  return t;
+}
+
 struct PoolPlan {
   static constexpr std::size_t kVenues = kMaxVenues;
   static constexpr std::size_t kMaxMembers = PoolMembers::kMax;  // primary included
+  using Table = std::array<PoolMembers, kVenues>;
 
   // primary_of[v]: the primary of member v; invalid where v is not a member.
   std::array<VenueId, kVenues> primary_of{};
-  // by_primary[p]: the accounts of primary p's pool in members() order, empty where p has no
-  // members. Kept by add(), so that members() and pooled() read one entry, not every venue id.
-  std::array<PoolMembers, kVenues> by_primary{};
   bool active = false;
 
+  PoolPlan() = default;
+  PoolPlan(const PoolPlan& o)
+      : primary_of(o.primary_of),
+        active(o.active),
+        by_primary_(o.by_primary_ ? std::make_unique<Table>(*o.by_primary_) : nullptr) {}
+  PoolPlan& operator=(const PoolPlan& o) {
+    if (this != &o) *this = PoolPlan(o);
+    return *this;
+  }
+  PoolPlan(PoolPlan&&) noexcept = default;
+  PoolPlan& operator=(PoolPlan&&) noexcept = default;
+  ~PoolPlan() = default;
+
   // Makes `member` an account of `primary`'s pool. False when either id is out of range, the two
-  // are equal, `member` already belongs to a pool, `primary` is itself a member, or the pool is
-  // full.
-  bool add(VenueId member, VenueId primary) noexcept {
+  // are equal, `member` already belongs to a pool or has members, `primary` is itself a member, or
+  // the pool is full.
+  bool add(VenueId member, VenueId primary) {
     if (!member.valid() || !primary.valid() || member == primary) return false;
     if (member.value >= kVenues || primary.value >= kVenues) return false;
     if (primary_of[member.value].valid() || primary_of[primary.value].valid()) return false;
+    if (members(member).size() > 1) return false;  // a primary cannot join another pool
     if (members(primary).size() >= kMaxMembers) return false;
+    if (!by_primary_) by_primary_ = std::make_unique<Table>(kAlone);
     primary_of[member.value] = primary;
-    PoolMembers& m = by_primary[primary.value];
+    PoolMembers& m = (*by_primary_)[primary.value];
     m = PoolMembers{};
     m.venue[m.count++] = primary;
     for (std::size_t v = 0; v < kVenues; ++v) {
@@ -77,20 +105,35 @@ struct PoolPlan {
   // `primary` has members (or is one).
   [[nodiscard]] bool pooled(VenueId primary) const noexcept {
     if (!active || primary.value >= kVenues) return false;
-    return primary_of[primary.value].valid() || !by_primary[primary.value].empty();
+    return primary_of[primary.value].valid() || (*by_primary_)[primary.value].size() > 1;
   }
-  // The accounts of `primary`'s pool, `primary` first; just `primary` where it has none.
-  [[nodiscard]] PoolMembers members(VenueId primary) const noexcept {
-    if (primary.value < kVenues && !by_primary[primary.value].empty())
-      return by_primary[primary.value];
-    PoolMembers m;
-    if (primary.valid()) m.venue[m.count++] = primary;
-    return m;
+  // The accounts of `primary`'s pool, `primary` first; just `primary` where it has none; none for
+  // an id out of range.
+  [[nodiscard]] const PoolMembers& members(VenueId primary) const noexcept {
+    static constexpr PoolMembers kNone{};
+    if (primary.value >= kVenues) return kNone;
+    return by_primary_ ? (*by_primary_)[primary.value] : kAlone[primary.value];
+  }
+  // The most accounts any pool holds (1 without pools): what a table with a column per account of
+  // a pool needs.
+  [[nodiscard]] std::size_t widest() const noexcept {
+    std::size_t w = 1;
+    if (by_primary_) {
+      for (const PoolMembers& m : *by_primary_) w = std::max(w, m.size());
+    }
+    return w;
   }
   // `account` may take orders for `primary`'s instruments: it is the primary or one of its members.
   [[nodiscard]] bool admits(VenueId primary, VenueId account) const noexcept {
     return account == primary || (account.value < kVenues && primary_of[account.value] == primary);
   }
+
+ private:
+  static constexpr Table kAlone = pool_alone<kVenues>();
+  // by_primary_[p]: the accounts of p's pool in members() order, p first; just p where p has no
+  // members. Off the plan, which every engine and simulated venue carries a copy of, and made by
+  // the first add(); members() reads one entry and hands out a reference to it.
+  std::unique_ptr<Table> by_primary_;
 };
 
 }  // namespace fastmm
