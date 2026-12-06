@@ -450,7 +450,7 @@ The engine keeps the net exposure of each [factor](../explanation/risk-model.md#
 | `set_loading(id, f, k)` | false for a factor that does not exist or a fifth loading; 0 removes one. The sums move at once |
 | `add_factor(name)` | a factor with no limit, or the one of that name; the session's limits stay with the configuration |
 
-A loading set here replaces one that followed an inverse contract's mark or an option's delta.
+A loading set here replaces one that followed an inverse contract's mark or an option's delta. `HedgeExecutor::set_factor` hedges a factor's net ([Hedge executor](../how-to/strategies/hedge-executor.md)).
 
 | `OrderBudget` field | Meaning |
 |---|---|

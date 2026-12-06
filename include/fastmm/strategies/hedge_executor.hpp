@@ -11,6 +11,13 @@
 // the target is what the strategy wants to hold net (0 by default). The hedges are instruments
 // that can take the other side, in preference order, each with its own price tolerance.
 //
+// With a factor (set_factor, core/exposure.hpp) the residual is the factor's net exposure in the
+// engine's ledger minus the target, in the factor's units, over every instrument that loads it: a
+// beta-weighted book hedged with an index future, an option book's delta hedged with the
+// perpetual. A hedge order is the residual over the hedge instrument's own loading on the factor,
+// which must be positive; sources are then only what de-risking reduces, each by its loading. The
+// same-underlying case is a factor whose loadings are the multipliers.
+//
 // Sizing comes from positions only, never from a count of fills: a restart, a replayed or
 // duplicated fill and an order whose outcome arrives late all end in the same place.
 //
@@ -75,6 +82,7 @@
 // retry, hold and de-risk waits end at the next call after them). Every call is noexcept and
 // allocation-free. Linear instruments only: an inverse leg leaves it idle with an error.
 #include "fastmm/core/enums.hpp"
+#include "fastmm/core/exposure.hpp"
 #include "fastmm/core/fixed_point.hpp"
 #include "fastmm/core/instrument.hpp"
 #include "fastmm/core/log.hpp"
@@ -100,6 +108,12 @@ class HedgeExecutor {
   static constexpr std::size_t kMaxSources = 4;
   static constexpr std::size_t kMaxHedges = 4;
   static constexpr std::size_t kMaxFailures = 16;
+  // A factor's exposure comes from the engine's ledger (StrategyContext::exposure, loading).
+  template <class Ctx>
+  static constexpr bool reads_factors = requires(const Ctx& c, InstrumentId id, FactorId f) {
+    c.exposure(f);
+    c.loading(id, f);
+  };
   // Maker mode looks its order up and cancels it (StrategyContext::order, cancel).
   template <class Ctx>
   static constexpr bool works_orders = requires(Ctx& c, ClientOrderId id) {
@@ -186,8 +200,13 @@ class HedgeExecutor {
     n_hedges_ = 0;
     ready_ = false;
     target_ = Qty{};
+    factor_ = FactorId{};
     clear_state();
   }
+  // Hedge the exposure of factor `f` in the engine's ledger instead of the sources' positions (a
+  // context without the ledger keeps the sources). The target is then in the factor's units.
+  void set_factor(FactorId f) noexcept { factor_ = f; }
+  [[nodiscard]] FactorId factor() const noexcept { return factor_; }
   bool add_source(InstrumentId id) noexcept {
     if (n_sources_ == kMaxSources) return false;
     sources_[n_sources_++] = Leg{id, Ratio{}, 0};
@@ -210,7 +229,13 @@ class HedgeExecutor {
                        cfg_.name);
       return false;
     }
-    if (n_sources_ == 0 || n_hedges_ == 0) {
+    const bool by_factor = factor_mode(ctx);
+    if (factor_.valid() && !by_factor) {
+      FASTMM_LOG_ERROR("{}: a factor needs a context with the exposure ledger; not hedging",
+                       cfg_.name);
+      return false;
+    }
+    if ((n_sources_ == 0 && !by_factor) || n_hedges_ == 0) {
       FASTMM_LOG_ERROR("{}: needs a source and a hedge instrument; not hedging", cfg_.name);
       return false;
     }
@@ -244,6 +269,25 @@ class HedgeExecutor {
     }
     for (std::size_t i = 0; i < n_sources_ + n_hedges_; ++i)
       venue_of_[i] = ctx.instrument(leg(i).id).venue;
+    if constexpr (reads_factors<Ctx>) {
+      if (by_factor) {
+        if (!ctx.exposure(factor_).valid) {
+          FASTMM_LOG_ERROR(
+              "{}: factor {} is not in the ledger; not hedging", cfg_.name, factor_.value);
+          return false;
+        }
+        for (std::size_t i = 0; i < n_hedges_; ++i) {
+          if (ctx.loading(hedges_[i].id, factor_).is_positive()) continue;
+          const Instrument& inst = ctx.instrument(hedges_[i].id);
+          FASTMM_LOG_ERROR("{}: {}:{} does not load factor {} positively; not hedging",
+                           cfg_.name,
+                           ctx.venue_name(inst.venue),
+                           inst.symbol.view(),
+                           factor_.value);
+          return false;
+        }
+      }
+    }
     ready_ = true;
     return true;
   }
@@ -269,7 +313,7 @@ class HedgeExecutor {
   // A fill of any leg: the residual moved. False for another instrument.
   template <class Ctx>
   bool on_fill(Ctx& ctx, const Fill& fill) noexcept {
-    if (!ready_ || !is_leg(fill.instrument)) return false;
+    if (!ready_ || !(is_leg(fill.instrument) || loads_factor(ctx, fill.instrument))) return false;
     update(ctx);
     return true;
   }
@@ -544,9 +588,13 @@ class HedgeExecutor {
     return false;
   }
 
-  // Sources plus hedges minus the target, base units.
+  // Sources plus hedges minus the target, base units; with a factor, its net exposure minus the
+  // target, in its units.
   template <class Ctx>
   [[nodiscard]] Qty residual(const Ctx& ctx) const noexcept {
+    if constexpr (reads_factors<Ctx>) {
+      if (factor_.valid()) return ctx.exposure(factor_).net - target_;
+    }
     Qty r = -target_;
     for (std::size_t i = 0; i < n_sources_ + n_hedges_; ++i) {
       const InstrumentId id = leg(i).id;
@@ -561,7 +609,7 @@ class HedgeExecutor {
   [[nodiscard]] bool under_minimum(const Ctx& ctx, Qty residual) const noexcept {
     for (std::size_t i = 0; i < n_hedges_; ++i) {
       const Instrument& inst = ctx.instrument(hedges_[i].id);
-      const Qty q = inst.round_qty(to_contracts(inst, residual.abs()));
+      const Qty q = inst.round_qty(to_contracts(inst, in_base(ctx, inst.id, residual.abs())));
       if (q.is_positive() && q >= inst.min_qty) return false;
     }
     return true;
@@ -855,6 +903,7 @@ class HedgeExecutor {
     const Leg& h = hedges_[i];
     const auto& b = ctx.book(h.id);
     const Instrument& inst = ctx.instrument(h.id);
+    residual = in_base(ctx, h.id, residual);
     std::optional<NewOrderRequest> r =
         cfg_.maker && !cross_
             ? maker_order(inst,
@@ -918,7 +967,7 @@ class HedgeExecutor {
     const auto& b = ctx.book(id);
     if (!b.is_valid()) return Notional::max();
     const Instrument& inst = ctx.instrument(id);
-    return inst.notional(b.mid(), to_contracts(inst, residual.abs()));
+    return inst.notional(b.mid(), to_contracts(inst, in_base(ctx, id, residual.abs())));
   }
   // The residual is within Config::flat.
   template <class Ctx>
@@ -964,7 +1013,7 @@ class HedgeExecutor {
         const Price px = touch(ctx, id, want);
         if (px.is_positive() && px != o->price) move = true;
         if (cfg_.resize.is_positive()) {
-          const Qty need = inst.round_qty(to_contracts(inst, residual.abs()));
+          const Qty need = inst.round_qty(to_contracts(inst, in_base(ctx, id, residual.abs())));
           const Qty off = (o->leaves_qty() - need).abs();
           if (inst.notional(o->price, off) > cfg_.resize) move = true;
         }
@@ -1139,7 +1188,9 @@ class HedgeExecutor {
     for (std::size_t i = 0; i < n_sources_; ++i) {
       const Leg& s = sources_[i];
       const Instrument& inst = ctx.instrument(s.id);
-      const Qty pos = to_base(inst, ctx.position(s.id).qty);
+      // In the residual's units: base units, or the factor's (a source that does not load the
+      // factor positively is left alone).
+      const Qty pos = factor_units(ctx, s.id, ctx.position(s.id).qty);
       // Only a position on the residual's side is reduced.
       if (pos.is_zero() || pos.is_negative() != residual.is_negative()) continue;
       if (s.down != 0 || ctx.venue_killed(inst.venue)) continue;
@@ -1148,12 +1199,13 @@ class HedgeExecutor {
       Qty base = residual.abs();
       if (pos.abs() < base) base = pos.abs();
       if (cfg_.derisk_step.is_positive() && cfg_.derisk_step < base) base = cfg_.derisk_step;
-      std::optional<NewOrderRequest> r = hedge_order(inst,
-                                                     side == Side::Sell ? base : -base,
-                                                     b.best_bid().price,
-                                                     b.best_ask().price,
-                                                     cfg_.derisk_tolerance,
-                                                     cfg_.derisk_tag);
+      std::optional<NewOrderRequest> r =
+          hedge_order(inst,
+                      in_base(ctx, s.id, side == Side::Sell ? base : -base),
+                      b.best_bid().price,
+                      b.best_ask().price,
+                      cfg_.derisk_tolerance,
+                      cfg_.derisk_tag);
       // A reduce-only derivative order passes the engine's balance check; spot sells need base.
       if (!r) continue;
       if (!inst.is_derivative() && ctx.balance_room(s.id, r->side, r->price) < r->qty) continue;
@@ -1185,7 +1237,54 @@ class HedgeExecutor {
     }
   }
 
+  // Hedging a factor of the engine's ledger (set_factor, and a context that has it).
+  template <class Ctx>
+  [[nodiscard]] bool factor_mode(const Ctx&) const noexcept {
+    if constexpr (reads_factors<Ctx>) {
+      return factor_.valid();
+    } else {
+      return false;
+    }
+  }
+  template <class Ctx>
+  [[nodiscard]] bool loads_factor(const Ctx& ctx, InstrumentId id) const noexcept {
+    if constexpr (reads_factors<Ctx>) {
+      return factor_.valid() && !ctx.loading(id, factor_).is_zero();
+    } else {
+      return false;
+    }
+  }
+  // `x` in the residual's units as base units of `id`, which the order helpers take: itself
+  // without a factor; with one, x over the instrument's loading times its multiplier (zero when
+  // the loading is not positive).
+  template <class Ctx>
+  [[nodiscard]] Qty in_base(const Ctx& ctx, InstrumentId id, Qty x) const noexcept {
+    if constexpr (reads_factors<Ctx>) {
+      if (factor_.valid()) {
+        const Ratio k = ctx.loading(id, factor_);
+        if (!k.is_positive()) return Qty{};
+        return Qty::from_raw(
+            detail::mul_div(x.raw, ctx.instrument(id).contract_multiplier.raw, k.raw));
+      }
+    }
+    return x;
+  }
+  // `contracts` of `id` in the residual's units (base units, or the factor's at a positive
+  // loading; zero otherwise).
+  template <class Ctx>
+  [[nodiscard]] Qty factor_units(const Ctx& ctx, InstrumentId id, Qty contracts) const noexcept {
+    if constexpr (reads_factors<Ctx>) {
+      if (factor_.valid()) {
+        const Ratio k = ctx.loading(id, factor_);
+        return k.is_positive() ? Qty::from_raw(ExposureLedger::scaled(k.raw, contracts.raw))
+                               : Qty{};
+      }
+    }
+    return to_base(ctx.instrument(id), contracts);
+  }
+
   Config cfg_{};
+  FactorId factor_{};
   std::array<Leg, kMaxSources> sources_{};
   std::array<Leg, kMaxHedges> hedges_{};
   std::array<VenueId, kMaxSources + kMaxHedges> venue_of_{};

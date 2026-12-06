@@ -99,6 +99,7 @@ All notable changes are recorded here (Keep a Changelog format).
 - core: `options = "venue_delta"` or `"venue_vega"` loads options by the venue's greeks times the multiplier.
 - core: a factor's `window_ms`/`max_change` holds the side that adds on every member for `hold_ms` once fills move it too far.
 - core: `ctx.factor`, `exposure`, `loading`, `set_loading` and `add_factor` read and change the ledger from a strategy.
+- strategies: `HedgeExecutor::set_factor` hedges a factor's net exposure over the hedge instrument's loading.
 - apps: `fastmm-ctl limits factor.<NAME>.max_net=...` sets a factor's limit; `underlying.<BASE>.max_net` still works.
 
 ### Changed

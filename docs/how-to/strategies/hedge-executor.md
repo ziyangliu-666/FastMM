@@ -112,6 +112,18 @@ The `ctx.risk_headroom` cut covers `max_order_qty`, `max_order_notional` at the 
 
 An outcome the venue does not report is an ack-timeout cancel, a reconciliation drop with quantity unaccounted for, or a generic `VenueReject` such as a REST timeout.
 
+## Hedge a factor
+
+`set_factor(f)` before `start` hedges a [factor](../../explanation/risk-model.md#factor-exposure) instead of the sources' positions: the residual is `ctx.exposure(f).net - target`, in the factor's units, over every instrument that loads it. A hedge order is the residual over the hedge instrument's own loading, which must be positive or `start` fails. Sources are optional; the ones added are what de-risking reduces, each in proportion to its loading.
+
+```cpp
+hedge_.set_factor(ctx.factor("SOXL"));   // [factors.SOXL] unit = "binance_usdm:SOXLUSDT"
+hedge_.add_hedge(soxl, Ratio::from_bps(5));
+hedge_.start(ctx, cfg);
+```
+
+A fill on any instrument that loads the factor wakes the executor, as a source fill does. A beta book of single stocks hedged with an index future, or an option book's delta with the perpetual, is the same setup with different loadings.
+
 ## Maker mode and bands
 
 A band leaves a small residual unhedged. With `band` set, nothing goes out until the residual is worth `band` at the hedge instrument's mid; from then on the executor hedges until it is worth less than `flat`. Both apply in taker mode too.

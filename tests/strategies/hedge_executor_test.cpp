@@ -1181,3 +1181,57 @@ TEST_CASE("strategies.hedge_executor: engine: B killed, the hedge goes to C, the
   h.advance(Xmm::kTimerPeriod + milliseconds(1));
   CHECK(h.working_orders(a).empty());
 }
+
+namespace {
+
+// The ledger's view for set_factor: the source loads 1.5 of the factor, B 0.02 a contract (twice
+// its 0.01 BTC), C nothing.
+struct FactorCtx : Ctx {
+  std::array<Ratio, 3> k{
+      Ratio::from_decimal("1.5").value(), Ratio::from_decimal("0.02").value(), Ratio{}};
+  [[nodiscard]] ExposureView exposure(FactorId f) const {
+    ExposureView v;
+    v.valid = f == FactorId{0};
+    v.known = true;
+    for (std::size_t i = 0; i < 3; ++i)
+      v.net += Qty::from_raw(ExposureLedger::scaled(k[i].raw, pos[i].raw));
+    return v;
+  }
+  [[nodiscard]] Ratio loading(InstrumentId id, FactorId f) const {
+    return f == FactorId{0} ? k[id.value] : Ratio{};
+  }
+};
+
+}  // namespace
+
+TEST_CASE("strategies.hedge_executor: a factor's exposure is hedged over the hedge's loading") {
+  FactorCtx c;
+  HedgeExecutor h;
+  h.reset();
+  h.set_factor(FactorId{0});
+  REQUIRE(h.add_hedge(kB, bps(5)));
+  REQUIRE(h.start(c, config()));  // no source needed
+  // 0.0123 of the source is 0.01845 of the factor: 0.9225 contracts of B, rounded to the lot.
+  c.pos[0] = qt("0.0123");
+  CHECK(h.residual(c) == qt("0.01845"));
+  h.update(c);
+  REQUIRE(c.sent.size() == 1);
+  CHECK(c.sent[0].req.instrument == kB);
+  CHECK(c.sent[0].req.side == Side::Sell);
+  CHECK(c.sent[0].req.qty == qt("0.92"));
+  c.pos[1] = qt("-0.92");
+  c.sent[0].open = false;
+  CHECK(h.residual(c) == qt("0.00005"));
+  // A hedge that does not load the factor positively is refused at start.
+  HedgeExecutor bad;
+  bad.reset();
+  bad.set_factor(FactorId{0});
+  REQUIRE(bad.add_hedge(kC, bps(5)));
+  CHECK_FALSE(bad.start(c, config()));
+  // A factor the ledger does not have, too.
+  HedgeExecutor none;
+  none.reset();
+  none.set_factor(FactorId{3});
+  REQUIRE(none.add_hedge(kB, bps(5)));
+  CHECK_FALSE(none.start(c, config()));
+}
