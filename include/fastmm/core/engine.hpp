@@ -746,6 +746,23 @@ class Engine {
     return latency_pub_;
   }
   [[nodiscard]] EngineLiveStats live_stats() const noexcept { return live_pub_->load(); }
+  // The quote table and the perp table published with live_stats(): a row per instrument, in id
+  // order (the perps: those that have reported). Empty without EngineConfig::publish_live. Any
+  // thread.
+  void live_quotes(std::vector<LiveQuoteInstrument>& out) const {
+    if (quote_rows_ != nullptr) {
+      quote_rows_->load(out);
+    } else {
+      out.clear();
+    }
+  }
+  void live_perps(std::vector<LivePerp>& out) const {
+    if (perp_rows_ != nullptr) {
+      perp_rows_->load(out);
+    } else {
+      out.clear();
+    }
+  }
   // Turns of run() or run_inline() so far, 0 before the first (after on_start). Any thread reads it
   // to tell an engine that is still running from one stuck inside a step (fastmm-live's [engine]
   // stall_ms): an idle engine turns at least every kMaxIdleWait.
@@ -2697,12 +2714,15 @@ class Engine {
       return QuoteBlock::Refused;
     return QuoteBlock::Pending;
   }
-  // Fills live.quotes; a side's obstacle keeps the time it began until it changes.
-  void publish_quotes(EngineLiveStats& live) noexcept {
-    std::uint32_t n = 0;
+  // The quote table, a row per instrument; a side's obstacle keeps the time it began until it
+  // changes.
+  void publish_quotes() noexcept {
+    LiveQuoteInstrument* rows = quote_rows_->begin_write();
+    const std::size_t cap = quote_rows_->capacity();
+    std::size_t n = 0;
     for (const Instrument& inst : instruments_) {
-      if (n == kMaxLiveQuotes) break;
-      LiveQuoteInstrument& q = live.quotes[n++];
+      if (n == cap) break;
+      LiveQuoteInstrument& q = rows[n++];
       const Position& p = positions_.get(inst.id);
       q.instrument = inst.id.value;
       q.venue = inst.venue.value;
@@ -2753,7 +2773,7 @@ class Engine {
         out.note = t.note;
       }
     }
-    live.quote_count = n;
+    quote_rows_->end_write(n);
   }
   // Which of an account's limits leaves no room (no_order_room was true).
   [[nodiscard]] static RejectSource room_refusal(const OrderBudget& b) noexcept {
@@ -6919,7 +6939,7 @@ class Engine {
       live.risk_orders_per_sec = risk_.limits().orders_per_sec;
       live.risk_burst = risk_.limits().burst;
     }
-    publish_quotes(live);
+    publish_quotes();
     live.metric_count = static_cast<std::uint32_t>(metric_count_);
     for (std::size_t k = 0; k < metric_count_; ++k) live.metrics[k] = metrics_[k];
     live.param_updates = stats_.param_updates;
@@ -6955,12 +6975,17 @@ class Engine {
       b.transferable_raw = r.transferable();
       b.as_of_ns = r.as_of.ns;
     }
-    if (perp_.instruments() != 0) {
+    if (perp_.instruments() != 0 || perp_rows_published_) {
+      LivePerp* perp_out = perp_rows_->begin_write();
+      const std::size_t cap = perp_rows_->capacity();
+      std::size_t n = 0;
       for (const Instrument& inst : instruments_) {
-        if (live.perp_count == kMaxLivePerps) break;
+        if (n == cap) break;
         if (perp_.row(inst.id).reports == 0) continue;
-        fill_live_perp(live.perps[live.perp_count++], perp_, inst.id, inst.venue, now_);
+        fill_live_perp(perp_out[n++], perp_, inst.id, inst.venue, now_);
       }
+      perp_rows_->end_write(n);
+      perp_rows_published_ = true;
     }
     live.latency = latency;
     live_pub_->store(live);
@@ -7448,6 +7473,13 @@ class Engine {
   // Off the engine object: the publication is read by other threads once a second.
   std::unique_ptr<Seqlocked<EngineLiveStats>> live_pub_ =
       std::make_unique<Seqlocked<EngineLiveStats>>();
+  // The quote and perp tables of live_quotes() and live_perps(): a row for every instrument the
+  // table can hold, made with it.
+  std::unique_ptr<SeqlockedRows<LiveQuoteInstrument>> quote_rows_ =
+      cfg_.publish_live ? std::make_unique<SeqlockedRows<LiveQuoteInstrument>>(inst_cap_) : nullptr;
+  std::unique_ptr<SeqlockedRows<LivePerp>> perp_rows_ =
+      cfg_.publish_live ? std::make_unique<SeqlockedRows<LivePerp>>(inst_cap_) : nullptr;
+  bool perp_rows_published_ = false;
   Timestamp last_publish_{};
   // The last ParamUpdate applied (its fields are not read: the strategy holds the values), the
   // engine time of it, and the publish_seq of the last from the control socket (EngineLiveStats).

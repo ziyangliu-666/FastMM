@@ -1,5 +1,6 @@
 #include "fastmm/core/status_segment.hpp"
 
+#include "fastmm/core/capacity.hpp"
 #include "fastmm/core/engine_runner.hpp"
 #include "fastmm/core/enums.hpp"
 #include "fastmm/core/fixed_point.hpp"
@@ -13,22 +14,55 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstddef>
 #include <cstring>
 
 namespace fastmm {
 
 namespace {
 
-// File layout: a sequence counter (odd while a write is in progress) followed by the snapshot.
+// File layout: a sequence counter (odd while a write is in progress), the fixed part of the
+// snapshot, the tables' room and length, then quote_room StatusQuote rows, perp_room StatusPerp
+// rows and position_room StatusPosition rows. The room is set when the writer opens the file and
+// does not change.
 struct SegmentLayout {
   std::atomic<std::uint64_t> seq{0};
-  StatusSnapshot data;
+  StatusFixed data;
+  std::uint32_t quote_room = 0;
+  std::uint32_t perp_room = 0;
+  std::uint32_t position_room = 0;
+  std::uint32_t quote_count = 0;
+  std::uint32_t perp_count = 0;
+  std::uint32_t position_count = 0;
 };
 
 constexpr std::size_t kSegmentBytes = sizeof(SegmentLayout);
+static_assert(kSegmentBytes % alignof(StatusQuote) == 0 &&
+              sizeof(StatusQuote) % alignof(StatusPerp) == 0 &&
+              sizeof(StatusPerp) % alignof(StatusPosition) == 0);
 // The part every version shares: sequence, magic, version.
 constexpr std::size_t kHeaderBytes =
-    sizeof(std::uint64_t) + offsetof(StatusSnapshot, version) + sizeof(std::uint32_t);
+    sizeof(std::uint64_t) + offsetof(StatusFixed, version) + sizeof(std::uint32_t);
+
+[[nodiscard]] std::size_t segment_bytes(std::size_t quotes,
+                                        std::size_t perps,
+                                        std::size_t positions) noexcept {
+  return kSegmentBytes + quotes * sizeof(StatusQuote) + perps * sizeof(StatusPerp) +
+         positions * sizeof(StatusPosition);
+}
+
+// Copies the first `n` of `rows` to `at`, at most `room`; how many.
+template <class T>
+std::uint32_t put_rows(std::byte* at, const std::vector<T>& rows, std::size_t room) noexcept {
+  const std::size_t n = std::min(rows.size(), room);
+  if (n != 0) std::memcpy(at, rows.data(), n * sizeof(T));
+  return static_cast<std::uint32_t>(n);
+}
+template <class T>
+void get_rows(std::vector<T>& rows, const std::byte* at, std::size_t n) {
+  rows.resize(n);
+  if (n != 0) std::memcpy(rows.data(), at, n * sizeof(T));
+}
 
 std::string errno_text(const char* what) {
   return fmt::format("{}: {}", what, std::strerror(errno));
@@ -115,7 +149,7 @@ const char* reset(bool color) {
 // orders, the first obstacle and how long it has held, and the strategy's reason and budget.
 void append_quotes(std::string& out, const StatusSnapshot& s, std::int64_t now_ns, bool color) {
   bool header = false;
-  for (std::uint32_t k = 0; k < s.quote_count && k < kStatusMaxQuotes; ++k) {
+  for (std::size_t k = 0; k < s.quotes.size(); ++k) {
     const StatusQuote& sq = s.quotes[k];
     for (std::size_t sd = 0; sd < 2; ++sd) {
       const LiveQuoteSide& q = sq.q.sides[sd];
@@ -160,7 +194,7 @@ void append_quotes(std::string& out, const StatusSnapshot& s, std::int64_t now_n
   }
   // The instruments in an [ab] arm or with parameters of their own.
   header = false;
-  for (std::uint32_t k = 0; k < s.quote_count && k < kStatusMaxQuotes; ++k) {
+  for (std::size_t k = 0; k < s.quotes.size(); ++k) {
     const LiveQuoteInstrument& q = s.quotes[k].q;
     if (q.arm == 0 && q.own_params == 0) continue;
     if (!header) {
@@ -380,25 +414,35 @@ StatusWriter::~StatusWriter() {
   close();
 }
 
-bool StatusWriter::open(const std::string& path, std::string* error) {
+bool StatusWriter::open(const std::string& path, std::string* error, StatusTables tables) {
   close();
+  if (tables.quotes == 0 && tables.perps == 0 && tables.positions == 0) {
+    const auto n = static_cast<std::uint32_t>(max_instruments());
+    tables = {n, n, 0};
+  }
+  const std::size_t bytes = segment_bytes(tables.quotes, tables.perps, tables.positions);
   const int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
   if (fd < 0) {
     if (error != nullptr) *error = errno_text("open");
     return false;
   }
-  if (::ftruncate(fd, static_cast<off_t>(kSegmentBytes)) != 0) {
+  if (::ftruncate(fd, static_cast<off_t>(bytes)) != 0) {
     if (error != nullptr) *error = errno_text("ftruncate");
     ::close(fd);
     return false;
   }
-  void* p = ::mmap(nullptr, kSegmentBytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  void* p = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
   ::close(fd);
   if (p == MAP_FAILED) {
     if (error != nullptr) *error = errno_text("mmap");
     return false;
   }
   seg_ = new (p) Segment();  // zeroed file: a valid, empty layout
+  seg_->quote_room = tables.quotes;
+  seg_->perp_room = tables.perps;
+  seg_->position_room = tables.positions;
+  bytes_ = bytes;
+  tables_ = tables;
   return true;
 }
 
@@ -406,16 +450,24 @@ void StatusWriter::publish(const StatusSnapshot& s) noexcept {
   if (seg_ == nullptr) return;
   const std::uint64_t seq = seg_->seq.load(std::memory_order_relaxed);
   seg_->seq.store(seq + 1, std::memory_order_release);  // odd: write in progress
-  std::memcpy(&seg_->data, &s, sizeof(StatusSnapshot));
+  std::memcpy(&seg_->data, static_cast<const StatusFixed*>(&s), sizeof(StatusFixed));
   seg_->data.magic = kStatusMagic;
   seg_->data.version = kStatusVersion;
+  std::byte* at = reinterpret_cast<std::byte*>(seg_) + kSegmentBytes;
+  seg_->quote_count = put_rows(at, s.quotes, tables_.quotes);
+  at += std::size_t{tables_.quotes} * sizeof(StatusQuote);
+  seg_->perp_count = put_rows(at, s.perps, tables_.perps);
+  at += std::size_t{tables_.perps} * sizeof(StatusPerp);
+  seg_->position_count = put_rows(at, s.positions, tables_.positions);
   seg_->seq.store(seq + 2, std::memory_order_release);
 }
 
 void StatusWriter::close() noexcept {
   if (seg_ == nullptr) return;
-  ::munmap(seg_, kSegmentBytes);
+  ::munmap(seg_, bytes_);
   seg_ = nullptr;
+  bytes_ = 0;
+  tables_ = {};
 }
 
 StatusReader::~StatusReader() {
@@ -449,22 +501,35 @@ bool StatusReader::open(const std::string& path, std::string* error) {
     ::close(fd);
     return false;
   }
-  void* p = ::mmap(nullptr, kSegmentBytes, PROT_READ, MAP_SHARED, fd, 0);
+  void* p = ::mmap(nullptr, static_cast<std::size_t>(size), PROT_READ, MAP_SHARED, fd, 0);
   ::close(fd);
   if (p == MAP_FAILED) {
     if (error != nullptr) *error = errno_text("mmap");
     return false;
   }
   seg_ = static_cast<const Segment*>(p);
+  bytes_ = static_cast<std::size_t>(size);
   return true;
 }
 
-bool StatusReader::read(StatusSnapshot& out) const noexcept {
+bool StatusReader::read(StatusSnapshot& out) const {
   if (seg_ == nullptr) return false;
+  const auto* base = reinterpret_cast<const std::byte*>(seg_);
   for (int attempt = 0; attempt < 1000; ++attempt) {
     const std::uint64_t s1 = seg_->seq.load(std::memory_order_acquire);
     if ((s1 & 1U) != 0) continue;
-    std::memcpy(&out, &seg_->data, sizeof(StatusSnapshot));
+    std::memcpy(static_cast<StatusFixed*>(&out), &seg_->data, sizeof(StatusFixed));
+    // The room is the writer's from open() on; a file the mapping does not cover is not read.
+    const std::size_t quote_room = seg_->quote_room;
+    const std::size_t perp_room = seg_->perp_room;
+    const std::size_t position_room = seg_->position_room;
+    if (segment_bytes(quote_room, perp_room, position_room) > bytes_) return false;
+    const std::byte* at = base + kSegmentBytes;
+    get_rows(out.quotes, at, std::min<std::size_t>(seg_->quote_count, quote_room));
+    at += quote_room * sizeof(StatusQuote);
+    get_rows(out.perps, at, std::min<std::size_t>(seg_->perp_count, perp_room));
+    at += perp_room * sizeof(StatusPerp);
+    get_rows(out.positions, at, std::min<std::size_t>(seg_->position_count, position_room));
     if (seg_->seq.load(std::memory_order_acquire) != s1) continue;
     return out.magic == kStatusMagic && out.version == kStatusVersion && s1 != 0;
   }
@@ -476,16 +541,17 @@ std::uint32_t StatusReader::segment_version() const noexcept {
   std::uint64_t magic = 0;
   std::uint32_t version = 0;
   const auto* base = reinterpret_cast<const std::uint8_t*>(&seg_->data);
-  std::memcpy(&magic, base + offsetof(StatusSnapshot, magic), sizeof magic);
-  std::memcpy(&version, base + offsetof(StatusSnapshot, version), sizeof version);
+  std::memcpy(&magic, base + offsetof(StatusFixed, magic), sizeof magic);
+  std::memcpy(&version, base + offsetof(StatusFixed, version), sizeof version);
   return magic == kStatusMagic ? version : 0;
 }
 
 void StatusReader::close() noexcept {
   refused_version_ = 0;
   if (seg_ == nullptr) return;
-  ::munmap(const_cast<void*>(static_cast<const void*>(seg_)), kSegmentBytes);
+  ::munmap(const_cast<void*>(static_cast<const void*>(seg_)), bytes_);
   seg_ = nullptr;
+  bytes_ = 0;
 }
 
 std::string format_status(const StatusSnapshot& s, std::int64_t now_ns, bool color) {
@@ -1007,7 +1073,7 @@ void json_balances(std::string& out, const StatusSnapshot& s) {
 
 // One line per derivative in the perp table, followed by a blank line; nothing without any.
 void append_perps(std::string& out, const StatusSnapshot& s) {
-  const std::size_t n = std::min<std::size_t>(s.perp_count, kStatusMaxPerps);
+  const std::size_t n = s.perps.size();
   if (n == 0) return;
   for (std::size_t i = 0; i < n; ++i) {
     const StatusPerp& p = s.perps[i];
@@ -1040,7 +1106,7 @@ void append_perps(std::string& out, const StatusSnapshot& s) {
 // "valued_at_mark": true, "reports": ..}]
 void json_perps(std::string& out, const StatusSnapshot& s) {
   out += "\"perps\": [";
-  const std::size_t n = std::min<std::size_t>(s.perp_count, kStatusMaxPerps);
+  const std::size_t n = s.perps.size();
   for (std::size_t i = 0; i < n; ++i) {
     const StatusPerp& p = s.perps[i];
     const std::string_view venue = p.venue < kStatusMaxVenues
@@ -1093,12 +1159,10 @@ std::string_view venue_name(const StatusSnapshot& s, std::uint8_t v) {
 }
 
 // "sim:BTCUSDT,sim:ETHUSDT": the instruments an attachment trades.
-std::string owned_instruments(const StatusSnapshot& s, const StatusAttachment& a) {
+std::string owned_instruments(const StatusSnapshot& s, std::size_t attachment) {
   std::string out;
-  const std::size_t n = std::min<std::size_t>(s.gateway.position_count, kStatusMaxPositions);
-  for (std::size_t i = 0; i < n; ++i) {
-    const StatusPosition& p = s.gateway.positions[i];
-    if (!a.trades(i)) continue;
+  for (const StatusPosition& p : s.positions) {
+    if (!p.traded_by(attachment)) continue;
     fmt::format_to(std::back_inserter(out),
                    "{}{}:{}",
                    out.empty() ? "" : ",",
@@ -1181,16 +1245,16 @@ std::string format_gateway_status(const StatusSnapshot& s, std::int64_t now_ns, 
                    fmt_duration_s(s.updated_ns - a.attached_ns),
                    a.md_dropped,
                    refusals_text(a.refused),
-                   owned_instruments(s, a));
+                   owned_instruments(s, i));
   }
 
   // The instruments with a position or a strategy trading them. A shared one shows how many trade
   // it, what no strategy holds and, when the account differs from the strategies' part plus that,
   // by how much.
   fmt::format_to(it, "\n{:<14} {:<20} {:>20} {:>6}\n", "position", "instrument", "qty", "owner");
-  const std::size_t np = std::min<std::size_t>(g.position_count, kStatusMaxPositions);
+  const std::size_t np = s.positions.size();
   for (std::size_t i = 0; i < np; ++i) {
-    const StatusPosition& p = g.positions[i];
+    const StatusPosition& p = s.positions[i];
     if (p.qty_raw == 0 && p.traders == 0 && p.unattributed_raw == 0 && p.unexplained_raw == 0)
       continue;
     std::string owner = p.owner_epoch != 0 ? std::to_string(p.owner_epoch) : std::string("-");
@@ -1249,7 +1313,7 @@ std::string format_gateway_status(const StatusSnapshot& s, std::int64_t now_ns, 
 void json_quotes(std::string& out, const StatusSnapshot& s) {
   const auto it = std::back_inserter(out);
   out += "\"quotes\": [";
-  for (std::uint32_t k = 0; k < s.quote_count && k < kStatusMaxQuotes; ++k) {
+  for (std::size_t k = 0; k < s.quotes.size(); ++k) {
     const StatusQuote& sq = s.quotes[k];
     const LiveQuoteInstrument& q = sq.q;
     if (k != 0) out += ", ";
@@ -1286,7 +1350,12 @@ void json_quotes(std::string& out, const StatusSnapshot& s) {
           money(x.working_px_raw),
           money(x.working_qty_raw),
           x.working_orders);
-      for (std::size_t a = 0; a < kQuoteDiagAccounts; ++a)
+      // Up to the last account with leaves (the primary at least): the pool's accounts in order.
+      std::size_t accounts = 1;
+      for (std::size_t a = 0; a < kQuoteDiagAccounts; ++a) {
+        if (x.account_qty_raw[a] != 0) accounts = a + 1;
+      }
+      for (std::size_t a = 0; a < accounts; ++a)
         fmt::format_to(it, "{}\"{}\"", a == 0 ? "" : ", ", money(x.account_qty_raw[a]));
       fmt::format_to(it,
                      "], \"obstacle\": \"{}\", \"refusal\": \"{}\", \"since_ns\": {}, "
@@ -1614,7 +1683,7 @@ std::string format_gateway_json(const StatusSnapshot& s) {
                  money(g.max_net_raw),
                  money(g.max_open_notional_raw));
   const std::size_t na = std::min<std::size_t>(g.attachment_count, kStatusMaxAttachments);
-  const std::size_t np = std::min<std::size_t>(g.position_count, kStatusMaxPositions);
+  const std::size_t np = s.positions.size();
   for (std::size_t i = 0; i < na; ++i) {
     const StatusAttachment& a = g.attachments[i];
     fmt::format_to(it,
@@ -1632,8 +1701,8 @@ std::string format_gateway_json(const StatusSnapshot& s) {
     out += ", \"instruments\": [";
     bool first = true;
     for (std::size_t k = 0; k < np; ++k) {
-      const StatusPosition& p = g.positions[k];
-      if (!a.trades(k)) continue;
+      const StatusPosition& p = s.positions[k];
+      if (!p.traded_by(i)) continue;
       fmt::format_to(it,
                      "{}{{\"venue\": {}, \"symbol\": {}}}",
                      first ? "" : ", ",
@@ -1645,7 +1714,7 @@ std::string format_gateway_json(const StatusSnapshot& s) {
   }
   out += "], \"positions\": [";
   for (std::size_t i = 0; i < np; ++i) {
-    const StatusPosition& p = g.positions[i];
+    const StatusPosition& p = s.positions[i];
     fmt::format_to(it,
                    "{}{{\"venue\": {}, \"symbol\": {}, \"qty\": {}, \"owner_epoch\": {}, "
                    "\"shared\": {}, \"traders\": {}, \"unattributed\": {}, \"unexplained\": {}}}",

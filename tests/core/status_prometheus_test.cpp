@@ -243,16 +243,16 @@ TEST_CASE("core.status_prometheus: a gateway exports its account, positions and 
   g.attachments[0].epoch = 7;
   g.attachments[0].md_dropped = 12;
   g.attachments[0].refused[3] = 2;
-  g.position_count = 2;
-  set_status_name(g.positions[0].symbol, "BTCUSDT");
-  g.positions[0].owner_epoch = 7;
-  g.positions[0].qty_raw = 400'000;
-  g.positions[0].traders = 1;
-  set_status_name(g.positions[1].symbol, "ETHUSDT");
-  g.positions[1].qty_raw = -200'000;
-  g.positions[1].shared = 1;
-  g.positions[1].unattributed_raw = 100'000;
-  g.positions[1].unexplained_raw = -50'000;
+  s.positions.resize(2);
+  set_status_name(s.positions[0].symbol, "BTCUSDT");
+  s.positions[0].owner_epoch = 7;
+  s.positions[0].qty_raw = 400'000;
+  s.positions[0].traders = 1;
+  set_status_name(s.positions[1].symbol, "ETHUSDT");
+  s.positions[1].qty_raw = -200'000;
+  s.positions[1].shared = 1;
+  s.positions[1].unattributed_raw = 100'000;
+  s.positions[1].unexplained_raw = -50'000;
   const std::string text = format_status_prometheus(s, s.updated_ns);
   INFO(text);
   CHECK(has(text, "fastmm_info{gateway=\"gw\",pid=\"99\"} 1\n"));
@@ -363,7 +363,7 @@ TEST_CASE("core.status_prometheus: balances per venue and asset, once reported")
 
 TEST_CASE("core.status_prometheus: the perp table per venue and symbol") {
   StatusSnapshot s = sample();
-  s.perp_count = 1;
+  s.perps.resize(1);
   StatusPerp& p = s.perps[0];
   set_status_name(p.symbol, "BTCUSDT");
   p.mark_raw = 6'400'000'000'000;  // 64000
@@ -386,7 +386,7 @@ TEST_CASE("core.status_prometheus: the perp table per venue and symbol") {
 TEST_CASE("core.status_prometheus: the quote table and the strategy's metrics") {
   StatusSnapshot s = sample();
   CHECK_FALSE(has(format_status_prometheus(s, s.updated_ns), "fastmm_quote_obstacle"));
-  s.quote_count = 1;
+  s.quotes.resize(1);
   set_status_name(s.quotes[0].symbol, "BTCUSDT");
   LiveQuoteSide& bid = s.quotes[0].q.sides[0];
   bid.desired_qty_raw = 1'000'000;

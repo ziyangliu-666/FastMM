@@ -354,7 +354,7 @@ TEST_CASE(
   REQUIRE_MESSAGE(wait_until(
                       [&] {
                         const auto s = read_status(gw.status);
-                        return s && s->gateway.positions[0].traders == 2;
+                        return s && !s->positions.empty() && s->positions[0].traders == 2;
                       },
                       20000),
                   "both did not attach: " << fastmm::test::read_file(gw_log));
@@ -455,8 +455,8 @@ TEST_CASE(
   REQUIRE_MESSAGE(wait_until(
                       [&] {
                         const auto s = read_status(gw.status);
-                        if (!s) return false;
-                        p = s->gateway.positions[0];
+                        if (!s || s->positions.empty()) return false;
+                        p = s->positions[0];
                         return p->traders == 2 && p->qty_raw == venue &&
                                p->unexplained_raw == venue;
                       },
@@ -591,8 +591,8 @@ TEST_CASE(
   REQUIRE_MESSAGE(wait_until(
                       [&] {
                         const auto s = read_status(gw.status);
-                        return s && s->gateway.positions[0].traders == 2 &&
-                               s->gateway.positions[0].qty_raw == venue;
+                        return s && !s->positions.empty() && s->positions[0].traders == 2 &&
+                               s->positions[0].qty_raw == venue;
                       },
                       20000),
                   "gateway: " << fastmm::test::read_file(gw_log));
@@ -605,7 +605,7 @@ TEST_CASE(
                       [&] {
                         const auto s = read_status(gw.status);
                         return s && s->gateway.venues[0].unrealized_raw == up &&
-                               s->perp_count == 1 && s->perps[0].valued_at_mark == 1 &&
+                               s->perps.size() == 1 && s->perps[0].valued_at_mark == 1 &&
                                s->perps[0].mark_raw == mark;
                       },
                       20000),
@@ -629,7 +629,7 @@ TEST_CASE(
       [&] {
         const auto sa = read_status(a.status);
         const auto sb = read_status(b.status);
-        return sa && sb && sa->perp_count == 1 && sb->perp_count == 1 &&
+        return sa && sb && sa->perps.size() == 1 && sb->perps.size() == 1 &&
                sa->perps[0].mark_raw == last && sb->perps[0].mark_raw == last;
       },
       20000));

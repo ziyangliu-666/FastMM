@@ -16,12 +16,12 @@
 
 ## Reading it safely
 
-The file holds an 8-byte sequence counter followed by one `StatusSnapshot`.
+The file holds an 8-byte sequence counter, the fixed part of the snapshot (`StatusFixed`), six u32 (`quote_room`, `perp_room`, `position_room`, `quote_count`, `perp_count`, `position_count`), then `quote_room` [quote entries](#quote-entry), `perp_room` [perp entries](#perp-entry) and `position_room` [position entries](#gateway-block). The writer sizes the tables when it creates the file: a row for every instrument the process can hold (`[engine] max_instruments`, at least 256); `fastmm-live` has no position table, `fastmm-gateway` no quote table. The first `quote_count`, `perp_count` and `position_count` rows hold the snapshot.
 
-1. The writer makes the counter odd, writes the snapshot, then makes it even again.
-2. A reader copies the snapshot and keeps it when the counter was even and unchanged across the copy; otherwise it retries.
+1. The writer makes the counter odd, writes the fixed part and the rows, then makes it even again.
+2. A reader copies them and keeps the copy when the counter was even and unchanged across it; otherwise it retries.
 
-`magic` (`0x315441545353464D`, "MFSSTAT1" little-endian) and `version` (currently 30) sit at the same offsets in every version. The layout is internal ([Public API](public-api.md)): read it with `fastmm-top` from the same build. Another version is refused:
+`magic` (`0x315441545353464D`, "MFSSTAT1" little-endian) and `version` (currently 32) sit at the same offsets in every version. The layout is internal ([Public API](public-api.md)): read it with `fastmm-top` from the same build. Another version is refused:
 
 ```text
 <file> was written by a different FastMM build (status segment version <n>, this fastmm-top reads version <m>)
@@ -65,16 +65,22 @@ The file holds an 8-byte sequence counter followed by one `StatusSnapshot`.
 | `param_control_published`, `param_control_applied` | u64, u64 | the sequence number of the last update the control socket sent, and of the last of those the engine has applied; equal once nothing is pending |
 | `risk_tokens`, `risk_token_wait_ns`, `risk_orders_per_sec`, `risk_burst` | i64, i64, u32, u32 | the `[risk] orders_per_sec` bucket every account shares: whole tokens left (-1 with the limit off), how long until the next while it is empty, and its rate and burst as the engine applies them now |
 | `latency` | 7 x {count, p50_ns, p99_ns, p999_ns, max_ns} | engine latency intervals, below |
-| `venues` | 8 x venue entry | below |
+| `venues` | 31 x venue entry | below |
 | `underlyings` | 8 x underlying entry | `[risk.underlying]`, in the order of the configuration's base assets: `name` (char[16], empty for an unused entry), `known` (u8: 0 while an inverse contract with a position has no mark), `net_raw` (i64, base units, signed), `max_net_raw` (i64, the limit applied now, 0 none) |
 | `balance_count`, `balances` | u32, 32 x balance entry | the balance table ([below](#balance-entry)); a gateway's is the account's over every strategy |
-| `perp_count`, `perps` | u32, 32 x perp entry | mark, index and funding per derivative that has reported ([below](#perp-entry)); a gateway's is the account's |
 | `ab_test`, `ab_arms` | char[40], 16 x char[24] | the `[ab]` test's name and its arms', empty without a test |
-| `quote_count`, `quotes` | u32, 256 x quote entry | the quote table, one entry per instrument in the table's order, the first 256 ([below](#quote-entry)) |
 | `metric_count`, `metrics` | u32, 32 x {name char[24], value f64} | the numbers the strategy publishes with `ctx.metric`, in the order it first named them |
 | `window_count`, `tzdata`, `windows` | u32, char[16], 32 x {name char[33], action u8, open u8, next_edge_s i64} | the [scheduled windows](../how-to/operations/schedule-windows.md) in the configuration's order: action (0 pull, 1 reduce_only), 1 while open, and when it next opens or closes in UTC seconds (INT64_MAX never, 0 before the engine starts); `tzdata` is the zone data's IANA release |
 | `gateway` | gateway block | `kind` 1 only, zero otherwise ([below](#gateway-block)) |
 | `lanes` | lane block | the pools' sweeps summed ([Sweep pieces home](../how-to/operations/sweep-pieces.md)): `pools`, `in_flight`, `used_hour`, `used_day` (u32); `planned`, `requested`, `sent`, `done`, `done_by_flows`, `failed`, `unknown`, `late`, `trips` (u64); `held_value_raw`, `moved_value_raw` (i64, quote at the mid); `breaker` (u8: 0 closed, 1 paused, 2 off, the worst pool's), `sweeping`, `dry_run`, `blocked` (u8 counts) |
+
+After the fixed part, in the tables:
+
+| Table | Rows | Meaning |
+|---|---|---|
+| quotes | `quote_count` quote entries | the quote table, one entry per instrument in the table's order ([below](#quote-entry)) |
+| perps | `perp_count` perp entries | mark, index and funding per derivative that has reported ([below](#perp-entry)); a gateway's is the account's |
+| positions | `position_count` position entries | `fastmm-gateway` only: the account's position in every instrument of its table ([below](#gateway-block)) |
 
 A `fastmm-top` session is `STALE` when `state` is running and `updated_ns` is more than 3 s old.
 
@@ -154,7 +160,7 @@ Side entry:
 |---|---|---|
 | `desired_px_raw`, `desired_qty_raw`, `desired_levels` | i64, i64, u8 | what the last `set_quotes` asked for: level 0's price, the quantity over every level, the levels; asked even when the engine ignored it |
 | `working_px_raw`, `working_qty_raw`, `working_orders` | i64, i64, u16 | the best working quote price, the leaves of the side's quotes, how many |
-| `account_qty_raw` | 8 x i64 | those leaves by pool account (0 the primary) |
+| `account_qty_raw` | 31 x i64 | those leaves by pool account (0 the primary); the JSON form lists them up to the last account with leaves |
 | `block` | u8 | the first obstacle: 0 quoting, 1 not wanted, 2 quoting off, 3 pulled, 4 venue killed, 5 feed lag, 6 backoff, 7 starved, 8 refused, 9 pending, 10 fill cluster, 11 hazard, 12 window, 13 not trading ([Monitoring](../how-to/operations/monitor-with-fastmm-top.md)) |
 | `reason` | u8 | with `block` 8, the `RejectReason` of the refusal |
 | `block_since_ns` | i64 | when `block` began (wall clock) |
@@ -220,14 +226,14 @@ The gateway block:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `attachment_count`, `position_count` | u32, u32 | entries used below |
+| `attachment_count` | u32 | entries used in `attachments` |
 | `kill_active` | u8 | the account's kill switch is tripped |
 | `net_pnl_raw`, `gross_raw`, `net_raw` | i64 | the account's net PnL (carried + realized + unrealized − fees), gross and net exposure |
 | `trip_net_raw` | i64 | the net PnL when it tripped |
 | `max_loss_raw`, `max_gross_raw`, `max_net_raw`, `max_open_notional_raw` | i64 | `[gateway]` limits, 0 off |
 | `venues` | 8 x routing entry | per venue: `md_discarded`, `order_discarded`, `unrouted`, `gateway_cancels`, `untracked`, `stale_replays`, `account_skipped`, `account_md_lost` (u64), `refused` (11 x u64), and the account on that venue: `realized_raw`, `unrealized_raw`, `fees_raw`, `gross_raw`, `net_raw` |
-| `attachments` | 16 x attachment | `engine` (char[32]), `pid`, `id` (u32), `epoch` (u16), `blocks` (u8: its engine sleeps when idle), `attached_ns` (i64), `md_dropped` (u64: market data its rings dropped), `refused` (11 x u64), `instruments` (4 x u64: bit i set when it trades `positions[i]`) |
-| `positions` | 256 x position | one per instrument of the gateway's table: `symbol` (char[24]), `venue` (u8, index into `venues`), `shared` (u8, `[gateway.shared]`), `owner_epoch` (u16, the one attachment that trades it; 0 for none, and always for a shared one), `traders` (u16, attachments trading it), `qty_raw` (i64, the account's), `unattributed_raw` and `unexplained_raw` (i64, a shared one's: see [Shared instruments](../how-to/operations/run-behind-a-gateway.md#shared-instruments)) |
+| `attachments` | 16 x attachment | `engine` (char[32]), `pid`, `id` (u32), `epoch` (u16), `blocks` (u8: its engine sleeps when idle), `attached_ns` (i64), `md_dropped` (u64: market data its rings dropped), `refused` (11 x u64) |
+| position table | `position_count` x position | after the fixed part ([above](#reading-it-safely)), one per instrument of the gateway's table: `symbol` (char[24]), `venue` (u8, index into `venues`), `shared` (u8, `[gateway.shared]`), `owner_epoch` (u16, the one attachment that trades it; 0 for none, and always for a shared one), `traders` (u16, attachments trading it), `attachments` (u16, bit n set when `attachments[n]` trades it), `qty_raw` (i64, the account's), `unattributed_raw` and `unexplained_raw` (i64, a shared one's: see [Shared instruments](../how-to/operations/run-behind-a-gateway.md#shared-instruments)) |
 | `underlyings` | 8 x underlying entry | `[gateway.underlying]`: the account's net position per base asset over every venue, as the snapshot's `underlyings` |
 
 `refused` counts in the order `GatewayNotOwner`, `GatewayAccountKilled`, `GatewayOpenNotional`, `GatewayGrossNotional`, `GatewayNetNotional`, `GatewayRateLimit`, `GatewayFxRateUnknown`, `GatewayUnderlyingNet`, `GatewayUnderlyingMarkUnknown`, `GatewaySelfTrade`, `GatewayBalanceShort` ([Reject reasons](errors.md#gateway)).

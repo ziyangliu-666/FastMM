@@ -6,6 +6,7 @@
 // the feed-lag gate, the fill-cluster guard, a hazard group, a window, a reject backoff, a wait for
 // an order token, a refusal); why a model chose not to quote, or quoted less than its budget, only
 // the strategy can say.
+#include "fastmm/core/account_pool.hpp"
 #include "fastmm/core/enums.hpp"
 
 #include <cstddef>
@@ -17,7 +18,7 @@ namespace fastmm {
 inline constexpr std::size_t kQuoteNoteLen = 24;  // QuoteNote::reason, NUL-terminated
 inline constexpr std::size_t kMaxStrategyMetrics = 32;
 inline constexpr std::size_t kStrategyMetricNameLen = 24;
-inline constexpr std::size_t kQuoteDiagAccounts = 8;  // a pool's accounts (EngineConfig::pools)
+inline constexpr std::size_t kQuoteDiagAccounts = PoolMembers::kMax;  // a pool's accounts
 
 // The first obstacle between what the strategy asked for on a side and orders working there. The
 // engine checks them in this order, except that a venue kill comes before the pull it causes.

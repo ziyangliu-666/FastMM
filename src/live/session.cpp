@@ -2581,6 +2581,8 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
   // ---- live status for fastmm-top --------------------------------------------------------
   StatusWriter status;
   StatusSnapshot snap;
+  std::vector<LiveQuoteInstrument> live_quotes;  // the engine's tables, copied at each publish
+  std::vector<LivePerp> live_perps;
   // A warm standby's from when it takes over: until then the file is the running session's.
   const auto open_status = [&] {
     if (opts.no_status) return;
@@ -2646,11 +2648,12 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
     set_status_rejects(snap.venue_reject_reasons, live.stats.venue_rejects_by_reason);
     snap.quoting_elapsed_ns = live.quoting_elapsed_ns;
     snap.quoting_two_sided_ns = live.quoting_two_sided_ns;
-    snap.quote_count = std::min<std::uint32_t>(live.quote_count, kStatusMaxQuotes);
-    for (std::uint32_t k = 0; k < snap.quote_count; ++k) {
+    runner->live_quotes(live_quotes);
+    snap.quotes.resize(live_quotes.size());
+    for (std::size_t k = 0; k < live_quotes.size(); ++k) {
       StatusQuote& sq = snap.quotes[k];
-      sq.q = live.quotes[k];
-      const InstrumentId qid{live.quotes[k].instrument};
+      sq.q = live_quotes[k];
+      const InstrumentId qid{live_quotes[k].instrument};
       set_status_name(
           sq.symbol,
           instruments.contains(qid) ? instruments.get(qid).symbol.view() : std::string_view());
@@ -2708,9 +2711,10 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
       sb.maintenance_raw = lb.maintenance_raw;
       sb.as_of_ns = lb.as_of_ns;
     }
-    snap.perp_count = std::min<std::uint32_t>(live.perp_count, kStatusMaxPerps);
-    for (std::size_t i = 0; i < snap.perp_count; ++i) {
-      const LivePerp& lp = live.perps[i];
+    runner->live_perps(live_perps);
+    snap.perps.resize(live_perps.size());
+    for (std::size_t i = 0; i < live_perps.size(); ++i) {
+      const LivePerp& lp = live_perps[i];
       const InstrumentId id{lp.instrument};
       to_status_perp(
           snap.perps[i], lp, instruments.contains(id) ? instruments.get(id).symbol.view() : "?");

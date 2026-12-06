@@ -2,6 +2,7 @@
 
 #include "test_support.hpp"
 
+#include "fastmm/core/capacity.hpp"
 #include "fastmm/core/messages.hpp"
 #include "fastmm/core/windows.hpp"
 
@@ -67,6 +68,65 @@ TEST_CASE("core.status_segment: writer and reader round trip") {
   w.close();  // the file stays for monitors
   REQUIRE(r.read(got));
   CHECK(got.state == StatusRunState::Stopped);
+  std::remove(path.c_str());
+}
+
+TEST_CASE("core.status_segment: the tables take as many rows as the file has room for") {
+  // Every instrument of a large table, not the first 256: the rows follow the fixed part, sized
+  // when the writer opens the file; a table longer than that is cut to it.
+  const std::string path = tmp_path("tables.status");
+  StatusWriter w;
+  std::string err;
+  REQUIRE_MESSAGE(w.open(path, &err, StatusTables{1000, 40, 300}), err);
+  CHECK(w.tables().quotes == 1000);
+  CHECK(w.tables().perps == 40);
+  CHECK(w.tables().positions == 300);
+  StatusReader r;
+  REQUIRE_MESSAGE(r.open(path, &err), err);
+  StatusSnapshot s = sample();
+  s.quotes.resize(1200);
+  for (std::size_t k = 0; k < s.quotes.size(); ++k) {
+    s.quotes[k].q.instrument = static_cast<std::uint32_t>(k);
+    s.quotes[k].q.position_raw = static_cast<std::int64_t>(k) * 3;
+    set_status_name(s.quotes[k].symbol, "S" + std::to_string(k));
+  }
+  s.perps.resize(33);
+  for (std::size_t k = 0; k < s.perps.size(); ++k) s.perps[k].reports = k + 1;
+  s.positions.resize(300);
+  s.positions[299].qty_raw = -7;
+  s.positions[299].attachments = 1U << 15U;
+  w.publish(s);
+  StatusSnapshot got;
+  REQUIRE(r.read(got));
+  REQUIRE(got.quotes.size() == 1000);
+  CHECK(got.quotes[999].q.instrument == 999);
+  CHECK(got.quotes[999].q.position_raw == 2997);
+  CHECK(std::string_view(got.quotes[300].symbol) == "S300");
+  REQUIRE(got.perps.size() == 33);
+  CHECK(got.perps[32].reports == 33);
+  REQUIRE(got.positions.size() == 300);
+  CHECK(got.positions[299].qty_raw == -7);
+  CHECK(got.positions[299].traded_by(15));
+  CHECK_FALSE(got.positions[299].traded_by(0));
+  CHECK(got.pid == 4242);
+  // Fewer rows the next time: the reader's tables shrink with them.
+  s.quotes.resize(2);
+  s.perps.clear();
+  w.publish(s);
+  REQUIRE(r.read(got));
+  CHECK(got.quotes.size() == 2);
+  CHECK(got.perps.empty());
+  w.close();
+  r.close();
+  std::remove(path.c_str());
+
+  // Without a size, the process's instrument capacity.
+  const ScopedInstrumentCapacity cap(300);
+  REQUIRE(w.open(path, &err));
+  CHECK(w.tables().quotes == 300);
+  CHECK(w.tables().perps == 300);
+  CHECK(w.tables().positions == 0);
+  w.close();
   std::remove(path.c_str());
 }
 
@@ -242,7 +302,7 @@ TEST_CASE("core.status_segment: a segment of another version is refused, not mis
   std::FILE* f = std::fopen(path.c_str(), "r+b");
   REQUIRE(f != nullptr);
   const std::uint32_t other = kStatusVersion + 1;
-  REQUIRE(std::fseek(f, sizeof(std::uint64_t) + offsetof(StatusSnapshot, version), SEEK_SET) == 0);
+  REQUIRE(std::fseek(f, sizeof(std::uint64_t) + offsetof(StatusFixed, version), SEEK_SET) == 0);
   REQUIRE(std::fwrite(&other, sizeof other, 1, f) == 1);
   std::fclose(f);
   CHECK_FALSE(r.read(got));
@@ -346,7 +406,7 @@ TEST_CASE("core.status_segment: multicast feed line and the JSON form") {
   CHECK(frame.find("fallback=5") != std::string::npos);
 
   const std::string json = format_status_json(s);
-  CHECK(json.find(R"({"kind": "engine", "version": 31,)") == 0);
+  CHECK(json.find(R"({"kind": "engine", "version": 32,)") == 0);
   CHECK(json.find(R"("engine": "binance-demo")") != std::string::npos);
   CHECK(json.find(R"("tick_to_trade": {"count": 10, "p50_ns": 106495, "p99_ns": 216053, )"
                   R"("p999_ns": 250000, "max_ns": 300000})") != std::string::npos);
@@ -418,18 +478,18 @@ StatusSnapshot gateway_sample() {
   g.attachments[1].id = 2;
   g.attachments[1].epoch = 8;
   g.attachments[1].md_dropped = 12;
-  g.position_count = 3;
-  set_status_name(g.positions[0].symbol, "BTCUSDT");
-  g.positions[0].owner_epoch = 7;
-  g.positions[0].traders = 1;
-  g.positions[0].qty_raw = 400'000;  // 0.004
-  g.attachments[0].instruments[0] = 1U << 0U;
-  set_status_name(g.positions[1].symbol, "ETHUSDT");
-  g.positions[1].owner_epoch = 8;
-  g.positions[1].traders = 1;
-  g.positions[1].qty_raw = -200'000;  // -0.002
-  g.attachments[1].instruments[0] = 1U << 1U;
-  set_status_name(g.positions[2].symbol, "SOLUSDT");
+  s.positions.resize(3);
+  set_status_name(s.positions[0].symbol, "BTCUSDT");
+  s.positions[0].owner_epoch = 7;
+  s.positions[0].traders = 1;
+  s.positions[0].qty_raw = 400'000;  // 0.004
+  s.positions[0].attachments = 1U << 0U;
+  set_status_name(s.positions[1].symbol, "ETHUSDT");
+  s.positions[1].owner_epoch = 8;
+  s.positions[1].traders = 1;
+  s.positions[1].qty_raw = -200'000;  // -0.002
+  s.positions[1].attachments = 1U << 1U;
+  set_status_name(s.positions[2].symbol, "SOLUSDT");
   return s;
 }
 }  // namespace
@@ -462,7 +522,7 @@ TEST_CASE("core.status_segment: a gateway's snapshot round trips and shows its a
   const std::string path = tmp_path("gateway.status");
   StatusWriter w;
   std::string err;
-  REQUIRE_MESSAGE(w.open(path, &err), err);
+  REQUIRE_MESSAGE(w.open(path, &err, StatusTables{0, 8, 8}), err);
   StatusReader r;
   REQUIRE_MESSAGE(r.open(path, &err), err);
   w.publish(gateway_sample());
@@ -471,7 +531,7 @@ TEST_CASE("core.status_segment: a gateway's snapshot round trips and shows its a
   CHECK(got.kind == StatusKind::Gateway);
   CHECK(got.gateway.attachment_count == 2);
   CHECK(got.gateway.attachments[1].epoch == 8);
-  CHECK(got.gateway.positions[1].qty_raw == -200'000);
+  CHECK(got.positions[1].qty_raw == -200'000);
   CHECK(got.gateway.venues[0].refused[5] == 3);
   w.close();
   std::remove(path.c_str());
@@ -506,7 +566,7 @@ TEST_CASE("core.status_segment: a gateway's snapshot round trips and shows its a
 
   const std::string json = format_status_json(got);
   INFO(json);
-  CHECK(json.find(R"({"kind": "gateway", "version": 31,)") == 0);
+  CHECK(json.find(R"({"kind": "gateway", "version": 32,)") == 0);
   CHECK(json.find(R"("gateway": "gw")") != std::string::npos);
   CHECK(json.find(R"("net_pnl": -0.25, "realized": 1.5)") != std::string::npos);
   CHECK(json.find(R"("engine": "mm-a", "pid": 1001)") != std::string::npos);
@@ -524,15 +584,13 @@ TEST_CASE("core.status_segment: a gateway's snapshot round trips and shows its a
 
 TEST_CASE("core.status_segment: a shared instrument shows its traders and what nobody holds") {
   StatusSnapshot s = gateway_sample();
-  StatusGateway& g = s.gateway;
   // Both attachments trade SOLUSDT: no single owner, 0.001 nobody's, the account 0.0005 off.
-  StatusPosition& p = g.positions[2];
+  StatusPosition& p = s.positions[2];
   p.shared = 1;
   p.traders = 2;
   p.qty_raw = 300'000;
   p.unattributed_raw = 100'000;
-  g.attachments[0].instruments[0] |= 1U << 2U;
-  g.attachments[1].instruments[0] |= 1U << 2U;
+  p.attachments = (1U << 0U) | (1U << 1U);
   std::string frame = format_status(s, s.updated_ns, false);
   INFO(frame);
   CHECK(frame.find("sim:BTCUSDT,sim:SOLUSDT") != std::string::npos);
@@ -658,7 +716,7 @@ TEST_CASE("core.status_segment: the perp table in the frame and the JSON form") 
   s.state = StatusRunState::Running;
   s.venue_count = 1;
   set_status_name(s.venues[0].name, "okx");
-  s.perp_count = 1;
+  s.perps.resize(1);
   StatusPerp& p = s.perps[0];
   set_status_name(p.symbol, "BTC-USDT-SWAP");
   p.mark_raw = 6'400'010'000'000;   // 64000.1
@@ -686,7 +744,7 @@ TEST_CASE("core.status_segment: the quote table and the strategy's metrics in th
   StatusSnapshot s;
   s.state = StatusRunState::Running;
   CHECK(format_status(s, 0, false).find("quotes") == std::string::npos);
-  s.quote_count = 1;
+  s.quotes.resize(1);
   set_status_name(s.quotes[0].symbol, "BTCUSDT");
   LiveQuoteInstrument& q = s.quotes[0].q;
   q.position_raw = 2'000'000;  // 0.02
@@ -731,7 +789,7 @@ TEST_CASE("core.status_segment: reduce-only mode in the frame and the JSON form"
         std::string::npos);
   s.reduce_only_venues = 2;
   s.reduce_only_instruments = 3;
-  s.quote_count = 1;
+  s.quotes.resize(1);
   set_status_name(s.quotes[0].symbol, "BTCUSDT");
   s.quotes[0].q.reduce_only = 1;
   std::string frame = format_status(s, s.updated_ns, false);

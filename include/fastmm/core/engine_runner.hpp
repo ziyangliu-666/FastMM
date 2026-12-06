@@ -17,6 +17,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace fastmm {
 
@@ -127,10 +128,6 @@ struct LivePerp {
   std::uint8_t funding_stale = 0;
 };
 static_assert(sizeof(LivePerp) == 88);
-inline constexpr std::size_t kMaxLivePerps = 32;
-// Rows of the published quote table (EngineLiveStats::quotes, the status file's): the first
-// instruments of the table, in id order.
-inline constexpr std::size_t kMaxLiveQuotes = 256;
 
 // Fills `out` from one row of a PerpBook at `now`.
 inline void fill_live_perp(
@@ -188,10 +185,6 @@ struct EngineLiveStats {
   // Parameter updates (ParamUpdateMsg) the engine has applied; the last one (its publisher's
   // sequence number, origin and source, and the engine time it was applied at); and the
   // publish_seq of the last one from the control socket, which fastmm-ctl param --wait waits on.
-  // Every instrument of the table in id order (the first kMaxLiveQuotes): its position, mid and,
-  // per side, what the strategy asked for against what works there and why (core/quote_diag.hpp).
-  std::uint32_t quote_count = 0;
-  std::array<LiveQuoteInstrument, kMaxLiveQuotes> quotes{};
   // The strategy's named numbers (ctx.metric), in the order it first set them.
   std::uint32_t metric_count = 0;
   std::array<LiveMetric, kMaxStrategyMetrics> metrics{};
@@ -220,9 +213,6 @@ struct EngineLiveStats {
   std::array<LiveBalance, kMaxLiveBalances> balances{};
   // The pools' transfer lanes (core/transfer_lane.hpp).
   LaneStatus lanes{};
-  // The perp table: the instruments that have reported, in id order (the first kMaxLivePerps).
-  std::uint32_t perp_count = 0;
-  std::array<LivePerp, kMaxLivePerps> perps{};
   LatencySnapshot latency;
 };
 
@@ -252,6 +242,12 @@ class IEngineRunner {
   [[nodiscard]] virtual RunnerStats stats() const = 0;
   // Safe to call from any thread while run() is active (a seqlocked copy, up to a second old).
   [[nodiscard]] virtual EngineLiveStats live_stats() const { return {}; }
+  // Published with live_stats(), apart from it (their size is the instrument table's): every
+  // instrument in id order, its position, mid and, per side, what the strategy asked for against
+  // what works there and why (core/quote_diag.hpp); and the instruments of the perp table that
+  // have reported. Any thread; empty for a runner without them.
+  virtual void live_quotes(std::vector<LiveQuoteInstrument>& out) const { out.clear(); }
+  virtual void live_perps(std::vector<LivePerp>& out) const { out.clear(); }
   // Engine::heartbeat(): moves while run() turns; 0 before, and for a runner without one. Any
   // thread.
   [[nodiscard]] virtual std::uint64_t heartbeat() const noexcept { return 0; }
@@ -313,6 +309,10 @@ class EngineRunner final : public IEngineRunner {
   std::size_t drain() override { return engine_->drain(); }
   [[nodiscard]] RunnerStats stats() const override { return engine_->runner_stats(); }
   [[nodiscard]] EngineLiveStats live_stats() const override { return engine_->live_stats(); }
+  void live_quotes(std::vector<LiveQuoteInstrument>& out) const override {
+    engine_->live_quotes(out);
+  }
+  void live_perps(std::vector<LivePerp>& out) const override { engine_->live_perps(out); }
   [[nodiscard]] std::uint64_t heartbeat() const noexcept override { return engine_->heartbeat(); }
   [[nodiscard]] std::uint32_t killed_open_orders() const noexcept override {
     return engine_->killed_open_orders();

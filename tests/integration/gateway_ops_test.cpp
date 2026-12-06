@@ -87,8 +87,7 @@ std::optional<StatusSnapshot> read_status(const std::string& path) {
 }
 
 const StatusPosition* find_position(const StatusSnapshot& s, std::string_view symbol) {
-  for (std::uint32_t i = 0; i < s.gateway.position_count; ++i) {
-    const StatusPosition& p = s.gateway.positions[i];
+  for (const StatusPosition& p : s.positions) {
     if (std::string_view(p.symbol) == symbol) return &p;
   }
   return nullptr;

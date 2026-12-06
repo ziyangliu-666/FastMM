@@ -402,12 +402,10 @@ struct VenueRouter {
   };
   Seqlocked<BalancePub> balance_pub;
   std::int64_t balance_pub_ns = 0;
-  // The account's perp table rows of this venue (AccountBook::perps), for the status file.
-  struct PerpPub {
-    std::uint32_t count = 0;
-    std::array<LivePerp, kMaxLivePerps> rows{};
-  };
-  Seqlocked<PerpPub> perp_pub;
+  // The account's perp table rows of this venue (AccountBook::perps), for the status file: room
+  // for every instrument the process can hold.
+  std::unique_ptr<SeqlockedRows<LivePerp>> perp_pub =
+      std::make_unique<SeqlockedRows<LivePerp>>(max_instruments());
   std::int64_t perp_pub_ns = 0;
 
   // Shared instruments. The live attachment of each slot. Per instrument: each slot that seeded
@@ -1772,13 +1770,15 @@ void publish_perps(VenueRouter& v) noexcept {
   const Timestamp now = steady_now();
   if (now.ns - v.perp_pub_ns < 200'000'000) return;
   v.perp_pub_ns = now.ns;
-  VenueRouter::PerpPub p;
+  LivePerp* rows = v.perp_pub->begin_write();
+  const std::size_t cap = v.perp_pub->capacity();
+  std::size_t n = 0;
   for (const Instrument& inst : *v.insts) {
     if (inst.venue != v.vid || pb.row(inst.id).reports == 0) continue;
-    if (p.count == kMaxLivePerps) break;
-    fill_live_perp(p.rows[p.count++], pb, inst.id, v.vid, now);
+    if (n == cap) break;
+    fill_live_perp(rows[n++], pb, inst.id, v.vid, now);
   }
-  v.perp_pub.store(p);
+  v.perp_pub->end_write(n);
 }
 
 std::size_t gateway_hook(void* ctx) noexcept {
@@ -2612,7 +2612,9 @@ class Gateway {
 
   [[nodiscard]] bool open_status(const std::string& path, std::string* error) {
     started_ns_ = wall_now().ns;
-    return status_.open(path, error);
+    // No quote table: a gateway quotes nothing. A perp and a position row per instrument.
+    const auto n = static_cast<std::uint32_t>(max_instruments());
+    return status_.open(path, error, StatusTables{0, n, n});
   }
 
   // The snapshot, from what the network threads publish (their atomics) and what this thread
@@ -2687,11 +2689,11 @@ class Gateway {
         sb.maintenance_raw = lb.maintenance_raw;
         sb.as_of_ns = lb.as_of_ns;
       }
-      const VenueRouter::PerpPub pp = v.perp_pub.load();
-      for (std::uint32_t k = 0; k < pp.count && s.perp_count < kStatusMaxPerps; ++k) {
-        const LivePerp& lp = pp.rows[k];
+      std::vector<LivePerp> perp_rows;
+      v.perp_pub->load(perp_rows);
+      for (const LivePerp& lp : perp_rows) {
         const InstrumentId id{lp.instrument};
-        to_status_perp(s.perps[s.perp_count++],
+        to_status_perp(s.perps.emplace_back(),
                        lp,
                        instruments_.contains(id) ? instruments_.get(id).symbol.view() : "?");
       }
@@ -2725,10 +2727,9 @@ class Gateway {
           sa.refused[n] += r.refused[n].load(std::memory_order_relaxed);
       }
     }
+    s.positions.reserve(instruments_.size());
     for (const Instrument& inst : instruments_) {
-      if (g.position_count == kStatusMaxPositions) break;
-      const std::size_t k = g.position_count++;
-      StatusPosition& p = g.positions[k];
+      StatusPosition& p = s.positions.emplace_back();
       set_status_name(p.symbol, inst.symbol.view());
       p.venue = inst.venue.value;
       p.qty_raw = acct_.qty[inst.id.value].load(std::memory_order_relaxed);
@@ -2742,7 +2743,7 @@ class Gateway {
         const auto& owned = atts_[n]->owned;
         if (std::find(owned.begin(), owned.end(), inst.id) == owned.end()) continue;
         ++p.traders;
-        g.attachments[n].instruments[k / 64] |= std::uint64_t{1} << (k % 64);
+        p.attachments = static_cast<std::uint16_t>(p.attachments | (1U << n));
       }
     }
     for (std::size_t u = 0; u < acct_.und.count && u < kStatusMaxUnderlyings; ++u) {

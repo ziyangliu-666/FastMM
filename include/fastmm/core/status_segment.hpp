@@ -21,6 +21,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <vector>
 
 namespace fastmm {
 
@@ -60,13 +61,15 @@ inline constexpr std::uint64_t kStatusMagic = 0x315441545353464DULL;  // "MFSSTA
 // 30: the [[windows]] (open, next edge) and the tzdata release; quote obstacles 12 (window) and
 //     13 (not trading).
 // 31: a row for each of 31 venues (kMaxVenues) instead of 8; quote obstacle 14 (tier).
-inline constexpr std::uint32_t kStatusVersion = 31;
+// 32: the quote, perp and gateway position tables follow the fixed part, as many rows as the
+//     writer's instrument capacity (StatusTables), not 256, 32 and 256; a gateway position names
+//     its attachments; a quote side's leaves for each of 31 pool accounts.
+inline constexpr std::uint32_t kStatusVersion = 32;
 inline constexpr std::size_t kStatusMaxArms = 16;  // kMaxAbArms
 inline constexpr std::size_t kStatusMaxVenues = kMaxVenues;
 inline constexpr std::size_t kStatusMaxRejectReasons = 6;  // per kind (risk, venue)
 inline constexpr std::size_t kStatusMaxUnderlyings = 8;    // the first 8 of kMaxUnderlyings
 inline constexpr std::size_t kStatusMaxBalances = 32;      // kMaxLiveBalances
-inline constexpr std::size_t kStatusMaxPerps = 32;         // kMaxLivePerps
 
 enum class StatusRunState : std::uint8_t { Starting = 0, Running = 1, Stopping = 2, Stopped = 3 };
 [[nodiscard]] std::string_view to_string(StatusRunState s) noexcept;
@@ -253,7 +256,7 @@ static_assert(sizeof(StatusPerp) == 104);
 // ---- fastmm-gateway ---------------------------------------------------------------------------
 
 inline constexpr std::size_t kStatusMaxAttachments = 16;  // gw::kMaxAttachments
-inline constexpr std::size_t kStatusMaxPositions = 256;   // the first 256 instruments
+static_assert(kStatusMaxAttachments <= 16, "StatusPosition::attachments has a bit for each");
 // The gateway's refusals, counted per attachment and per venue in this order.
 inline constexpr std::size_t kStatusGatewayRefusals = 11;
 inline constexpr RejectReason kStatusGatewayRefusalReasons[kStatusGatewayRefusals] = {
@@ -280,11 +283,6 @@ struct StatusAttachment {
   std::int64_t attached_ns = 0;  // wall clock
   std::uint64_t md_dropped = 0;  // market-data events its rings dropped, every venue
   std::uint64_t refused[kStatusGatewayRefusals] = {};  // its orders the gateway refused, by reason
-  // The instruments it trades: bit i is positions[i].
-  std::uint64_t instruments[kStatusMaxPositions / 64] = {};
-  [[nodiscard]] bool trades(std::size_t position) const noexcept {
-    return position < kStatusMaxPositions && ((instruments[position / 64] >> (position % 64)) & 1U);
-  }
 };
 
 // The account's position in one instrument of the gateway's table.
@@ -294,7 +292,10 @@ struct StatusPosition {
   std::uint8_t shared = 0;        // [gateway.shared]: several strategies may trade it
   std::uint16_t owner_epoch = 0;  // the one attachment that trades it, 0 for none or several
   std::uint16_t traders = 0;      // attachments trading it
-  std::uint16_t pad_ = 0;
+  std::uint16_t attachments = 0;  // bit n: attachments[n] trades it
+  [[nodiscard]] bool traded_by(std::size_t attachment) const noexcept {
+    return attachment < kStatusMaxAttachments && ((attachments >> attachment) & 1U) != 0;
+  }
   std::int64_t qty_raw = 0;  // Qty raw (1e-8), signed: the account's (the venue's when it reports)
   // A shared instrument: what the account booked that no strategy holds (executions naming no
   // order, orders of sessions no attachment claims), and what the account's position differs from
@@ -324,7 +325,7 @@ struct StatusGatewayVenue {
 
 struct StatusGateway {
   std::uint32_t attachment_count = 0;
-  std::uint32_t position_count = 0;
+  std::uint32_t pad1_ = 0;
   // The account's kill switch is tripped ([gateway] max_loss or an operator's kill); its reason is
   // the snapshot's kill_reason, kill_latched says the kill file records it.
   std::uint8_t kill_active = 0;
@@ -342,7 +343,6 @@ struct StatusGateway {
   std::int64_t max_open_notional_raw = 0;
   StatusGatewayVenue venues[kStatusMaxVenues];
   StatusAttachment attachments[kStatusMaxAttachments];
-  StatusPosition positions[kStatusMaxPositions];
   // The account's net position per [gateway.underlying], over every venue.
   StatusUnderlying underlyings[kStatusMaxUnderlyings];
 };
@@ -362,9 +362,9 @@ struct StatusQuote {
   char symbol[24] = {};
   LiveQuoteInstrument q;
 };
-inline constexpr std::size_t kStatusMaxQuotes = 256;  // kMaxLiveQuotes
 
-struct StatusSnapshot {
+// The fixed part of the snapshot. The file holds it, then the quote and perp tables.
+struct StatusFixed {
   std::uint64_t magic = kStatusMagic;
   std::uint32_t version = kStatusVersion;
   std::uint32_t pid = 0;
@@ -469,10 +469,6 @@ struct StatusSnapshot {
   std::uint32_t balance_count = 0;
   std::uint32_t pad1_ = 0;
   StatusBalance balances[kStatusMaxBalances];
-  // The perp table: the engine's, or the gateway's accounts over every venue.
-  std::uint32_t perp_count = 0;
-  std::uint32_t pad2_ = 0;
-  StatusPerp perps[kStatusMaxPerps];
   // kind Gateway only, zero in an engine's segment. A gateway fills the header (pid, times, state,
   // dry_run, engine_name, venue_count, venues), kill_reason, kill_latched, kill_flags (bit 0 while
   // the account is killed) and the PnL fields with the account's, and leaves the rest zero.
@@ -481,10 +477,9 @@ struct StatusSnapshot {
   StatusTreasury treasury;
   // kind Engine: the pools' transfer lanes and sweeps (core/transfer_lane.hpp).
   LaneStatus lanes;
-  // kind Engine: every instrument in id order, and the strategy's metrics (ctx.metric).
-  std::uint32_t quote_count = 0;
+  // kind Engine: the strategy's metrics (ctx.metric).
   std::uint32_t metric_count = 0;
-  StatusQuote quotes[kStatusMaxQuotes];
+  std::uint32_t pad2_ = 0;
   LiveMetric metrics[kMaxStrategyMetrics];
   // kind Engine: the [[windows]] in the configuration's order, and the tzdata release the build
   // evaluates their zones with.
@@ -493,9 +488,28 @@ struct StatusSnapshot {
   char tzdata[16] = {};
   StatusTimeWindow windows[kStatusMaxWindows];
 };
-static_assert(std::is_trivially_copyable_v<StatusSnapshot>);
+static_assert(std::is_trivially_copyable_v<StatusFixed>);
 // Every version keeps the magic and the version at these offsets (after the 8-byte sequence).
-static_assert(offsetof(StatusSnapshot, magic) == 0 && offsetof(StatusSnapshot, version) == 8);
+static_assert(offsetof(StatusFixed, magic) == 0 && offsetof(StatusFixed, version) == 8);
+
+// The snapshot a writer publishes and a reader gets: the fixed part and the two tables, whose
+// length is the session's (the writer keeps as many rows as it was opened with, StatusTables).
+struct StatusSnapshot : StatusFixed {
+  // kind Engine: every instrument of the table in id order.
+  std::vector<StatusQuote> quotes;
+  // The perp table: the engine's, or the gateway's accounts over every venue.
+  std::vector<StatusPerp> perps;
+  // kind Gateway: the account's position in every instrument of the gateway's table.
+  std::vector<StatusPosition> positions;
+};
+
+// How many rows of each table a status file has room for; a writer makes them when it opens the
+// file, from the process's instrument capacity (max_instruments()) unless told otherwise.
+struct StatusTables {
+  std::uint32_t quotes = 0;
+  std::uint32_t perps = 0;
+  std::uint32_t positions = 0;
+};
 
 // Copies `s` into a fixed char array, truncating and always NUL-terminating.
 void set_status_name(char* dst, std::size_t capacity, std::string_view s) noexcept;
@@ -531,14 +545,19 @@ class StatusWriter {
   StatusWriter(const StatusWriter&) = delete;
   StatusWriter& operator=(const StatusWriter&) = delete;
   ~StatusWriter();
-  [[nodiscard]] bool open(const std::string& path, std::string* error);
+  // `tables` all zero: max_instruments() quote and perp rows, no positions (an engine's file).
+  [[nodiscard]] bool open(const std::string& path, std::string* error, StatusTables tables = {});
   [[nodiscard]] bool is_open() const noexcept { return seg_ != nullptr; }
+  [[nodiscard]] StatusTables tables() const noexcept { return tables_; }
+  // A table longer than the file's room is cut to it.
   void publish(const StatusSnapshot& s) noexcept;
   void close() noexcept;
 
  private:
   struct Segment;
   Segment* seg_ = nullptr;
+  std::size_t bytes_ = 0;
+  StatusTables tables_{};
 };
 
 class StatusReader {
@@ -552,8 +571,8 @@ class StatusReader {
   [[nodiscard]] bool open(const std::string& path, std::string* error);
   [[nodiscard]] bool is_open() const noexcept { return seg_ != nullptr; }
   // A consistent copy, or false if the writer kept it busy for all retries or the file does not
-  // hold a compatible snapshot.
-  [[nodiscard]] bool read(StatusSnapshot& out) const noexcept;
+  // hold a compatible snapshot. The tables are resized to the rows the writer published.
+  [[nodiscard]] bool read(StatusSnapshot& out) const;
   // The version of the status segment in the open file, 0 if it holds none (not yet published or
   // not a status file). Differs from kStatusVersion when a writer of another build owns the file.
   // After open() refused a file because it holds a segment of another version, that version.
@@ -563,6 +582,7 @@ class StatusReader {
  private:
   struct Segment;
   const Segment* seg_ = nullptr;
+  std::size_t bytes_ = 0;
   std::uint32_t refused_version_ = 0;
 };
 

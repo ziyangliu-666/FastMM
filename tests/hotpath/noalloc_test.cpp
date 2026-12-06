@@ -870,7 +870,9 @@ TEST_CASE("hotpath.noalloc: engine step with venue marks and funding") {
   CHECK(engine->perps().stats().reports == 21);
   CHECK(engine->perps().stats().mark_fallbacks >= 3);
   CHECK(strategy.seen == 21);
-  CHECK(engine->live_stats().perp_count == 1);
+  std::vector<LivePerp> perps;
+  engine->live_perps(perps);
+  CHECK(perps.size() == 1);
 }
 
 // [engine] checkpoint_s: the timer writes the strategy's state, the positions and the open orders

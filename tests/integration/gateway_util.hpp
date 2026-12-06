@@ -318,8 +318,8 @@ inline std::optional<StatusPosition> gateway_position(const std::string& gw_name
                                                       std::string_view symbol = "BTCUSDT") {
   const auto s = gateway_status(gw_name);
   if (!s) return std::nullopt;
-  for (std::uint32_t i = 0; i < s->gateway.position_count; ++i) {
-    if (std::string_view(s->gateway.positions[i].symbol) == symbol) return s->gateway.positions[i];
+  for (const StatusPosition& p : s->positions) {
+    if (std::string_view(p.symbol) == symbol) return p;
   }
   return std::nullopt;
 }

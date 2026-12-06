@@ -312,9 +312,11 @@ TEST_CASE("core.engine: the quote table says what each side asks for, works and 
   f.clock.advance(seconds(3));
   f.control(ControlCommand::TripVenueKill, kVenue1, KillReason::VenueFatal);
   const EngineLiveStats live = f.engine->live_stats();
-  REQUIRE(live.quote_count == 2);
-  const LiveQuoteInstrument& btc = live.quotes[kBtc.value];
-  const LiveQuoteInstrument& eth = live.quotes[kEth.value];
+  std::vector<LiveQuoteInstrument> rows;
+  f.engine->live_quotes(rows);
+  REQUIRE(rows.size() == 2);
+  const LiveQuoteInstrument& btc = rows[kBtc.value];
+  const LiveQuoteInstrument& eth = rows[kEth.value];
   CHECK(btc.instrument == kBtc.value);
   CHECK(btc.mid_raw == px("100.01").raw);
 
@@ -351,7 +353,6 @@ TEST_CASE("core.engine: the quote table says what each side asks for, works and 
   f.control(ControlCommand::ResetKill, kVenue1);
   REQUIRE(f.engine->set_quotes(kEth, DesiredQuotes{}));
   f.control(ControlCommand::ResetKill, kVenue1);
-  const EngineLiveStats after = f.engine->live_stats();
-  for (const LiveQuoteSide& s : after.quotes[kEth.value].sides)
-    CHECK(s.block == QuoteBlock::NotWanted);
+  f.engine->live_quotes(rows);
+  for (const LiveQuoteSide& s : rows[kEth.value].sides) CHECK(s.block == QuoteBlock::NotWanted);
 }

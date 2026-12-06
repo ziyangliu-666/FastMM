@@ -177,9 +177,9 @@ void underlying_metrics(Exposition& e,
 // asked and working quantities and the strategy's budget; fastmm_position per instrument;
 // fastmm_strategy_metric{name} for each ctx.metric.
 void quote_metrics(Exposition& e, const StatusSnapshot& s) {
-  const std::uint32_t n = std::min<std::uint32_t>(s.quote_count, kStatusMaxQuotes);
+  const std::size_t n = s.quotes.size();
   if (n != 0) {
-    const auto labels = [&](std::uint32_t k, std::size_t sd) {
+    const auto labels = [&](std::size_t k, std::size_t sd) {
       return fmt::format("symbol=\"{}\",side=\"{}\"",
                          label(name_of(s.quotes[k].symbol, sizeof s.quotes[k].symbol)),
                          sd == 0 ? "buy" : "sell");
@@ -218,12 +218,12 @@ void quote_metrics(Exposition& e, const StatusSnapshot& s) {
     };
     for (const Field& f : fields) {
       e.family(f.name, "gauge", f.help);
-      for (std::uint32_t k = 0; k < n; ++k)
+      for (std::size_t k = 0; k < n; ++k)
         for (std::size_t sd = 0; sd < 2; ++sd)
           e.value_of(f.name, labels(k, sd), f.value(s.quotes[k].q.sides[sd], s.updated_ns));
     }
     e.family("fastmm_position", "gauge", "position in the instrument, base units");
-    for (std::uint32_t k = 0; k < n; ++k)
+    for (std::size_t k = 0; k < n; ++k)
       e.value_of("fastmm_position",
                  fmt::format("symbol=\"{}\"",
                              label(name_of(s.quotes[k].symbol, sizeof s.quotes[k].symbol))),
@@ -292,7 +292,7 @@ void balance_metrics(Exposition& e, const StatusSnapshot& s) {
 // open_interest,mark_age_seconds,funding_age_seconds,valued_at_mark}{venue,symbol}: the perp table,
 // one series per derivative that has reported. Nothing before one does.
 void perp_metrics(Exposition& e, const StatusSnapshot& s) {
-  const std::size_t n = std::min<std::size_t>(s.perp_count, kStatusMaxPerps);
+  const std::size_t n = s.perps.size();
   if (n == 0) return;
   const auto labels = [&](const StatusPerp& p) {
     const std::string_view venue = p.venue < kStatusMaxVenues
@@ -794,9 +794,9 @@ void gateway_metrics(Exposition& e, const StatusSnapshot& s) {
   underlying_metrics(e, "fastmm_account", g.underlyings);
 
   e.family("fastmm_account_position", "gauge", "the account's position, base units");
-  const std::size_t np = std::min<std::size_t>(g.position_count, kStatusMaxPositions);
+  const std::size_t np = s.positions.size();
   for (std::size_t i = 0; i < np; ++i) {
-    const StatusPosition& p = g.positions[i];
+    const StatusPosition& p = s.positions[i];
     const std::uint8_t v = p.venue < kStatusMaxVenues ? p.venue : 0;
     e.value_of("fastmm_account_position",
                fmt::format("venue=\"{}\",instrument=\"{}\"",
@@ -809,7 +809,7 @@ void gateway_metrics(Exposition& e, const StatusSnapshot& s) {
            "a shared instrument: what the account holds that no strategy's position holds, base "
            "units");
   for (std::size_t i = 0; i < np; ++i) {
-    const StatusPosition& p = g.positions[i];
+    const StatusPosition& p = s.positions[i];
     if (p.shared == 0) continue;
     e.value_of("fastmm_account_unattributed",
                position_labels(s, p),
@@ -820,7 +820,7 @@ void gateway_metrics(Exposition& e, const StatusSnapshot& s) {
            "a shared instrument: the account's position less the strategies' and the unattributed "
            "part, base units; 0 when they agree");
   for (std::size_t i = 0; i < np; ++i) {
-    const StatusPosition& p = g.positions[i];
+    const StatusPosition& p = s.positions[i];
     if (p.shared == 0) continue;
     e.value_of("fastmm_account_unexplained",
                position_labels(s, p),
@@ -828,7 +828,7 @@ void gateway_metrics(Exposition& e, const StatusSnapshot& s) {
   }
   e.family("fastmm_gateway_instrument_traders", "gauge", "attachments trading the instrument");
   for (std::size_t i = 0; i < np; ++i) {
-    const StatusPosition& p = g.positions[i];
+    const StatusPosition& p = s.positions[i];
     e.value_of(
         "fastmm_gateway_instrument_traders", position_labels(s, p), static_cast<double>(p.traders));
   }
@@ -836,7 +836,7 @@ void gateway_metrics(Exposition& e, const StatusSnapshot& s) {
            "gauge",
            "session epoch of the attachment that trades the instrument; absent when none does");
   for (std::size_t i = 0; i < np; ++i) {
-    const StatusPosition& p = g.positions[i];
+    const StatusPosition& p = s.positions[i];
     if (p.owner_epoch == 0) continue;
     const std::uint8_t v = p.venue < kStatusMaxVenues ? p.venue : 0;
     e.value_of("fastmm_gateway_instrument_owner",
