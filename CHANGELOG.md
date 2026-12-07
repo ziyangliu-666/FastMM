@@ -5,9 +5,9 @@ All notable changes are recorded here (Keep a Changelog format).
 ## [Unreleased]
 
 ### Breaking changes
-- live: the gateway protocol is version 8 (the attach reply carries the table's room); strategies and gateway run from the same build.
+- live: the gateway protocol is version 9 (63 venues, room for 8192 known executions); strategies and gateway run from the same build.
 - core: the journal format is version 7 (the trading status in the instrument table, `InstrumentList` records); 0.14 does not read it.
-- apps: the status file is version 32; run `fastmm-top` from the same build as `fastmm-live`.
+- apps: the status file is version 33 (63 venue rows; `kill_flags`, `venue_kills` and `reduce_only_venues` are 64-bit); run `fastmm-top` from the same build as `fastmm-live`.
 - core: `EngineLiveStats` has no quote or perp table; `IEngineRunner::live_quotes` and `live_perps` return them.
 - python: the hot hook ABI is version 4; hooks cached for version 3 are compiled again.
 - store: schema 16, migrated in place after a copy to `<path>.v15.bak`; its old fills have NULL decision columns.
@@ -101,9 +101,13 @@ All notable changes are recorded here (Keep a Changelog format).
 - core: `ctx.factor`, `exposure`, `loading`, `set_loading` and `add_factor` read and change the ledger from a strategy.
 - strategies: `HedgeExecutor::set_factor` hedges a factor's net exposure over the hedge instrument's loading.
 - apps: `fastmm-ctl limits factor.<NAME>.max_net=...` sets a factor's limit; `underlying.<BASE>.max_net` still works.
+- config: `[markets]`, `[accounts]`, `[groups]` and `[links]` describe venues by exchange account and market; each account on each market is a venue, and `[venues]` still works.
+- core: `collateral = "unified"` puts an account's markets on one set of balance rows, in the engine and the simulator; the gateway refuses it.
 
 ### Changed
 - core: a pool holds up to 31 accounts, not 8; the per-account tables are as wide as the widest pool.
+- core: a session takes 63 venues and pool accounts, not 31; the kill switch and every set of venues is one 64-bit word.
+- core: `PoolHomesPlan` keeps its per-pool tables on the heap, so `EngineConfig` stays small inside the engine.
 - apps: the status file has a row for every instrument in its quote, perp and gateway position tables, not the first 256, 32 and 256.
 - core: the instrument tables are sized at start-up from the instrument table, no longer capped at 256.
 - core: `[engine] order_slots` sets the open orders the engine holds (4096 by default, 64 to 1048576).

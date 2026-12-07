@@ -21,7 +21,7 @@ The file holds an 8-byte sequence counter, the fixed part of the snapshot (`Stat
 1. The writer makes the counter odd, writes the fixed part and the rows, then makes it even again.
 2. A reader copies them and keeps the copy when the counter was even and unchanged across it; otherwise it retries.
 
-`magic` (`0x315441545353464D`, "MFSSTAT1" little-endian) and `version` (currently 32) sit at the same offsets in every version. The layout is internal ([Public API](public-api.md)): read it with `fastmm-top` from the same build. Another version is refused:
+`magic` (`0x315441545353464D`, "MFSSTAT1" little-endian) and `version` (currently 33) sit at the same offsets in every version. The layout is internal ([Public API](public-api.md)): read it with `fastmm-top` from the same build. Another version is refused:
 
 ```text
 <file> was written by a different FastMM build (status segment version <n>, this fastmm-top reads version <m>)
@@ -49,13 +49,13 @@ The file holds an 8-byte sequence counter, the fixed part of the snapshot (`Stat
 | `store_enabled` | u8 | 1 while a `[storage]` backend records the session (0: `backend = "none"`, a dry run, a warm standby before it takes over) |
 | `store_rows`, `store_errors`, `store_dropped` | u64 | rows the backend wrote, writes that failed, and records the engine dropped because the ring to the store was full. Either of the last two means a restart restores from an incomplete record ([Storage](storage.md#what-a-backend-guarantees)) |
 | `risk_reject_reasons`, `venue_reject_reasons` | 6 x {u64 count, u8 reason} | the most frequent `RejectReason`s, most frequent first; count 0 marks an unused entry |
-| `kills`, `kill_flags`, `venue_kills` | u64, u32, u32 | global kill switch trips, the current flag word, per-venue kill switch trips |
+| `kills`, `kill_flags`, `venue_kills` | u64, u64, u64 | global kill switch trips, the current flag word, per-venue kill switch trips |
 | `kill_latched` | u8 | 1 while a `max_loss` trip is latched in `[engine] kill_file` |
 | `flatten_state` | u8 | operator flatten: 0 off, 1 working, 2 flat, 3 timed out, 4 stopped ([Operating a running session](../how-to/operations/operate-a-running-session.md#flatten)) |
 | `flatten_instruments_left` | u32 | instruments in the flatten's scope that still hold a position |
 | `flatten_orders` | u64 | reduce-only orders the flatten has sent |
 | `reduce_only` | u8 | 1 while reduce-only mode holds the whole session ([Reduce-only mode](../how-to/operations/operate-a-running-session.md#reduce-only-mode)) |
-| `reduce_only_venues`, `reduce_only_instruments` | u32, u32 | the venues it was turned on for (bit per venue id), and the instruments it holds through any scope |
+| `reduce_only_venues`, `reduce_only_instruments` | u64, u32 | the venues it was turned on for (bit per venue id), and the instruments it holds through any scope |
 | `kind` | u8 | 0 `fastmm-live`, 1 `fastmm-gateway` |
 | `realized_pnl_raw`, `unrealized_pnl_raw`, `fees_raw` | i64 | settlement currency, or `[accounting] reporting_currency` when it is set; raw fixed point (divide by 1e8) |
 | `pnl_carry_raw` | i64 | net PnL of earlier sessions that `[risk] max_loss` is measured against, from `[engine] kill_file` |
@@ -65,7 +65,7 @@ The file holds an 8-byte sequence counter, the fixed part of the snapshot (`Stat
 | `param_control_published`, `param_control_applied` | u64, u64 | the sequence number of the last update the control socket sent, and of the last of those the engine has applied; equal once nothing is pending |
 | `risk_tokens`, `risk_token_wait_ns`, `risk_orders_per_sec`, `risk_burst` | i64, i64, u32, u32 | the `[risk] orders_per_sec` bucket every account shares: whole tokens left (-1 with the limit off), how long until the next while it is empty, and its rate and burst as the engine applies them now |
 | `latency` | 7 x {count, p50_ns, p99_ns, p999_ns, max_ns} | engine latency intervals, below |
-| `venues` | 31 x venue entry | below |
+| `venues` | 63 x venue entry | below |
 | `underlyings` | 8 x underlying entry | `[risk.underlying]`, in the order of the configuration's base assets: `name` (char[16], empty for an unused entry), `known` (u8: 0 while an inverse contract with a position has no mark), `net_raw` (i64, base units, signed), `max_net_raw` (i64, the limit applied now, 0 none) |
 | `balance_count`, `balances` | u32, 32 x balance entry | the balance table ([below](#balance-entry)); a gateway's is the account's over every strategy |
 | `ab_test`, `ab_arms` | char[40], 16 x char[24] | the `[ab]` test's name and its arms', empty without a test |
@@ -118,7 +118,7 @@ The venue's view of a derivative ([Perpetuals](strategy-api.md#perpetuals)).
 | Bit | Value | Meaning |
 |---|---|---|
 | 0 | `0x1` | global kill switch: no new orders on any venue |
-| 1 + venue id | `0x2` (venue 0), `0x4` (venue 1), ... | one venue only; venues from id 30 share bit 31 |
+| 1 + venue id | `0x2` (venue 0), `0x4` (venue 1), ... | one venue only; venues from id 62 share bit 63 |
 
 ### Kill reasons
 

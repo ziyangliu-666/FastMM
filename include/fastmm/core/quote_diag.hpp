@@ -18,7 +18,8 @@ namespace fastmm {
 inline constexpr std::size_t kQuoteNoteLen = 24;  // QuoteNote::reason, NUL-terminated
 inline constexpr std::size_t kMaxStrategyMetrics = 32;
 inline constexpr std::size_t kStrategyMetricNameLen = 24;
-inline constexpr std::size_t kQuoteDiagAccounts = PoolMembers::kMax;  // a pool's accounts
+// The accounts of a pool a quote side shows its leaves for: the first 31.
+inline constexpr std::size_t kQuoteDiagAccounts = 31;
 
 // The first obstacle between what the strategy asked for on a side and orders working there. The
 // engine checks them in this order, except that a venue kill comes before the pull it causes.

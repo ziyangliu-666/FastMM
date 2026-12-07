@@ -178,16 +178,16 @@ class RiskEngine {
   [[nodiscard]] bool venue_killed(VenueId v) const noexcept {
     return (kill_.load(std::memory_order_acquire) & venue_bit(v)) != 0;
   }
-  // Bit 0 is the global flag; venues 0..30 get bits 1..31 (venues beyond share bit 31).
+  // Bit 0 is the global flag; venues 0..62 get bits 1..63 (venues beyond share bit 63).
   static_assert(kKillVenueSlots == kMaxVenues, "every venue id has a kill bit of its own");
-  [[nodiscard]] static constexpr std::uint32_t venue_bit(VenueId v) noexcept {
-    return 1U << (1U + (v.value < 31U ? v.value : 30U));
+  [[nodiscard]] static constexpr std::uint64_t venue_bit(VenueId v) noexcept {
+    return std::uint64_t{1} << (1U + (v.value < 63U ? v.value : 62U));
   }
-  // Slot of `v` in per-venue tables sized kKillVenueSlots (the ids that share bit 31 share a slot).
+  // Slot of `v` in per-venue tables sized kKillVenueSlots (the ids that share bit 63 share a slot).
   [[nodiscard]] static constexpr std::size_t venue_slot(VenueId v) noexcept {
     return v.value < kKillVenueSlots ? v.value : kKillVenueSlots - 1;
   }
-  [[nodiscard]] std::uint32_t kill_flags() const noexcept {
+  [[nodiscard]] std::uint64_t kill_flags() const noexcept {
     return kill_.load(std::memory_order_acquire);
   }
   [[nodiscard]] static constexpr bool cancel_allowed() noexcept { return true; }
@@ -409,7 +409,7 @@ class RiskEngine {
                                         const RiskInputs& in,
                                         Qty exclude_open,
                                         bool count_order) noexcept {
-    const std::uint32_t kill = kill_.load(std::memory_order_acquire);
+    const std::uint64_t kill = kill_.load(std::memory_order_acquire);
     if (FASTMM_UNLIKELY((kill & 1U) != 0) && !in.flatten) return RejectReason::KillSwitch;
     if (FASTMM_UNLIKELY((kill & venue_bit(o.venue)) != 0)) return RejectReason::VenueKilled;
     if (FASTMM_UNLIKELY(!inst.enabled() || o.instrument.value >= md_.size()))
@@ -554,7 +554,7 @@ class RiskEngine {
   RiskLimits limits_{};
   TokenBucket bucket_{};
   RiskStats stats_{};
-  alignas(kCacheLine) std::atomic<std::uint32_t> kill_{0};
+  alignas(kCacheLine) std::atomic<std::uint64_t> kill_{0};
   FixedArray<MdState> md_{max_instruments()};
   // [accounting], after md_: its layout is the hot path's.
   bool portfolio_ = false;  // an exposure cap or fx_gate_: the portfolio block runs

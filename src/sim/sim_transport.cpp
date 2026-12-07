@@ -85,8 +85,8 @@ SimTransport::SimTransport(const SimClock& clock,
     ++n_links_;
   }
   if (!cfg.accounts.empty())
-    accounts_ =
-        std::make_unique<SimAccounts>(instruments, cfg.accounts, cfg.initial_margin, &cfg.pools);
+    accounts_ = std::make_unique<SimAccounts>(
+        instruments, cfg.accounts, cfg.initial_margin, &cfg.pools, &cfg.collateral);
   if (cfg.pools.active) order_venues_ = std::make_unique<OrderVenues>();
   if (cfg.own_orders_in_feed) {
     const std::size_t n = instruments.size() == 0 ? 1 : instruments.size();
@@ -408,9 +408,9 @@ void SimTransport::publish_positions(Timestamp now,
 }
 
 void SimTransport::publish_reconcile(Timestamp ts,
-                                     std::uint32_t venues,
+                                     VenueMask venues,
                                      std::span<const ReconcileMsg> positions) noexcept {
-  for (std::uint32_t v = 0; v < 32; ++v) {
+  for (std::uint32_t v = 0; v < kMaxVenues; ++v) {
     if (((venues >> v) & 1U) == 0) continue;
     Link* l = link_of_venue(VenueId{static_cast<std::uint8_t>(v)});
     if (l == nullptr) continue;

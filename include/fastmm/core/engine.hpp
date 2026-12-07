@@ -316,7 +316,7 @@ class Engine {
       own_shown_ids_.reserve(list_cap_);
     }
     setup_exposure();
-    balances_->build(instruments_, cfg.fees, cfg.balance, &cfg_.pools);
+    balances_->build(instruments_, cfg.fees, cfg.balance, &cfg_.pools, &cfg_.collateral);
     {
       // The instruments listed while the session runs, each on every account of its venue's pool.
       std::size_t accounts = 1;
@@ -332,8 +332,7 @@ class Engine {
     // and the members of their pools.
     for (const Instrument& inst : instruments_) {
       for (const VenueId v : cfg_.pools.members(inst.venue)) {
-        if (v.value < 32U && ((cfg.await_reconcile >> v.value) & 1U) != 0)
-          awaiting_ |= venue_mask(v);
+        if (has_venue(cfg.await_reconcile, v)) awaiting_ |= venue_mask(v);
       }
     }
     // An earlier session's orders are adopted only before this one has sent anything there.
@@ -499,9 +498,9 @@ class Engine {
     if (lanes_on_) {
       lane_start_ = now_;
       sweep_timer_ = timers_.add(now_, kSweepPeriod, /*repeat=*/true);
-      std::uint32_t live = 0;
+      VenueMask live = 0;
       for (std::size_t v = 0; v < kMaxVenues; ++v) {
-        if (lanes_[v] != nullptr && !lanes_[v]->config().dry_run) live |= 1U << v;
+        if (lanes_[v] != nullptr && !lanes_[v]->config().dry_run) live |= VenueMask{1} << v;
       }
       set_lanes_live(live);
     }
@@ -753,7 +752,11 @@ class Engine {
         "venue 7",  "venue 8",  "venue 9",  "venue 10", "venue 11", "venue 12", "venue 13",
         "venue 14", "venue 15", "venue 16", "venue 17", "venue 18", "venue 19", "venue 20",
         "venue 21", "venue 22", "venue 23", "venue 24", "venue 25", "venue 26", "venue 27",
-        "venue 28", "venue 29", "venue 30"};
+        "venue 28", "venue 29", "venue 30", "venue 31", "venue 32", "venue 33", "venue 34",
+        "venue 35", "venue 36", "venue 37", "venue 38", "venue 39", "venue 40", "venue 41",
+        "venue 42", "venue 43", "venue 44", "venue 45", "venue 46", "venue 47", "venue 48",
+        "venue 49", "venue 50", "venue 51", "venue 52", "venue 53", "venue 54", "venue 55",
+        "venue 56", "venue 57", "venue 58", "venue 59", "venue 60", "venue 61", "venue 62"};
     static_assert(std::size(kById) == kMaxVenues);
     if (v.value < cfg_.venue_names.size() && !cfg_.venue_names[v.value].empty())
       return cfg_.venue_names[v.value];
@@ -856,13 +859,13 @@ class Engine {
   // The scopes it was turned on for: the whole session, the venues (bit per venue id), and how
   // many instruments it holds through any of them.
   [[nodiscard]] bool reduce_only_session() const noexcept { return ro_session_; }
-  [[nodiscard]] std::uint32_t reduce_only_venues() const noexcept { return ro_venues_; }
+  [[nodiscard]] VenueMask reduce_only_venues() const noexcept { return ro_venues_; }
   [[nodiscard]] std::uint32_t reduce_only_count() const noexcept { return ro_count_; }
   // A venue's orders and position are being reconciled, or (EngineConfig::await_reconcile) have
   // not been since the session started: the positions may still be missing fills.
   [[nodiscard]] bool reconciling() const noexcept { return (reconciling_ | awaiting_) != 0; }
   // Venues whose first reconciliation has not ended (EngineConfig::await_reconcile).
-  [[nodiscard]] std::uint32_t awaiting_reconcile() const noexcept { return awaiting_; }
+  [[nodiscard]] VenueMask awaiting_reconcile() const noexcept { return awaiting_; }
   // max_param_age is set and no ParamUpdate was applied within it (or none yet).
   [[nodiscard]] bool params_stale() const noexcept { return (quoting_off_ & kOffParams) != 0; }
   // The session's sentinel lease is lost or not granted yet (ControlCommand::Lease).
@@ -1148,7 +1151,7 @@ class Engine {
   void pool_load(VenueId primary, PoolLoad& out) const noexcept {
     out.count = 0;
     out.members = cfg_.pools.members(primary);
-    const std::uint32_t unusable = unusable_pub_.load(std::memory_order_relaxed);
+    const VenueMask unusable = unusable_pub_.load(std::memory_order_relaxed);
     for (std::size_t k = 0; k < out.members.size(); ++k) {
       const VenueId v = out.members[k];
       out.limit_10s[k] =
@@ -1184,7 +1187,7 @@ class Engine {
   // the day's budget is used. Any thread.
   [[nodiscard]] bool sweeping(VenueId primary) const noexcept {
     const VenueId p = cfg_.pools.primary(primary);
-    return p.value < 32 && (lanes_live_pub_.load(std::memory_order_relaxed) & (1U << p.value)) != 0;
+    return has_venue(lanes_live_pub_.load(std::memory_order_relaxed), p);
   }
   // The pool's lane; null without one. Engine thread.
   [[nodiscard]] const TransferLane* lane(VenueId primary) const noexcept {
@@ -2814,7 +2817,8 @@ class Engine {
     records_.init(r, RecordType::Kill, InstrumentId{}, venue, now_, now_);
     if (per_venue) r.hdr.flags |= RecordHeader::kVenue;
     r.reason = reason;
-    r.kill_flags = risk_.kill_flags();
+    r.kill_flags = static_cast<std::uint32_t>(risk_.kill_flags());
+    r.kill_flags_hi = static_cast<std::uint32_t>(risk_.kill_flags() >> 32);
     r.kills = stats_.kills;
     r.venue_kills = stats_.venue_kills;
     r.realized = positions_.total_realized();
@@ -4167,7 +4171,7 @@ class Engine {
         set_lease(c.arg != 0);
         break;
       case ControlCommand::HandOver:
-        hand_over(static_cast<std::uint32_t>(c.arg));
+        hand_over(static_cast<VenueMask>(c.arg));
         break;
     }
   }
@@ -4178,11 +4182,11 @@ class Engine {
   // orders has its quotes held where they rest. The other instruments' quotes are pulled and every
   // working order on a venue that does not keep its orders is cancelled. Cancels still go out (a
   // hazard's or a window's pull): the successor's reconciliation sees what rests when it looks.
-  FASTMM_NOINLINE void hand_over(std::uint32_t kept) noexcept {
+  FASTMM_NOINLINE void hand_over(VenueMask kept) noexcept {
     if (handed_over_) return;
     handed_over_ = true;
     handover_kept_ = kept;
-    awaiting_ = ~0U;
+    awaiting_ = kAllVenues;
     enter_api();
     Placer place{this};
     for (const Instrument& inst : instruments_) {
@@ -4467,10 +4471,7 @@ class Engine {
 
   // ---- operator scopes and flatten -------------------------------------------------------------
 
-  static_assert(kMaxVenues <= 32, "the bit sets per venue id are 32-bit");
-  [[nodiscard]] static constexpr std::uint32_t venue_mask(VenueId v) noexcept {
-    return v.value < 32U ? (1U << v.value) : 0U;
-  }
+  static_assert(kMaxVenues <= 64, "a VenueMask has a bit for every venue id");
   [[nodiscard]] bool venue_is_pulled(VenueId v) const noexcept {
     return (venue_pulled_ & venue_mask(v)) != 0;
   }
@@ -5655,16 +5656,16 @@ class Engine {
     const std::size_t n = m.size();
     const VenueId h = home_[id.value];
     std::array<std::int64_t, PoolMembers::kMax> open_on{};
-    std::uint32_t carrying = 0;
+    std::uint64_t carrying = 0;  // bit per pool index
     oms_.for_each_open_order(id, [&](Handle<Order>, const Order& o) {
       if (o.side != side) return;
       const std::size_t k = pool_index(inst.venue, o.venue);
       open_on[k] += o.leaves_qty().raw;
-      carrying |= 1U << k;
+      carrying |= std::uint64_t{1} << k;
     });
     const auto carriers = static_cast<std::uint32_t>(std::popcount(carrying));
     const std::uint32_t limit = cfg_.homes.of(inst.venue).reduce_accounts;
-    const std::uint32_t home_bit = h.valid() ? 1U << pool_index(inst.venue, h) : 0;
+    const std::uint64_t home_bit = h.valid() ? std::uint64_t{1} << pool_index(inst.venue, h) : 0;
     const bool only_home_carries = carrying != 0 && carrying == home_bit;
     VenueId first{};
     for (int pass = 0; pass < 2; ++pass) {
@@ -5674,8 +5675,8 @@ class Engine {
         const Qty held = holding(id, v);
         const std::int64_t dir = side == Side::Sell ? held.raw : -held.raw;
         if (dir <= 0 || !tradable(inst, Qty::from_raw(dir), px)) continue;
-        const bool allowed =
-            (carrying & (1U << k)) != 0 || carriers < limit || (pass == 0 && only_home_carries);
+        const bool allowed = (carrying & (std::uint64_t{1} << k)) != 0 || carriers < limit ||
+                             (pass == 0 && only_home_carries);
         if (!allowed) continue;
         if (sizing) return v;
         if (!first.valid()) first = v;
@@ -5871,7 +5872,7 @@ class Engine {
   // What pool_load reads of the accounts: each one's 10 s order limit and whether it is usable.
   void publish_pool() noexcept {
     if (!homes_on_) return;
-    std::uint32_t unusable = 0;
+    VenueMask unusable = 0;
     for (std::uint32_t v = 0; v < kMaxVenues; ++v) {
       const VenueId id{static_cast<std::uint8_t>(v)};
       if (!account_usable(id)) unusable |= venue_mask(id);
@@ -5885,14 +5886,14 @@ class Engine {
 
   // The sweep, every kSweepPeriod: late transfers, the breaker, then each sweeping pool's pieces.
   FASTMM_NOINLINE void sweep_tick() noexcept {
-    std::uint32_t live = 0;
+    VenueMask live = 0;
     for (std::size_t v = 0; v < kMaxVenues; ++v) {
       TransferLane* lane = lanes_[v].get();
       if (lane == nullptr) continue;
       note_late(*lane);
       const BreakerState b = lane->breaker(now_);
       const bool open = b == BreakerState::Closed && !lane->day_spent(now_);
-      if (open && !lane->config().dry_run) live |= 1U << v;
+      if (open && !lane->config().dry_run) live |= VenueMask{1} << v;
       if (!open || !balances_live_ || risk_.killed() || risk_.venue_killed(lane->primary()))
         continue;
       sweep_pool(*lane);
@@ -5929,7 +5930,7 @@ class Engine {
       out.blocked = static_cast<std::uint8_t>(out.blocked + l.blocked_assets);
     }
   }
-  void set_lanes_live(std::uint32_t live) noexcept {
+  void set_lanes_live(VenueMask live) noexcept {
     lanes_live_ = live;
     lanes_live_pub_.store(live, std::memory_order_relaxed);
   }
@@ -5937,7 +5938,7 @@ class Engine {
   // with a usable home.
   [[nodiscard]] bool sweeping(const Instrument& inst) const noexcept {
     if (FASTMM_LIKELY(!lanes_on_) || inst.is_derivative() || inst.venue.value >= kMaxVenues ||
-        (lanes_live_ & (1U << inst.venue.value)) == 0)
+        !has_venue(lanes_live_, inst.venue))
       return false;
     const VenueId h = home_[inst.id.value];
     return h.valid() && account_usable(h) && !lanes_[inst.venue.value]->blocked(inst.base.view());
@@ -6208,7 +6209,7 @@ class Engine {
           venue_name(lane.primary()),
           lane.config().breaker.ns / 1'000'000'000);
     }
-    set_lanes_live(lanes_live_ & ~(1U << lane.primary().value));
+    set_lanes_live(lanes_live_ & ~venue_mask(lane.primary()));
   }
   // The transfer moved: what the flows did not apply yet moves the estimates now. The payer's at
   // `at`, the receiver's at the send (a report that already has it does not get it twice).
@@ -6277,14 +6278,14 @@ class Engine {
     switch (c.arg) {
       case kSweepOff:
         lane.set_off();
-        set_lanes_live(lanes_live_ & ~(1U << primary.value));
+        set_lanes_live(lanes_live_ & ~venue_mask(primary));
         break;
       case kSweepOn:
         lane.set_on();
         break;
       case kSweepPause:
         lane.pause(now_);
-        set_lanes_live(lanes_live_ & ~(1U << primary.value));
+        set_lanes_live(lanes_live_ & ~venue_mask(primary));
         break;
       case kSweepNow:
         if (instruments_.contains(c.hdr.instrument)) sweep_now_[c.hdr.instrument.value] = true;
@@ -7770,23 +7771,23 @@ class Engine {
   bool queue_on_ = false;
   // A venue has reported balances: orders update their holds and check_balance applies.
   bool balances_live_ = false;
-  bool exposure_on_ = false;       // the OMS and the positions feed exposure_ (follow_exposure)
-  std::uint32_t reconciling_ = 0;  // bit per venue between its reconciliation's Begin and End
+  bool exposure_on_ = false;   // the OMS and the positions feed exposure_ (follow_exposure)
+  VenueMask reconciling_ = 0;  // bit per venue between its reconciliation's Begin and End
   static constexpr Duration kReconcileHold = milliseconds(250);
   Timestamp reconcile_hold_until_{};  // check_reconcile_hold: the held quotes are pulled after it
   bool reconcile_hold_over_ = false;  // ... and have been, for this reconciliation
   // Bit per venue whose first reconciliation since the start has not ended (await_reconcile): its
   // position is the store's plus whatever the execution replay has booked so far, so no order is
   // sent (NotReconciled) and quoting stays off until every one of them has.
-  std::uint32_t awaiting_ = 0;
+  VenueMask awaiting_ = 0;
   // The reconciliation in progress was preceded by a complete execution replay, so what it reports
   // is the venue's own and nothing in it has to be estimated (ReconcileMsg::kExecutionsExact).
   bool reconcile_exact_ = false;
   // Bit per venue whose first reconciliation adopts an earlier session's orders (adopt_venues).
-  std::uint32_t adopting_ = 0;
+  VenueMask adopting_ = 0;
   // ControlCommand::HandOver: the session handed its orders over; the venues whose orders stay.
   bool handed_over_ = false;
-  std::uint32_t handover_kept_ = 0;
+  VenueMask handover_kept_ = 0;
   bool param_deadline_armed_ = false;  // param_deadline_ applies (max_param_age set, fresh)
   Timestamp param_deadline_{};
   TimerId param_timer_{};            // the engine's one-shot max_param_age timer
@@ -7821,11 +7822,11 @@ class Engine {
   FixedArray<std::uint8_t> closed_{inst_cap_};
   // The flatten slice each instrument has in flight (invalid: none).
   FixedArray<ClientOrderId> flatten_order_{inst_cap_};
-  std::uint32_t venue_pulled_ = 0;
+  VenueMask venue_pulled_ = 0;
   // Reduce-only mode by scope (ControlCommand::ReduceOnly), and reduce_only_ per instrument, the
   // union the risk check reads; ro_count_ instruments it holds.
   bool ro_session_ = false;
-  std::uint32_t ro_venues_ = 0;
+  VenueMask ro_venues_ = 0;
   FixedArray<bool> ro_inst_{inst_cap_};
   FixedArray<bool> reduce_only_{inst_cap_};
   std::uint32_t ro_count_ = 0;
@@ -7846,7 +7847,7 @@ class Engine {
   TimerId window_timer_{};
   // Bit per venue whose order link is not live (ConnectionStateMsg channel 1): the pool routing
   // skips such a member.
-  std::uint32_t order_link_down_ = 0;
+  VenueMask order_link_down_ = 0;
   // New orders and replaces sent per account, for order_budget against the connector's
   // OrderBudget::orders_taken; and per pool primary, where the next automatic choice starts.
   std::array<std::uint64_t, kMaxVenues> sent_orders_{};
@@ -7928,8 +7929,8 @@ class Engine {
   std::array<std::unique_ptr<TransferLane>, kMaxVenues> lanes_{};
   // A lane sweeps now (sweep on, not a dry run, the breaker closed, the day's budget left): the
   // routing sends its reducing spot orders home. Set by sweep_tick and the lane's records.
-  std::uint32_t lanes_live_ = 0;  // bit per primary
-  std::atomic<std::uint32_t> lanes_live_pub_{0};
+  VenueMask lanes_live_ = 0;  // bit per primary
+  std::atomic<VenueMask> lanes_live_pub_{0};
   TimerId sweep_timer_{};
   Timestamp lane_start_{};
   // What the sweep knows of each account's holding of each instrument: the base total it last saw
@@ -7974,13 +7975,13 @@ class Engine {
   std::array<std::atomic<std::int64_t>, kMaxVenues> hold_amt_pub_{};
   // By venue id: its 10 s order limit and whether it is usable, as publish_pool() last saw them.
   std::array<std::atomic<std::int64_t>, kMaxVenues> limit_pub_{};
-  std::atomic<std::uint32_t> unusable_pub_{0};
+  std::atomic<VenueMask> unusable_pub_{0};
   // Venues that have ended a balance snapshot, and the pools whose homes were reconciled once
   // every account of theirs had (bit per primary).
-  std::uint32_t snapshot_seen_ = 0;
-  std::uint32_t homes_reconciled_ = 0;
+  VenueMask snapshot_seen_ = 0;
+  VenueMask homes_reconciled_ = 0;
   // Venues whose feed shows our orders (bit v), and our quantity there; null when there are none.
-  std::uint32_t own_venues_ = 0;
+  VenueMask own_venues_ = 0;
   std::unique_ptr<OwnQuantity> own_;
   // Our quantity a simulated feed shows (OwnLevelsMsg), per instrument and side by price, and what
   // of it the book holds now (show_own); null without venues whose feed shows our orders.

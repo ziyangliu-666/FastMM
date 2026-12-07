@@ -175,7 +175,7 @@ class StrategyHarness {
   }
   // The orders handed to a successor (ControlCommand::HandOver, as fastmm-live sends it for a
   // `handoff keep`); `kept`: bit per venue whose orders stay.
-  void hand_over(std::uint32_t kept = ~0U) {
+  void hand_over(VenueMask kept = kAllVenues) {
     ControlMsg c{};
     init_header(c, EventType::Control);
     c.command = ControlCommand::HandOver;

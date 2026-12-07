@@ -100,7 +100,7 @@ struct CapacityConfig {
   double max_notional = 0.0;
   // The accounts priced, bit per VenueId ([capacity] venues: those venues and their pools'
   // members); the others are neither priced nor counted.
-  std::uint32_t accounts = ~0U;
+  VenueMask accounts = kAllVenues;
   [[nodiscard]] bool on() const noexcept { return mode != CapacityMode::Off; }
 };
 
@@ -289,7 +289,7 @@ class CapacityPrice {
   [[nodiscard]] double floor() const noexcept { return floor_; }
   // Whether orders on `account` are priced ([capacity] venues).
   [[nodiscard]] bool prices(VenueId account) const noexcept {
-    return account.value < 32 && ((cfg_.accounts >> account.value) & 1U) != 0;
+    return has_venue(cfg_.accounts, account);
   }
 
   // Whether a refusal below the price is enforced for a new order or for a move.

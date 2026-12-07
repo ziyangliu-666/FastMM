@@ -123,7 +123,7 @@ class BacktestSession {
   // start_at: when trading starts, the venues that reconcile then (bit per venue id) and the
   // checkpoint's bytes the strategy restores then.
   Timestamp trade_at_{};
-  std::uint32_t trade_venues_ = 0;
+  VenueMask trade_venues_ = 0;
   std::string staged_state_;
   std::uint32_t staged_version_ = 0;  // its state_version
   bool staged_empty_ = false;         // the checkpoint has no strategy bytes

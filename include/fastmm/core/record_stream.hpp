@@ -215,16 +215,21 @@ static_assert(sizeof(FundingRecord) == 192 && std::is_trivially_copyable_v<Fundi
 // A kill switch trip. hdr.flags & kVenue marks a per-venue trip (hdr.venue names it).
 struct KillRecord {
   RecordHeader hdr;
-  KillReason reason;          // 64
-  std::uint8_t pad0_[3];      // -> 68
-  std::uint32_t kill_flags;   // 68  RiskEngine::kill_flags()
-  std::uint64_t kills;        // 72  global trips so far
-  std::uint64_t venue_kills;  // 80
-  Notional realized;          // 88
-  Notional unrealized;        // 96
-  Notional fees;              // 104
-  Notional pnl_carry;         // 112
-  std::uint8_t pad_[8];       // -> 128
+  KillReason reason;            // 64
+  std::uint8_t pad0_[3];        // -> 68
+  std::uint32_t kill_flags;     // 68  RiskEngine::kill_flags(), venues 0 to 30
+  std::uint64_t kills;          // 72  global trips so far
+  std::uint64_t venue_kills;    // 80
+  Notional realized;            // 88
+  Notional unrealized;          // 96
+  Notional fees;                // 104
+  Notional pnl_carry;           // 112
+  std::uint32_t kill_flags_hi;  // 120 venues 31 to 62 (zero in older records)
+  std::uint8_t pad_[4];         // -> 128
+
+  [[nodiscard]] std::uint64_t flags() const noexcept {
+    return kill_flags | (std::uint64_t{kill_flags_hi} << 32);
+  }
 };
 static_assert(sizeof(KillRecord) == 128 && std::is_trivially_copyable_v<KillRecord>);
 

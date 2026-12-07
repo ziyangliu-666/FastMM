@@ -124,10 +124,21 @@ struct JournalFileHeader {
   // The engine clock at the end of the previous part, which the first kEngineTime delta of this
   // one continues from (kHeaderEngineClock).
   std::int64_t engine_clock_ns;
-  std::uint8_t reserved[84];
+  // Venues 32 to 63 of await_reconcile and adopt_venues (zero in older files).
+  std::uint32_t await_reconcile_hi;
+  std::uint32_t adopt_venues_hi;
+  std::uint8_t reserved[76];
   std::uint32_t crc32c;  // over the preceding 252 bytes
 };
 static_assert(sizeof(JournalFileHeader) == 256 && std::is_trivially_copyable_v<JournalFileHeader>);
+
+// The header's venue sets, both halves.
+[[nodiscard]] inline std::uint64_t await_venues(const JournalFileHeader& h) noexcept {
+  return h.await_reconcile | (std::uint64_t{h.await_reconcile_hi} << 32);
+}
+[[nodiscard]] inline std::uint64_t adopt_venues(const JournalFileHeader& h) noexcept {
+  return h.adopt_venues | (std::uint64_t{h.adopt_venues_hi} << 32);
+}
 
 static_assert(offsetof(JournalFileHeader, session_epoch) == 112 &&
               offsetof(JournalFileHeader, param_count) == 132 &&
@@ -328,8 +339,8 @@ struct JournalSessionInfo {
   std::uint16_t session_epoch = 0;
   bool quoting_enabled = true;
   std::uint64_t replace_venues = 0;     // bit v: venue v used cancel-replace
-  std::uint32_t await_reconcile = 0;    // EngineConfig::await_reconcile
-  std::uint32_t adopt_venues = 0;       // EngineConfig::adopt_venues
+  std::uint64_t await_reconcile = 0;    // EngineConfig::await_reconcile
+  std::uint64_t adopt_venues = 0;       // EngineConfig::adopt_venues
   bool own_in_feed = false;             // kHeaderOwnInFeed
   std::string_view config_toml;         // effective configuration (Config::effective_toml())
   const ParamSchema* params = nullptr;  // the strategy's parameter schema (v3 parameter table)

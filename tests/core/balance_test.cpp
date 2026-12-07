@@ -871,3 +871,65 @@ TEST_CASE("core.balance: the accounts of a pool keep their late moves apart") {
   CHECK(b.balance(kSpotVenue, "BTC").free == nt("0.01"));
   CHECK(b.balance(kSpotVenue, "BTC").locked.is_zero());
 }
+
+TEST_CASE("core.balance: a unified account's venues keep one row per asset") {
+  const InstrumentTable t = make_table();
+  CollateralPlan col;
+  REQUIRE(col.share(kPerpVenue, kSpotVenue));
+  BalanceBook b;
+  b.build(t, FeeTable::from_bps(0, 10), {}, nullptr, &col);
+  // BTC, USDT, ETH and the account row, all under the spot venue: the perpetual's USDT is the
+  // spot venue's.
+  CHECK(b.size() == 4);
+  CHECK(b.on_report(report(kPerpVenue, "USDT", "1000", "0", 5)));
+  CHECK(b.balance(kSpotVenue, "USDT").free == nt("1000"));
+  CHECK(b.balance(kPerpVenue, "USDT").free == nt("1000"));
+  CHECK(b.row(1).venue == kSpotVenue);
+  // A snapshot of the spot venue clears what it reports, not what only the perpetual's venue does.
+  REQUIRE(b.on_report(report(kPerpVenue, "USD", "20000", "0", 6, BalanceMsg::kAccount)));
+  b.on_report(report(kSpotVenue, "BTC", "0.5", "0", 9, BalanceMsg::kSnapshot));
+  b.on_report(
+      report(kSpotVenue, "", "0", "0", 9, BalanceMsg::kSnapshot | BalanceMsg::kSnapshotEnd));
+  CHECK(b.balance(kSpotVenue, "BTC").free == nt("0.5"));
+  CHECK(b.balance(kSpotVenue, "USDT").free == nt("1000"));
+  CHECK(b.margin(kSpotVenue).available == nt("20000"));
+  CHECK(b.balance(kSpotVenue, "ETH").known);  // never reported, a spot instrument's: nothing
+  CHECK(b.balance(kSpotVenue, "ETH").free.is_zero());
+  // Once the spot venue reports USDT, its snapshot that leaves USDT out clears it.
+  b.on_report(report(kSpotVenue, "USDT", "900", "0", 10));
+  b.on_report(report(kSpotVenue, "BTC", "0.5", "0", 11, BalanceMsg::kSnapshot));
+  b.on_report(
+      report(kSpotVenue, "", "0", "0", 11, BalanceMsg::kSnapshot | BalanceMsg::kSnapshotEnd));
+  CHECK(b.balance(kPerpVenue, "USDT").free.is_zero());
+}
+
+TEST_CASE("core.balance: a spot buy and a perpetual's margin draw on a unified account's USDT") {
+  EngineConfig cfg = make_config();
+  REQUIRE(cfg.collateral.share(kPerpVenue, kSpotVenue));
+  Rig r(cfg);
+  r.balance(report(kSpotVenue, "USDT", "1000", "0", 100));
+  // 0.01 BTC at 50000: 500 and the 0.5 taker fee, out of the USDT the perpetual's margin uses.
+  auto spot = r.send(kSpot, Side::Buy, "50000", "0.01");
+  REQUIRE(spot.has_value());
+  CHECK(r.engine->context().balance(kPerpVenue, "USDT").free == nt("499.5"));
+  CHECK(r.engine->context().margin(kPerpVenue).available == nt("499.5"));
+  // 0.1 at 50000 needs 500 of margin; 0.09 needs 450.
+  CHECK(r.send(kPerp, Side::Buy, "50000", "0.1").error() == RejectReason::BalanceShort);
+  auto perp = r.send(kPerp, Side::Buy, "50000", "0.09");
+  REQUIRE(perp.has_value());
+  CHECK(r.engine->context().balance(kSpotVenue, "USDT").free == nt("49.5"));
+  // Spot is short of the rest now.
+  CHECK(r.send(kSpot, Side::Buy, "50000", "0.001").error() == RejectReason::BalanceShort);
+  // The spot order's end gives its hold back to both.
+  r.ack(kSpot, *spot, 110);
+  r.cancel_ack(kSpot, *spot, 120);
+  CHECK(r.engine->context().margin(kPerpVenue).available == nt("550"));
+}
+
+TEST_CASE("core.balance: separate venues of one account keep their own rows") {
+  const InstrumentTable t = make_table();
+  BalanceBook b;
+  b.build(t, FeeTable::from_bps(0, 10));
+  CHECK(b.on_report(report(kPerpVenue, "USDT", "1000", "0", 5)));
+  CHECK_FALSE(b.balance(kSpotVenue, "USDT").known);
+}

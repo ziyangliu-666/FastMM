@@ -21,7 +21,7 @@
 namespace fastmm {
 
 // The accounts of one pool, the primary first (StrategyContext::pool). A pool can hold every
-// account a session has (kMaxVenues): 32 bytes.
+// account a session has (kMaxVenues): 64 bytes.
 struct PoolMembers {
   static constexpr std::size_t kMax = kMaxVenues;
   std::array<VenueId, kMax> venue{};
@@ -40,7 +40,7 @@ struct PoolMembers {
   }
 };
 
-static_assert(sizeof(PoolMembers) == 32);
+static_assert(sizeof(PoolMembers) == 64);
 
 // Each of `N` venues a pool of its own.
 template <std::size_t N>
@@ -134,6 +134,35 @@ struct PoolPlan {
   // members. Off the plan, which every engine and simulated venue carries a copy of, and made by
   // the first add(); members() reads one entry and hands out a reference to it.
   std::unique_ptr<Table> by_primary_;
+};
+
+// CollateralPlan: the venues whose balances are one ([accounts.<name>] collateral = "unified", or
+// [venues.<x>] account and collateral). An exchange account that trades several markets with one
+// set of keys is a venue per market here; with unified collateral, as on Bybit's unified account,
+// OKX's multi-currency and portfolio margin, Binance's portfolio margin or Hyperliquid's unified
+// account, those venues draw on the same rows: a spot buy and a perpetual's margin take from one
+// USDT. Each venue of such an account names the account's first venue as its domain; a venue
+// with collateral of its own is its own domain. Built by Config::collateral_plan(), carried in
+// BalanceConfig::collateral and sim::SimTransportConfig.
+struct CollateralPlan {
+  // domain[v]: the venue whose rows venue v's balances are; invalid where v keeps its own.
+  std::array<VenueId, kMaxVenues> domain{};
+  bool active = false;
+
+  // `v` shares the rows of `domain` (the account's first venue).
+  bool share(VenueId v, VenueId domain_venue) noexcept {
+    if (!v.valid() || !domain_venue.valid() || v.value >= kMaxVenues ||
+        domain_venue.value >= kMaxVenues)
+      return false;
+    if (v != domain_venue) domain[v.value] = domain_venue;
+    active = true;
+    return true;
+  }
+  // The venue whose rows `v`'s balances are: its domain, or `v` itself.
+  [[nodiscard]] VenueId of(VenueId v) const noexcept {
+    return v.value < kMaxVenues && domain[v.value].valid() ? domain[v.value] : v;
+  }
+  [[nodiscard]] bool same(VenueId a, VenueId b) const noexcept { return of(a) == of(b); }
 };
 
 }  // namespace fastmm

@@ -64,7 +64,9 @@ inline constexpr std::uint64_t kStatusMagic = 0x315441545353464DULL;  // "MFSSTA
 // 32: the quote, perp and gateway position tables follow the fixed part, as many rows as the
 //     writer's instrument capacity (StatusTables), not 256, 32 and 256; a gateway position names
 //     its attachments; a quote side's leaves for each of 31 pool accounts.
-inline constexpr std::uint32_t kStatusVersion = 32;
+// 33: a row for each of 63 venues (kMaxVenues); kill_flags, venue_kills and reduce_only_venues
+//     are 64-bit.
+inline constexpr std::uint32_t kStatusVersion = 33;
 inline constexpr std::size_t kStatusMaxArms = 16;  // kMaxAbArms
 inline constexpr std::size_t kStatusMaxVenues = kMaxVenues;
 inline constexpr std::size_t kStatusMaxRejectReasons = 6;  // per kind (risk, venue)
@@ -387,7 +389,7 @@ struct StatusFixed {
   std::uint8_t reduce_only = 0;
   std::uint32_t flatten_instruments_left = 0;
   std::uint64_t flatten_orders = 0;
-  std::uint32_t reduce_only_venues = 0;
+  std::uint64_t reduce_only_venues = 0;
   std::uint32_t reduce_only_instruments = 0;
   char engine_name[32] = {};
   char strategy[32] = {};
@@ -400,8 +402,8 @@ struct StatusFixed {
   std::uint64_t fills = 0;
   std::uint64_t risk_rejects = 0;
   std::uint64_t kills = 0;
-  std::uint32_t kill_flags = 0;  // bit 0 global, bit 1 + venue id per venue
-  std::uint32_t venue_kills = 0;
+  std::uint64_t kill_flags = 0;  // bit 0 global, bit 1 + venue id per venue
+  std::uint64_t venue_kills = 0;
   std::int64_t realized_pnl_raw = 0;  // Notional raw (1e-8)
   std::int64_t unrealized_pnl_raw = 0;
   std::int64_t fees_raw = 0;

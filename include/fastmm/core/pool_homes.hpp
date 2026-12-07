@@ -159,10 +159,11 @@ struct PoolPlacement {
 };
 
 struct PoolHomesPlan {
-  std::array<PoolPlacement, PoolPlan::kVenues> pool{};  // by the primary's venue id
-  FixedArray<VenueId> pin{max_instruments()};           // invalid: not pinned
+  // On the heap, as `pin`: an EngineConfig the engine holds inline stays small.
+  FixedArray<PoolPlacement> pool{PoolPlan::kVenues};  // by the primary's venue id
+  FixedArray<VenueId> pin{max_instruments()};         // invalid: not pinned
   // Each pool's transfer lane and sweep (core/transfer_lane.hpp), by the primary's venue id.
-  std::array<LaneConfig, PoolPlan::kVenues> lane{};
+  FixedArray<LaneConfig> lane{PoolPlan::kVenues};
 
   [[nodiscard]] const PoolPlacement& of(VenueId primary) const noexcept {
     static constexpr PoolPlacement kNone{};

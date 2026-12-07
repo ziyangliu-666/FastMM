@@ -1174,10 +1174,10 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
   std::uint64_t replace_venues = 0;  // bit v: venue v trades with cancel-replace (journal header)
   // Bit v: venue v replays executions and reconciles at connect; nothing is sent before it has
   // (EngineConfig::await_reconcile, journal header).
-  std::uint32_t await_venues = 0;
+  VenueMask await_venues = 0;
   // Bit v: venue v can leave its orders to a successor and adopt an earlier session's
   // (VenueCapabilities::adopt_orders; on its own connections, not in a dry run).
-  std::uint32_t adopt_capable = 0;
+  VenueMask adopt_capable = 0;
   // What the previous session left behind, read before the venues attach so its positions can be
   // carried over (restore_positions). Read-only: the store itself is opened further down.
   std::optional<store::Recovery> previous;
@@ -1713,9 +1713,9 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
     if (replace) replace_venues |= std::uint64_t{1} << i;
     const venues::VenueEntry* entry = venues::VenueRegistry::instance().find(cfg.venues[i].kind);
     if (entry != nullptr && entry->caps.executions && !opts.dry_run && !cfg.venues[i].public_only)
-      await_venues |= 1U << i;
+      await_venues |= VenueMask{1} << i;
     if (entry != nullptr && entry->caps.adopt_orders && !opts.dry_run && !cfg.venues[i].public_only)
-      adopt_capable |= 1U << i;
+      adopt_capable |= VenueMask{1} << i;
   }
   if (via_gateway) {
     // An adaptive gateway's network threads block in their reactors: wake them after a push.
@@ -1726,7 +1726,7 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
       static_cast<void>(feed.add_ring(v.md.get()));
       transport.set_venue(v.id, v.outbound.get(), v.replace);
       if (v.replace) replace_venues |= std::uint64_t{1} << v.id.value;
-      if (v.executions && !opts.dry_run) await_venues |= 1U << v.id.value;
+      if (v.executions && !opts.dry_run) await_venues |= venue_mask(v.id);
     }
     if (previous && cfg.engine.restore_position) {
       std::vector<RestoreVenue> rv;
@@ -1867,6 +1867,7 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
   deps.engine.fx = fx_plan;
   deps.engine.fees = fees;
   deps.engine.balance = balance_config(cfg, &instruments, &venue_names);
+  deps.engine.collateral = cfg.collateral_plan(&venue_names);
   deps.engine.venue_names = venue_names;
   deps.engine.perp = perp_config(cfg);
   deps.engine.factors = factor_plan;
@@ -2688,7 +2689,7 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
     snap.param_control_published = control_params_published();
     snap.param_control_applied = live.param_control_seq;
     snap.kills = live.kills;
-    snap.venue_kills = static_cast<std::uint32_t>(live.venue_kills);
+    snap.venue_kills = live.venue_kills;
     snap.kill_flags = live.kill_flags;
     snap.kill_reason = static_cast<std::uint8_t>(live.kill_reason);
     snap.flatten_state = static_cast<std::uint8_t>(live.flatten_state);
@@ -2854,7 +2855,7 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
   const bool exit_on_kill = cfg.engine.on_kill != "stay";
   KillReason engine_kill = KillReason::None;  // the unrequested global kill, once seen
   std::int64_t next_kill_reminder = 0;
-  std::uint32_t reported_venue_kills = 0;  // venue kill bits already logged
+  std::uint64_t reported_venue_kills = 0;  // venue kill bits already logged
   // A store that fails or drops records leaves the next start an incomplete record to restore
   // from: logged when it first happens, and with [storage] kill_on_failure the kill switch trips
   // (KillReason::StoreFailure) on every new failure.
@@ -2952,7 +2953,7 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
   };
   // `handoff keep`: the venues whose orders stay for the successor to adopt (0: every order is
   // cancelled, as for any stop).
-  std::uint32_t handover_kept = 0;
+  VenueMask handover_kept = 0;
   plane.handoff = [&](bool keep) -> ControlPlane::Handoff {
     // Without the lock a successor cannot tell when this session is done with the account.
     if (!instance_lock.held())
@@ -3535,7 +3536,8 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
             c.dropped);
       }
     }
-    if (const std::uint32_t new_venue_kills = live.kill_flags & ~1U & ~reported_venue_kills;
+    if (const std::uint64_t new_venue_kills =
+            live.kill_flags & ~std::uint64_t{1} & ~reported_venue_kills;
         new_venue_kills != 0) {
       reported_venue_kills |= new_venue_kills;
       std::size_t trading = 0;

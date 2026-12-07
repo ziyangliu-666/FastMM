@@ -36,6 +36,13 @@
 // report that already counted it and carries no venue time, and an ack without a venue time (its
 // hold stays counted twice until the next report).
 //
+// Unified collateral (CollateralPlan, core/account_pool.hpp): the venues of one exchange account
+// that share their collateral keep one set of rows, under the account's first venue (its domain).
+// A spot buy on one and a derivative's margin on another hold from the same row, and either
+// venue's report sets it. A snapshot (kSnapshot ... kSnapshotEnd) of one of them clears only the
+// rows that venue reports or, never reported, its instruments use: the other venue's account row
+// and assets stay.
+//
 // A pool treasury's hold (reserve): an amount of a row the treasury is about to transfer out,
 // taken from the free estimate on top of every report until it is given back, so no order is sized
 // against it. The transfer itself (transfer()) moves the estimate like a fill, stamped, until a
@@ -120,7 +127,7 @@ class BalanceBook {
 
   // One row as the status file and the monitors read it.
   struct Row {
-    VenueId venue{};
+    VenueId venue{};  // the venue, or the domain of the venues that share it (CollateralPlan)
     FixedString<8> asset{};
     bool account = false;
     bool reported = false;
@@ -133,7 +140,9 @@ class BalanceBook {
     // said, `free` can. A report without it keeps the last one.
     std::int64_t withdrawable = -1;
     Timestamp as_of{};
-    std::uint32_t gen = 0;      // the venue's snapshot that last named it
+    VenueMask named = 0;        // venues whose open or last snapshot named it
+    VenueMask seen = 0;         // venues that have reported it
+    VenueMask users = 0;        // venues whose instruments hold from it
     std::int64_t reserved = 0;  // a pool treasury's hold, out of `free` (reserve)
 
     // What an internal transfer can take now: the free estimate, capped by what the venue lets
@@ -145,11 +154,13 @@ class BalanceBook {
 
   // Builds the rows from the instruments. `fees`: the taker rate a spot buy holds on top of its
   // notional. `pools`: the account pools, whose members get the instrument's rows and state too.
-  // Allocates; call before the session runs.
+  // `collateral`: the venues that share their rows (also for add()). Allocates; call before the
+  // session runs.
   void build(const InstrumentTable& insts,
              const FeeTable& fees = {},
              const BalanceConfig& cfg = {},
-             const PoolPlan* pools = nullptr) {
+             const PoolPlan* pools = nullptr,
+             const CollateralPlan* collateral = nullptr) {
     rows_.clear();
     rows_.reserve(2 * insts.size() + 16);
     moves_.clear();
@@ -157,6 +168,7 @@ class BalanceBook {
     members_.clear();
     for (VenueState& v : venues_) v = VenueState{};
     check_ = cfg.check;
+    collateral_ = collateral != nullptr ? *collateral : CollateralPlan{};
     for (const Instrument& i : insts) {
       if (i.id.value >= inst_.size()) continue;
       Inst& in = inst_[i.id.value];
@@ -211,15 +223,19 @@ class BalanceBook {
   bool on_report(const BalanceMsg& m) noexcept {
     live_ = true;
     ++stats_.reports;
-    VenueState& vs = venues_[m.hdr.venue.value];
+    const VenueId v = m.hdr.venue;
+    const VenueId d = collateral_.of(v);
+    VenueState& vs = venues_[v.value];
     if ((m.flags & (BalanceMsg::kSnapshot | BalanceMsg::kSnapshotEnd)) != 0 && !vs.in_snapshot) {
       vs.in_snapshot = true;
-      ++vs.gen;
+      for (Row& row : rows_) {
+        if (row.venue == d) row.named &= ~venue_mask(v);
+      }
     }
     const bool account = (m.flags & BalanceMsg::kAccount) != 0;
     std::uint16_t r = kNone;
     if (account) {
-      r = vs.account_row;
+      r = venues_[d.value].account_row;
     } else if (!m.asset.empty()) {
       r = find(m.hdr.venue, m.asset.view());
     }
@@ -233,10 +249,11 @@ class BalanceBook {
       if ((m.flags & BalanceMsg::kWithdrawable) != 0) row.withdrawable = m.withdrawable.raw;
       row.as_of = m.hdr.exch_ts;
       row.reported = true;
-      row.gen = vs.gen;
+      row.named |= venue_mask(v);
+      row.seen |= venue_mask(v);
       if (account) {
         row.asset = m.asset;
-        if (!vs.account_reported) use_account(m.hdr.venue, r);
+        if (!venues_[d.value].account_reported) use_account(d, r);
       }
       rebase(r);
     } else if (!m.asset.empty()) {
@@ -500,7 +517,7 @@ class BalanceBook {
     return r == kNone ? Balance{} : to_balance(rows_[r]);
   }
   [[nodiscard]] Margin margin(VenueId venue) const noexcept {
-    const VenueState& vs = venues_[venue.value];
+    const VenueState& vs = venues_[collateral_.of(venue).value];
     const std::uint16_t r = vs.account_reported ? vs.account_row : vs.margin_default;
     Margin m;
     if (r == kNone) return m;
@@ -555,10 +572,10 @@ class BalanceBook {
     std::int64_t total = 0;  // and equity
     std::uint16_t row = kNone;
   };
+  // Per venue: in_snapshot. Per domain (the venue the rows are kept under): the rest.
   struct VenueState {
     std::uint16_t account_row = kNone;
     std::uint16_t margin_default = kNone;  // the first derivative's settlement row
-    std::uint32_t gen = 0;
     bool in_snapshot = false;
     bool account_reported = false;
   };
@@ -582,9 +599,12 @@ class BalanceBook {
     } else {
       in.settle = row_for(venue, i.settlement_ccy(), false);
       in.margin = in.settle;
-      VenueState& vs = venues_[venue.value];
+      VenueState& vs = venues_[collateral_.of(venue).value];
       if (vs.account_row == kNone) vs.account_row = add_row(venue, "", true);
+      rows_[vs.account_row].users |= venue_mask(venue);
       if (vs.margin_default == kNone) vs.margin_default = in.settle;
+      // A venue whose domain reported its account row already draws on it.
+      if (vs.account_reported) in.margin = vs.account_row;
     }
   }
   // The state of instrument `id` on `account`: its own venue's (also for an invalid or unknown
@@ -601,14 +621,15 @@ class BalanceBook {
   [[nodiscard]] Inst& slot(InstrumentId id, VenueId account) noexcept {
     return const_cast<Inst&>(std::as_const(*this).slot(id, account));
   }
-  // Every instrument state on `venue`: the instruments' own and the pool members'.
+  // Every instrument state whose rows are kept under `domain`: the instruments' own and the pool
+  // members', on the domain's venues.
   template <class F>
-  void for_each_on(VenueId venue, F&& f) {
+  void for_each_on(VenueId domain, F&& f) {
     for (Inst& in : inst_) {
-      if (in.venue == venue) f(in);
+      if (in.venue.valid() && collateral_.of(in.venue) == domain) f(in);
     }
     for (Inst& in : members_) {
-      if (in.venue == venue) f(in);
+      if (collateral_.of(in.venue) == domain) f(in);
     }
   }
   // The row an order of `in` on `side` holds from.
@@ -694,48 +715,55 @@ class BalanceBook {
                                      kFixedScale);
   }
   [[nodiscard]] std::uint16_t find(VenueId venue, std::string_view asset) const noexcept {
+    const VenueId d = collateral_.of(venue);
     for (std::size_t i = 0; i < rows_.size(); ++i) {
       const Row& r = rows_[i];
-      if (!r.account && r.venue == venue && same_currency(r.asset.view(), asset))
+      if (!r.account && r.venue == d && same_currency(r.asset.view(), asset))
         return static_cast<std::uint16_t>(i);
     }
     return kNone;
   }
   std::uint16_t row_for(VenueId venue, std::string_view asset, bool account) {
     if (asset.empty()) return kNone;
-    if (const std::uint16_t r = find(venue, asset); r != kNone) return r;
-    return add_row(venue, asset, account);
+    std::uint16_t r = find(venue, asset);
+    if (r == kNone) r = add_row(venue, asset, account);
+    rows_[r].users |= venue_mask(venue);
+    return r;
   }
   std::uint16_t add_row(VenueId venue, std::string_view asset, bool account) {
     Row r;
-    r.venue = venue;
+    r.venue = collateral_.of(venue);
     r.asset = FixedString<8>(asset);
     r.account = account;
     rows_.push_back(r);
     return static_cast<std::uint16_t>(rows_.size() - 1);
   }
-  // The venue's derivatives draw on its account row from now on.
-  void use_account(VenueId venue, std::uint16_t r) noexcept {
-    VenueState& vs = venues_[venue.value];
+  // The derivatives of the domain's venues draw on its account row from now on.
+  void use_account(VenueId domain, std::uint16_t r) noexcept {
+    VenueState& vs = venues_[domain.value];
     vs.account_reported = true;
-    for_each_on(venue, [&](Inst& in) {
+    for_each_on(domain, [&](Inst& in) {
       if (in.derivative) in.margin = r;
     });
   }
-  // Rows of the venue the snapshot did not name hold nothing. An account row that was never
-  // reported stays unknown: the venue does not report one.
+  // Rows of the venue the snapshot did not name hold nothing: those it reports, or never reported
+  // by any venue, its instruments use. An account row that was never reported stays unknown: the
+  // venue does not report one.
   void end_snapshot(VenueId venue, Timestamp ts) noexcept {
     VenueState& vs = venues_[venue.value];
     vs.in_snapshot = false;
     ++stats_.snapshots;
+    const VenueId d = collateral_.of(venue);
+    const VenueMask bit = venue_mask(venue);
     for (Row& r : rows_) {
-      if (r.venue != venue || r.gen == vs.gen) continue;
+      if (r.venue != d || (r.named & bit) != 0) continue;
       if (r.account && !r.reported) continue;
+      if ((r.seen & bit) == 0 && (r.seen != 0 || (r.users & bit) == 0)) continue;
       r.free = r.locked = r.total = r.equity = r.maintenance = 0;
       if (r.withdrawable > 0) r.withdrawable = 0;
       r.as_of = ts;
       r.reported = true;
-      r.gen = vs.gen;
+      r.named |= bit;
       rebase(static_cast<std::uint16_t>(&r - rows_.data()));
     }
   }
@@ -748,6 +776,7 @@ class BalanceBook {
   BalanceStats stats_{};
   bool live_ = false;
   bool check_ = true;
+  CollateralPlan collateral_;
 };
 
 }  // namespace fastmm

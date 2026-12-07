@@ -86,7 +86,7 @@ struct ControlPlane {
   // venue id; 0: every order is cancelled as for `stop`).
   struct Handoff {
     std::string error;
-    std::uint32_t kept = 0;
+    std::uint64_t kept = 0;
   };
   std::function<Handoff(bool keep)> handoff;
   // `succession`: "ok settled adopted=<n>" once every venue's first reconciliation of this session

@@ -108,7 +108,7 @@ Only orders placed through `set_quotes` count and are pulled. The inputs are the
 
 ## Balance check
 
-Check 22 refuses an order that the account's free balance on its venue does not cover. The engine keeps one balance row per venue and asset: the base and quote of each spot instrument, the settlement asset of each derivative, and an account row for venues that report account-wide margin.
+Check 22 refuses an order that the account's free balance on its venue does not cover. The engine keeps one balance row per venue and asset: the base and quote of each spot instrument, the settlement asset of each derivative, and an account row for venues that report account-wide margin. The venues of an account with unified collateral ([Markets and accounts](../reference/configuration.md#markets-and-accounts)) keep one set of rows between them, so a spot buy and a perpetual's margin hold from the same USDT.
 
 Connectors report balances as snapshots after every reconciliation and at start-up, plus the private stream's updates where the venue has one ([Venues](../reference/venues/connector-behaviour.md#balances)). In a backtest the simulated venue sends them ([Backtesting](backtesting.md#balances)). The reports are journaled, so a replay rebuilds the same rows.
 

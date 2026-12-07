@@ -120,8 +120,10 @@ JournalFileWriter::JournalFileWriter(MsgRing& ring,
     h.session_epoch = info.session_epoch;
     h.quoting_enabled = info.quoting_enabled ? 1 : 0;
     h.replace_venues = info.replace_venues;
-    h.await_reconcile = info.await_reconcile;
-    h.adopt_venues = info.adopt_venues;
+    h.await_reconcile = static_cast<std::uint32_t>(info.await_reconcile);
+    h.await_reconcile_hi = static_cast<std::uint32_t>(info.await_reconcile >> 32);
+    h.adopt_venues = static_cast<std::uint32_t>(info.adopt_venues);
+    h.adopt_venues_hi = static_cast<std::uint32_t>(info.adopt_venues >> 32);
   }
   if (info.own_in_feed) h.header_flags |= kHeaderOwnInFeed;
   h.config_bytes = static_cast<std::uint32_t>(config_bytes);

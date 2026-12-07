@@ -921,6 +921,208 @@ std::uint64_t fnv1a(std::string_view s) noexcept {
   return h;
 }
 
+// [markets.<m>], [accounts.<a>], [groups.<g>] and [links.<l>]: the account model, turned into the
+// [venues.<name>] tables the session runs on before anything else reads the document.
+//   market   one exchange's instruments and market data: a connector kind and its endpoints
+//   account  one set of keys on the markets it lists, its collateral per market or unified
+//   group    the accounts that take orders for one market's instruments, in order, and the pool's
+//            [pool], [treasury] and [transfers]
+//   link     where the connections leave the host from: source_ip or source_interface, and
+//            endpoint_select; an account's link replaces its market's
+// Each (account, market) pair is one venue. The market's first account (its group's order, else
+// the accounts' names in order) gets the market's name, the venue its [[instruments]] name; each
+// other one is "<account>@<market>", a member of that venue's pool. A market no account lists is
+// market data only (public_only).
+void translate_accounts(toml::table& doc) {
+  static constexpr std::string_view kTables[] = {"markets", "accounts", "groups", "links"};
+  const toml::node* first = nullptr;
+  for (const std::string_view k : kTables) {
+    if (const toml::node* n = doc.get(k); n != nullptr && first == nullptr) first = n;
+  }
+  if (first == nullptr) return;
+  if (const toml::node* v = doc.get("venues"))
+    fail_at(*v, "[venues] and [markets] / [accounts] describe the same venues: write one of them");
+  const toml::table none;
+  const auto tables = [&](std::string_view k) -> const toml::table& {
+    const toml::node* n = doc.get(k);
+    if (n == nullptr) return none;
+    const toml::table* t = n->as_table();
+    if (t == nullptr) fail_at(*n, fmt::format("[{}] must hold [{}.<name>] tables", k, k));
+    for (const auto& [name, node] : *t) {
+      if (!node.is_table()) fail_at(node, fmt::format("[{}.{}] must be a table", k, name.str()));
+    }
+    return *t;
+  };
+  const toml::table& markets = tables("markets");
+  const toml::table& accounts = tables("accounts");
+  const toml::table& groups = tables("groups");
+  const toml::table& links = tables("links");
+  if (markets.empty()) fail_at(*first, "[accounts] trade on markets: add [markets.<name>] tables");
+
+  // Keys a market does not take: they belong to an account or a group.
+  static constexpr std::string_view kNotMarket[] = {"api_key",
+                                                    "api_secret",
+                                                    "api_passphrase",
+                                                    "pool_of",
+                                                    "account",
+                                                    "collateral",
+                                                    "pool",
+                                                    "treasury",
+                                                    "transfers"};
+  for (const auto& [m, node] : markets) {
+    const toml::table& t = *node.as_table();
+    validate_table(t, "venues.*", /*check_unknown=*/false);
+    for (const std::string_view k : kNotMarket) {
+      if (const toml::node* n = t.get(k))
+        fail_at(*n,
+                fmt::format("markets.{}.{}: keys, collateral and pools belong to [accounts.<name>] "
+                            "and [groups.<name>]",
+                            m.str(),
+                            k));
+    }
+  }
+  for (const auto& [l, node] : links) validate_table(*node.as_table(), "links.*");
+  const auto link_of = [&](const toml::table& t, std::string_view where) -> const toml::table* {
+    const toml::node* n = t.get("link");
+    if (n == nullptr) return nullptr;
+    const std::string name = n->value_or(std::string{});
+    const toml::node* l = links.get(name);
+    if (l == nullptr) fail_at(*n, fmt::format("{}.link: no [links.{}]", where, name));
+    return l->as_table();
+  };
+
+  // The accounts on each market, by name.
+  std::map<std::string, std::vector<std::string>, std::less<>> on;
+  for (const auto& [a, node] : accounts) {
+    const toml::table& t = *node.as_table();
+    validate_table(t, "accounts.*");
+    const std::string at = fmt::format("accounts.{}", a.str());
+    const std::vector<std::string> ms = get_strings(t, "markets");
+    if (ms.empty()) fail_at(t, at + ".markets names no market");
+    for (std::size_t i = 0; i < ms.size(); ++i) {
+      if (!markets.contains(ms[i]))
+        fail_at(*t.get("markets"), fmt::format("{}.markets: no [markets.{}]", at, ms[i]));
+      if (std::find(ms.begin(), ms.begin() + static_cast<std::ptrdiff_t>(i), ms[i]) !=
+          ms.begin() + static_cast<std::ptrdiff_t>(i))
+        fail_at(*t.get("markets"), fmt::format("{}.markets names {} twice", at, ms[i]));
+      on[ms[i]].emplace_back(a.str());
+    }
+    if (const toml::node* c = t.get("collateral")) {
+      const std::string v = c->value_or(std::string{});
+      if (v != "separate" && v != "unified")
+        fail_at(*c, at + R"(.collateral must be "separate" or "unified")");
+    }
+    static_cast<void>(link_of(t, at));
+  }
+  // A group orders its market's accounts and carries the pool's tables.
+  std::map<std::string, const toml::table*, std::less<>> group_of;
+  for (const auto& [g, node] : groups) {
+    const toml::table& t = *node.as_table();
+    validate_table(t, "groups.*");
+    const std::string at = fmt::format("groups.{}", g.str());
+    const std::string m = t.get("market") != nullptr ? t["market"].value_or(std::string{}) : "";
+    if (!markets.contains(m)) fail_at(t, fmt::format("{}.market: no [markets.{}]", at, m));
+    if (group_of.contains(m)) fail_at(t, fmt::format("{}: market {} has a group already", at, m));
+    std::vector<std::string> list = get_strings(t, "accounts");
+    std::vector<std::string> want = on[m];
+    std::vector<std::string> got = list;
+    std::sort(want.begin(), want.end());
+    std::sort(got.begin(), got.end());
+    if (got != want)
+      fail_at(t,
+              fmt::format("{}.accounts must name each account whose markets list {}, once: {}",
+                          at,
+                          m,
+                          fmt::join(want, ", ")));
+    on[m] = std::move(list);
+    group_of[m] = &t;
+  }
+
+  const auto venue_name = [&](const std::string& a, const std::string& m) {
+    const std::vector<std::string>& list = on[m];
+    return !list.empty() && list.front() == a ? m : a + "@" + m;
+  };
+  // An account named in a pool's table is the venue of that account on the market.
+  const auto rename = [&](std::string_view m, const std::string& a) {
+    const std::vector<std::string>& list = on[std::string(m)];
+    return std::find(list.begin(), list.end(), a) != list.end() ? venue_name(a, std::string(m)) : a;
+  };
+  const auto pool_tables = [&](toml::table& venue, const toml::table& group, const std::string& m) {
+    if (const toml::table* p = group.get_as<toml::table>("pool")) {
+      toml::table copy = *p;
+      if (toml::table* homes = copy.get_as<toml::table>("homes")) {
+        for (auto&& [sym, acct] : *homes) {
+          if (auto* str = acct.as_string()) str->get() = rename(m, str->get());
+        }
+      }
+      venue.insert_or_assign("pool", std::move(copy));
+    }
+    if (const toml::table* tr = group.get_as<toml::table>("treasury")) {
+      toml::table copy = *tr;
+      for (const std::string_view k : {std::string_view("weights"), std::string_view("min_free")}) {
+        const toml::table* by = tr->get_as<toml::table>(k);
+        if (by == nullptr) continue;
+        toml::table out;
+        for (const auto& [acct, val] : *by)
+          out.insert_or_assign(rename(m, std::string(acct.str())), val);
+        copy.insert_or_assign(k, std::move(out));
+      }
+      venue.insert_or_assign("treasury", std::move(copy));
+    }
+    if (const toml::table* tr = group.get_as<toml::table>("transfers"))
+      venue.insert_or_assign("transfers", *tr);
+  };
+  const auto add_link = [](toml::table& venue, const toml::table* link) {
+    if (link == nullptr) return;
+    for (const auto& [k, val] : *link) {
+      if (!venue.contains(k.str())) venue.insert(k.str(), val);
+    }
+  };
+
+  toml::table venues;
+  for (const auto& [mk, node] : markets) {
+    const std::string m(mk.str());
+    toml::table market = *node.as_table();
+    const toml::table* market_link = link_of(market, "markets." + m);
+    market.erase("link");
+    const std::vector<std::string>& list = on[m];
+    if (list.empty()) {
+      add_link(market, market_link);
+      if (!market.contains("public_only")) market.insert("public_only", true);
+      venues.insert(m, std::move(market));
+      continue;
+    }
+    for (std::size_t k = 0; k < list.size(); ++k) {
+      const toml::table& acct = *accounts.get_as<toml::table>(list[k]);
+      toml::table v = market;
+      for (const std::string_view key : {std::string_view("api_key"),
+                                         std::string_view("api_secret"),
+                                         std::string_view("api_passphrase"),
+                                         std::string_view("reduce_only"),
+                                         std::string_view("collateral"),
+                                         std::string_view("recv_window_ms"),
+                                         std::string_view("fees")}) {
+        if (const toml::node* n = acct.get(key)) v.insert_or_assign(key, *n);
+      }
+      v.insert_or_assign("account", list[k]);
+      const toml::table* own_link = link_of(acct, "accounts." + list[k]);
+      add_link(v, own_link != nullptr ? own_link : market_link);
+      if (k > 0) v.insert_or_assign("pool_of", m);
+      if (k == 0) {
+        if (const auto g = group_of.find(m); g != group_of.end()) pool_tables(v, *g->second, m);
+      }
+      const std::string name = venue_name(list[k], m);
+      if (venues.contains(name) || (k > 0 && markets.contains(name)))
+        fail_at(
+            acct,
+            fmt::format("account {} on market {}: the venue name {} is taken", list[k], m, name));
+      venues.insert(name, std::move(v));
+    }
+  }
+  for (const std::string_view k : kTables) doc.erase(k);
+  doc.insert("venues", std::move(venues));
+}
+
 LogLevel parse_level(std::string_view s) {
   if (s == "trace") return LogLevel::Trace;
   if (s == "debug") return LogLevel::Debug;
@@ -982,6 +1184,8 @@ Config Config::parse(std::string_view text, const LoadOptions& opts, std::string
                       static_cast<int>(e.source().begin.line),
                       static_cast<int>(e.source().begin.column));
   }
+
+  translate_accounts(doc);
 
   static constexpr std::string_view kKnownSections[] = {"engine",
                                                         "venues",
@@ -1251,6 +1455,11 @@ Config Config::parse(std::string_view text, const LoadOptions& opts, std::string
       get(*t, "supports_replace", v.supports_replace);
       get(*t, "public_only", v.public_only);
       get(*t, "pool_of", v.pool_of);
+      get(*t, "account", v.account);
+      get(*t, "collateral", v.collateral);
+      if (v.collateral != "separate" && v.collateral != "unified")
+        fail_at(*t->get("collateral"),
+                fmt::format(R"(venues.{}.collateral must be "separate" or "unified")", name.str()));
       get(*t, "reduce_only", v.reduce_only);
       get(*t, "insecure_tls", v.insecure_tls);
       get(*t, "recv_window_ms", v.recv_window_ms);
@@ -1807,6 +2016,27 @@ VenueId Config::venue_id(std::string_view name) const noexcept {
   return VenueId{};
 }
 
+CollateralPlan Config::collateral_plan(const std::vector<std::string>* venue_names) const noexcept {
+  CollateralPlan plan;
+  const std::size_t n = venue_names != nullptr ? venue_names->size() : venues.size();
+  const auto section = [&](std::size_t i) -> const VenueSection* {
+    return venue_names != nullptr ? venue((*venue_names)[i]) : &venues[i];
+  };
+  for (std::size_t i = 0; i < n && i < kMaxVenues; ++i) {
+    const VenueSection* v = section(i);
+    if (v == nullptr || v->collateral != "unified") continue;
+    // The account's first venue in id order is the domain.
+    for (std::size_t j = 0; j <= i; ++j) {
+      const VenueSection* w = section(j);
+      if (w == nullptr || w->collateral != "unified" || account_of(*w) != account_of(*v)) continue;
+      static_cast<void>(
+          plan.share(VenueId{static_cast<std::uint8_t>(i)}, VenueId{static_cast<std::uint8_t>(j)}));
+      break;
+    }
+  }
+  return plan;
+}
+
 PoolPlan Config::pool_plan() const noexcept {
   PoolPlan plan;
   for (const VenueSection& v : venues) {
@@ -1815,11 +2045,10 @@ PoolPlan Config::pool_plan() const noexcept {
   return plan;
 }
 
-std::uint32_t Config::reduce_only_venues() const noexcept {
-  std::uint32_t mask = 0;
+VenueMask Config::reduce_only_venues() const noexcept {
+  VenueMask mask = 0;
   for (const VenueSection& v : venues) {
-    const VenueId id = venue_id(v.name);
-    if (v.reduce_only && id.valid() && id.value < 32U) mask |= 1U << id.value;
+    if (v.reduce_only) mask |= venue_mask(venue_id(v.name));
   }
   return mask;
 }
@@ -1932,9 +2161,8 @@ CapacityConfig Config::capacity_config() const {
     for (const std::string& name : s.venues) {
       const VenueId v = venue_id(name);
       if (!v.valid()) continue;
-      for (const VenueId m : plan.members(v))
-        if (m.value < 32) c.accounts |= 1U << m.value;
-      if (v.value < 32) c.accounts |= 1U << v.value;
+      for (const VenueId m : plan.members(v)) c.accounts |= venue_mask(m);
+      c.accounts |= venue_mask(v);
     }
   }
   return c;
@@ -2056,6 +2284,8 @@ std::string Config::redacted() const {
     kv("supports_replace", v.supports_replace);
     kv("public_only", v.public_only);
     if (!v.pool_of.empty()) kq("pool_of", v.pool_of);
+    if (!v.account.empty()) kq("account", v.account);
+    if (v.collateral != "separate") kq("collateral", v.collateral);
     if (v.reduce_only) kv("reduce_only", v.reduce_only);
     kv("insecure_tls", v.insecure_tls);
     if (!v.ca_file.empty()) kq("ca_file", v.ca_file);
@@ -2555,6 +2785,8 @@ std::string Config::effective_toml() const {
       t.insert("supports_replace", v.supports_replace);
       t.insert("public_only", v.public_only);
       if (!v.pool_of.empty()) t.insert("pool_of", v.pool_of);
+      if (!v.account.empty()) t.insert("account", v.account);
+      if (v.collateral != "separate") t.insert("collateral", v.collateral);
       if (v.reduce_only) t.insert("reduce_only", true);
       t.insert("insecure_tls", v.insecure_tls);
       t.insert("ca_file", v.ca_file);
@@ -3015,7 +3247,7 @@ WindowsConfig window_config(const Config& cfg,
       if (at == venue_names.end())
         throw ConfigError(fmt::format("window '{}': no venue named '{}'", w.name, v));
       const auto id = static_cast<std::size_t>(at - venue_names.begin());
-      if (id < 32) r.venues |= 1U << id;
+      if (id < 64) r.venues |= VenueMask{1} << id;
     }
     for (const std::string& key : w.instruments) {
       const std::vector<InstrumentId> ids =

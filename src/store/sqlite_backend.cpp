@@ -632,7 +632,7 @@ class SqliteBackend final : public Backend {
     b.t(per_venue ? "venue" : "global");
     b.i(per_venue ? r.hdr.venue.value : -1);
     b.t(to_string(r.reason));
-    b.i(r.kill_flags);
+    b.i(static_cast<std::int64_t>(r.flags()));
     b.i(r.realized.raw);
     b.i(r.unrealized.raw);
     b.i(r.fees.raw);

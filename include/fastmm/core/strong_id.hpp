@@ -36,10 +36,20 @@ struct StrongId {
 using InstrumentId = StrongId<struct InstrumentTag, std::uint32_t>;
 using VenueId = StrongId<struct VenueTag, std::uint8_t>;
 // Venue ids are dense from 0, one per [venues.<name>] table, an account of a pool included: a
-// session has at most kMaxVenues of them. 31 is what the kill switch has room for, a bit per venue
-// after the global one in one 32-bit word (RiskEngine::venue_bit); the engine's other bit sets
-// per venue are 32-bit too.
-inline constexpr std::size_t kMaxVenues = 31;
+// session has at most kMaxVenues of them. 63 is what the kill switch has room for, a bit per venue
+// after the global one in one 64-bit word (RiskEngine::venue_bit); the engine's other sets of
+// venues are a VenueMask, the same word.
+inline constexpr std::size_t kMaxVenues = 63;
+// A set of venue ids, bit v for venue v: one machine word, so a test on the order path is a load
+// and an AND.
+using VenueMask = std::uint64_t;
+inline constexpr VenueMask kAllVenues = ~VenueMask{0};
+[[nodiscard]] constexpr VenueMask venue_mask(VenueId v) noexcept {
+  return v.value < 64U ? VenueMask{1} << v.value : VenueMask{0};
+}
+[[nodiscard]] constexpr bool has_venue(VenueMask m, VenueId v) noexcept {
+  return (m & venue_mask(v)) != 0;
+}
 // 48-bit: session_epoch(16) << 32 | seq(32). 0 is never issued.
 using ClientOrderId = StrongId<struct ClientOrderTag, std::uint64_t, 0>;
 using VenueOrderId = FixedString<40>;

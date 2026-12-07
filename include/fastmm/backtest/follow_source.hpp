@@ -134,7 +134,7 @@ class FollowSource final : public MdSource {
   // its engine waits for.
   static constexpr std::int64_t kNoMark = INT64_MAX;
   std::int64_t start_mark_ = kNoMark;
-  std::uint32_t awaiting_ = 0;
+  std::uint64_t awaiting_ = 0;  // VenueMask
   bool had_awaiting_ = false;
   std::int64_t reach_ = 0;                      // the latest venue time gone out
   std::vector<std::int64_t> instrument_reach_;  // ... per instrument

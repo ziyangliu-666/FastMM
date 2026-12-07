@@ -3694,6 +3694,15 @@ int run_gateway(const Config& cfg, const GatewayOptions& opts) {
     std::fprintf(stderr, "%s: a gateway runs 1 to %zu venues\n", prog, kMaxVenuesConfig);
     return kExitConfig;
   }
+  // The gateway keeps a balance book per venue; the venues of a unified account would each count
+  // the whole account.
+  if (cfg.collateral_plan().active) {
+    std::fprintf(stderr,
+                 "%s: collateral = \"unified\" is not supported behind a gateway; run the session "
+                 "with fastmm-live\n",
+                 prog);
+    return kExitConfig;
+  }
   if (cfg.gateway.orders_per_sec < 0 || cfg.gateway.burst < 0) {
     std::fprintf(stderr, "%s: [gateway] orders_per_sec and burst cannot be negative\n", prog);
     return kExitConfig;

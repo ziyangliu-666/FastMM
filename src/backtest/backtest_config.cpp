@@ -243,8 +243,10 @@ std::vector<sim::SimVenueConfig> read_venues(const Config& cfg,
   return out;
 }
 // The strategy's account per simulated venue: [backtest.venues.<name>.balances] for that venue,
-// else [backtest.balances] for every venue an instrument trades on. Neither: no accounts.
+// else [backtest.balances] for every venue an instrument trades on. Neither: no accounts. The
+// venues of a unified account (collateral = "unified") take the balances of its first venue.
 std::vector<sim::SimAccountConfig> read_accounts(const Config& cfg, const GenericSection& bt) {
+  const CollateralPlan collateral = cfg.collateral_plan();
   std::vector<sim::SimBalance> defaults;
   for (const auto& [key, value] : bt.values) {
     if (key.starts_with(kBalancesPrefix)) {
@@ -265,6 +267,19 @@ std::vector<sim::SimAccountConfig> read_accounts(const Config& cfg, const Generi
       if (!key.starts_with(prefix)) continue;
       own = true;
       a.balances.push_back(read_balance(bt, key, std::string_view(key).substr(prefix.size())));
+    }
+    if (const VenueId d = collateral.of(a.venue); d != a.venue) {
+      if (own)
+        throw ConfigError(
+            fmt::format("backtest.venues.{}.balances: {} shares the balances of {} "
+                        "(collateral = \"unified\"): give them there",
+                        name,
+                        name,
+                        cfg.venues[d.value].name));
+      if (std::any_of(
+              out.begin(), out.end(), [&](const sim::SimAccountConfig& x) { return x.venue == d; }))
+        out.push_back(std::move(a));
+      continue;
     }
     if (!own) {
       if (defaults.empty()) continue;
@@ -561,6 +576,7 @@ BacktestConfig BacktestConfig::from_config(const Config& cfg) {
   t.venues = read_venues(cfg, bt, defaults);
   t.accounts = read_accounts(cfg, bt);
   t.pools = cfg.pool_plan();
+  t.collateral = cfg.collateral_plan();
   b.engine.pools = t.pools;
   b.engine.homes = pool_homes(cfg, b.instruments);
   for (const VenueSection& v : cfg.venues) {
@@ -627,6 +643,7 @@ BacktestConfig BacktestConfig::from_config(const Config& cfg) {
   t.fees = fee_table(cfg);
   b.engine.fees = t.fees;
   b.engine.balance = balance_config(cfg);
+  b.engine.collateral = cfg.collateral_plan();
   t.initial_margin.assign(
       b.engine.balance.initial_margin.begin(),
       b.engine.balance.initial_margin.begin() + static_cast<std::ptrdiff_t>(b.instruments.size()));

@@ -228,7 +228,7 @@ class LiveTransport {
       return taken;
     }
     std::size_t ok = 0;
-    std::uint32_t touched = 0;
+    VenueMask touched = 0;
     for (const EventHeader* m : batch) {
       RingRef* r = ring_for(m->venue);
       if (r == nullptr || !r->try_push(m, m->len)) {
@@ -236,11 +236,11 @@ class LiveTransport {
         break;
       }
       ++ok;
-      touched |= 1U << m->venue.value;
+      touched |= venue_mask(m->venue);
     }
     sent_ += ok;
     if (wake_ != nullptr) {
-      for (std::uint32_t m = touched; m != 0; m &= m - 1)
+      for (VenueMask m = touched; m != 0; m &= m - 1)
         wake_(wake_ctx_, VenueId{static_cast<std::uint8_t>(std::countr_zero(m))});
     }
     return ok;

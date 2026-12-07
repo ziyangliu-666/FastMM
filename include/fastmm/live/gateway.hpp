@@ -104,7 +104,7 @@ namespace gw {
 static_assert(std::endian::native == std::endian::little);
 
 inline constexpr std::uint32_t kMagic = 0x57474d46;  // "FMGW"
-inline constexpr std::uint16_t kVersion = 8;
+inline constexpr std::uint16_t kVersion = 9;
 
 enum class MsgType : std::uint16_t {
   AttachRequest = 1,
@@ -161,7 +161,7 @@ inline constexpr std::uint32_t kResumeExecutions = 1U << 0;
 inline constexpr std::uint32_t kStrategyBlocks = 1U << 1;
 // Over all venues: store::Recovery::kMaxKnownExecIds for each of kMaxVenues, so a strategy's store
 // always fits (gateway_client.cpp checks). A request carrying more is refused, never truncated.
-inline constexpr std::uint32_t kMaxKnownExecIds = 4096;
+inline constexpr std::uint32_t kMaxKnownExecIds = 8192;
 
 // The session epochs of the strategy's earlier sessions (store::Recovery::session_epochs): the
 // executions of their orders are its own.

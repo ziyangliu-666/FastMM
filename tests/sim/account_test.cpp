@@ -646,3 +646,53 @@ TEST_CASE("sim.account: l2_queue, a resting reduce-only order fills down to a fl
   CHECK(v.accounts()->position(kPerp).is_zero());
   CHECK(v.queue().size() == 0);
 }
+
+TEST_CASE("sim.account: a unified account's spot and perpetual hold from one USDT row") {
+  // BTCUSDT spot on venue 0, BTCUSDT-PERP on venue 1, one account with unified collateral.
+  InstrumentTable t;
+  Instrument i{};
+  i.symbol = "BTCUSDT";
+  i.venue = VenueId{0};
+  i.flags = Instrument::kEnabled;
+  i.tick = px("0.01");
+  i.lot = qt("0.001");
+  i.min_qty = qt("0.001");
+  i.base = "BTC";
+  i.quote = "USDT";
+  REQUIRE(t.add(i));
+  Instrument p = i;
+  p.symbol = "BTCUSDT-PERP";
+  p.venue = VenueId{1};
+  p.asset_class = AssetClass::Perpetual;
+  REQUIRE(t.add(p));
+  CollateralPlan col;
+  REQUIRE(col.share(VenueId{1}, VenueId{0}));
+  std::vector<sim::SimAccountConfig> cfg = {
+      sim::SimAccountConfig{VenueId{0}, {sim::SimBalance{FixedString<8>("USDT"), nt("1000")}}},
+      sim::SimAccountConfig{VenueId{1}, {}}};
+  std::vector<Ratio> im(t.size());
+  im[1] = Ratio::from_decimal("0.1").value();
+  sim::SimAccounts a(t, cfg, im, nullptr, &col);
+  REQUIRE(a.admit(ClientOrderId{1}, InstrumentId{0}, Side::Buy, px("50000"), qt("0.01"), false));
+  CHECK(a.free(VenueId{1}, "USDT") == nt("500"));
+  // The perpetual's margin takes the rest; its relock keeps the spot order's hold.
+  REQUIRE(a.admit(ClientOrderId{2}, InstrumentId{1}, Side::Buy, px("50000"), qt("0.1"), false));
+  CHECK(a.locked(VenueId{0}, "USDT") == nt("1000"));
+  CHECK_FALSE(a.admit(ClientOrderId{3}, InstrumentId{0}, Side::Buy, px("100"), qt("0.01"), false));
+  a.close(ClientOrderId{2});
+  CHECK(a.locked(VenueId{0}, "USDT") == nt("500"));
+  // The first venue publishes the row; a snapshot on the other names it under that one's id.
+  CHECK(published(a, VenueId{1}).empty());
+  const std::vector<BalanceMsg> spot = published(a, VenueId{0});
+  REQUIRE(spot.size() == 1);
+  CHECK(spot[0].free == nt("500"));
+  std::vector<BalanceMsg> snap;
+  a.snapshot(VenueId{1}, at(2), [&](BalanceMsg& m) { snap.push_back(m); });
+  REQUIRE(snap.size() == 2);  // BTC and USDT
+  CHECK(snap[0].hdr.venue == VenueId{1});
+  CHECK(snap[1].hdr.venue == VenueId{1});
+  CHECK(snap[1].asset.view() == "USDT");
+  // Starting balances belong on the first venue.
+  cfg[1].balances.push_back(sim::SimBalance{FixedString<8>("USDT"), nt("1")});
+  CHECK_THROWS_AS(sim::SimAccounts(t, cfg, im, nullptr, &col), std::invalid_argument);
+}

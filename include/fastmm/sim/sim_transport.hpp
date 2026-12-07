@@ -156,6 +156,9 @@ struct SimTransportConfig {
   // a link of its own (its latency from `venues`, its account from `accounts`) over the primary's
   // books.
   PoolPlan pools;
+  // The venues whose balances are one (collateral = "unified"): their accounts keep one set of
+  // rows (sim_account.hpp).
+  CollateralPlan collateral;
   // The venues' public feed shows the strategy's resting orders (see the top of this file), and
   // the engine follows our quantity in it (own_in_feed(), ctx.own_qty). The coupled generator's
   // book always holds them.
@@ -416,7 +419,7 @@ class SimTransport final : public MatchingSink {
   // (EngineConfig::await_reconcile): a backtest that warms its strategy up on the data before it
   // trades ([backtest] start_at) starts trading here.
   void publish_reconcile(Timestamp ts,
-                         std::uint32_t venues,
+                         VenueMask venues,
                          std::span<const ReconcileMsg> positions) noexcept;
   // Historical event at venue time (hdr.exch_ts, falling back to recv_ts): updates the
   // venue-side fill model and forwards the event to the engine after md_in latency, in recorded

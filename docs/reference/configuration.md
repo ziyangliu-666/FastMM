@@ -105,7 +105,7 @@ Every FastMM program reads one TOML file passed with `--config <file.toml>`. Exa
 
 ## `[venues.<name>]`
 
-One table per venue; `<name>` is how instruments refer to it. A session or a gateway takes up to 31 of them, a pool's accounts included.
+One table per venue; `<name>` is how instruments refer to it. A session or a gateway takes up to 63 of them, a pool's accounts included. [Markets and accounts](#markets-and-accounts) writes the same venues by exchange account instead.
 
 <!-- BEGIN config-keys venues.* -->
 | Key | Type | Required | Meaning |
@@ -123,6 +123,8 @@ One table per venue; `<name>` is how instruments refer to it. A session or a gat
 | `ca_file` | string |  | extra CA certificate, for example tests/fixtures/tls/cert.pem for the local simulator |
 | `public_only` | boolean |  | market data only: no keys, no private sessions, no orders on this venue (default false) |
 | `pool_of` | string |  | name of another [venues.<name>] of the same kind whose instruments this account takes orders for, with its own keys, balances and order-count windows; no instruments or market data of its own (default none) |
+| `account` | string |  | the exchange account this venue's keys belong to; venues with the same account and collateral = "unified" share their balances (default: the venue's name) |
+| `collateral` | string |  | "separate": the venue's balances are its own; "unified": every venue of its account that says so draws on one set of balances (default "separate") |
 | `reduce_only` | boolean |  | start in reduce-only mode for this venue's instruments: orders that would take a position further from zero are refused until fastmm-ctl reduce-only off --venue <name> (default false) |
 | `recv_window_ms` | integer |  | validity window of signed requests, ms (default 3000) |
 | `source_ip` | string |  | the venue's connections leave this host from this address, IPv4 or IPv6; it must be one of the host's (default: the kernel chooses) |
@@ -166,9 +168,87 @@ api_key = "${K2}"
 api_secret = "${S2}"
 ```
 
-A member's `kind` is the primary's; a member is nobody's primary, lists no `[[instruments]]` of its own and is not `public_only`; a pool holds up to 31 accounts, the primary included (every venue a session can have); the connector must run as a pool member (Binance Spot and USDⓈ-M do). The engine routes each new order to one account and the order stays there ([Account pools](strategy-api.md#account-pools)); in a backtest, `[venues.<member>] kind = "sim"` with `[backtest.venues.<member>.balances]` gives the member its own simulated account ([`[backtest.venues.<name>]`](#backtestvenues)).
+A member's `kind` is the primary's; a member is nobody's primary, lists no `[[instruments]]` of its own and is not `public_only`; a pool holds up to 63 accounts, the primary included (every venue a session can have); the connector must run as a pool member (Binance Spot and USDⓈ-M do). The engine routes each new order to one account and the order stays there ([Account pools](strategy-api.md#account-pools)); in a backtest, `[venues.<member>] kind = "sim"` with `[backtest.venues.<member>.balances]` gives the member its own simulated account ([`[backtest.venues.<name>]`](#backtestvenues)).
 
 Binance counts request weight per IP, so a pool's accounts share the IP's window (6000 a minute on Spot, 2400 on USDⓈ-M): each request of any account counts against it, and a 429 or 418 answered to one account pauses or stops them all. Order counts stay each account's. Accounts that leave from different addresses ([Source address](#source-address)) count apart.
+
+### Markets and accounts
+
+A venue table describes three things at once: a market (its instruments, market data and endpoints), an exchange account (its keys and balances) and the connection both go over. `[markets.<name>]`, `[accounts.<name>]`, `[groups.<name>]` and `[links.<name>]` write them apart. They are read into the venue tables above when the configuration loads, so a session, its journal and `fastmm-ctl` see venues; a file has either these tables or `[venues]`, not both.
+
+```toml
+[markets.binance]                  # market data, instruments, endpoints
+kind = "binance_spot"
+link = "tyo"
+[markets.binance_usdm]
+kind = "binance_usdm"
+
+[accounts.mm1]                     # one set of keys on two markets
+markets = ["binance", "binance_usdm"]
+api_key = "${MM1_KEY}"
+api_secret = "${MM1_SECRET}"
+collateral = "unified"             # one balance for both
+
+[accounts.mm2]
+markets = ["binance"]
+api_key = "${MM2_KEY}"
+api_secret = "${MM2_SECRET}"
+
+[groups.spot]                      # who takes orders for binance's instruments, in order
+market = "binance"
+accounts = ["mm1", "mm2"]
+[groups.spot.treasury]
+asset = "USDT"
+weights = { mm1 = 1.0, mm2 = 1.0 }
+
+[links.tyo]
+source_ip = "10.0.0.5"
+```
+
+Each account on each market it lists is one venue. The market's first account (the group's order, else the account names in order) is the venue named after the market, the one `[[instruments]] venue` names; every other account is a member of its pool named `<account>@<market>`, here `mm2@binance`. A market no account lists is market data only. A group names every account of its market and carries the pool's `pool`, `treasury` and `transfers` tables, in which accounts are named by their `[accounts]` name. A link's keys apply to the venues of an account or market that names it; an account's link replaces its market's, and a key the market sets itself stays.
+
+`collateral = "unified"` is an account whose markets share their collateral: Bybit's unified account, OKX's multi-currency and portfolio margin, Binance's portfolio margin, Hyperliquid's unified account. Its venues keep one row per asset: a spot buy holds its USDT from the same row a perpetual's margin does, a report from either venue sets it, and a balance snapshot from one venue clears only what that venue reports. The margin a derivative holds is still its notional times its `initial_margin`, not the exchange's portfolio model. In a backtest the simulated account does the same, its starting balances given on the market whose venue has the account's name. Behind `fastmm-gateway`, which keeps a balance table per venue, a unified account is refused.
+
+In `[venues]` the same is `account` and `collateral` on each venue: venues with the same `account` and `collateral = "unified"` share their balances.
+
+<!-- BEGIN config-keys markets.* -->
+| Key | Type | Required | Meaning |
+|---|---|---|---|
+| `kind` | string | yes | name of a registered connector; the other keys are those of [venues.<name>] that describe the market and its connections (endpoints, testnet, md_copies, the connector's own keys) |
+| `link` | string |  | the [links.<name>] its connections leave by |
+<!-- END config-keys -->
+
+<!-- BEGIN config-keys accounts.* -->
+| Key | Type | Required | Meaning |
+|---|---|---|---|
+| `markets` | string array | yes | the [markets.<name>] this account trades on, with the same keys |
+| `api_key` | string |  | API key, written as "${VARIABLE}" |
+| `api_secret` | string |  | API secret, written as "${VARIABLE}" |
+| `api_passphrase` | string |  | API key passphrase where the venue has one, written as "${VARIABLE}" |
+| `collateral` | string |  | "separate": each market keeps its own balances; "unified": the markets draw on one set of balances, a spot buy and a derivative's margin from the same row (default "separate") |
+| `reduce_only` | boolean |  | start in reduce-only mode on this account's markets (default false) |
+| `recv_window_ms` | integer |  | validity window of signed requests, ms (default 3000) |
+| `fees` | table |  | the account's maker_bps and taker_bps, as [venues.<name>.fees] |
+| `link` | string |  | the [links.<name>] its connections leave by, in place of the market's |
+<!-- END config-keys -->
+
+<!-- BEGIN config-keys groups.* -->
+| Key | Type | Required | Meaning |
+|---|---|---|---|
+| `market` | string | yes | the [markets.<name>] whose instruments these accounts take orders for |
+| `accounts` | string array | yes | every account whose markets list the market, in order: the first is the market's own venue, the others its pool |
+| `pool` | table |  | the pool's [venues.<primary>.pool] table; homes name accounts |
+| `treasury` | table |  | the pool's [venues.<primary>.treasury] table; weights and min_free name accounts |
+| `transfers` | table |  | the pool's [venues.<primary>.transfers] table |
+<!-- END config-keys -->
+
+<!-- BEGIN config-keys links.* -->
+| Key | Type | Required | Meaning |
+|---|---|---|---|
+| `source_ip` | string |  | the connections leave this host from this address, IPv4 or IPv6 |
+| `source_interface` | string |  | the connections leave this host from this network interface's address |
+| `endpoint_select` | boolean |  | connect to the fastest of each host's addresses |
+<!-- END config-keys -->
 
 ### Source address
 

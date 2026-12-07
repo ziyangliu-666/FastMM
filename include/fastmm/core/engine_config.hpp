@@ -126,20 +126,20 @@ struct EngineConfig {
   // (ControlCommand::ReduceOnly turns it off).
   bool reduce_only = false;
   // [venues.<x>] reduce_only: ... for the instruments of these venues, bit per venue id.
-  std::uint32_t reduce_only_venues = 0;
+  VenueMask reduce_only_venues = 0;
   // Bit v: venue v's positions are not current until its first reconciliation ends. A live
   // session sets it for the venues that replay executions at connect: until then the position is
   // the store's plus whatever the replay has booked so far, and an order sized, hedged or
   // risk-checked on it could double a hedge or pass a limit. No order is sent and quoting stays
   // off until every such venue has reconciled (journal header await_reconcile, so a replay does
   // the same).
-  std::uint32_t await_reconcile = 0;
+  VenueMask await_reconcile = 0;
   // [engine] succession = "adopt", bit v: at venue v's first reconciliation (one of
   // await_reconcile) an open order with a client order id of an earlier epoch of this engine, one
   // a session before this one left resting, is adopted rather than cancelled: it joins the OMS and
   // its side's quote ladder (closest to the touch at level 0) and the strategy's next quotes keep,
   // move or cancel it like any other. Journal header adopt_venues, so a replay does the same.
-  std::uint32_t adopt_venues = 0;
+  VenueMask adopt_venues = 0;
   // The venues' names ([venues.<name>]), indexed by venue id: log lines name an instrument
   // `venue:symbol` (Engine::venue_name; "venue <id>" for an id without one).
   std::vector<std::string> venue_names;
@@ -181,6 +181,9 @@ struct EngineConfig {
   PoolHomesPlan homes;
   // [capacity]: the price of an order slot (core/capacity_price.hpp); mode off: none.
   CapacityConfig capacity;
+  // [accounts.<x>] collateral = "unified": the venues whose balances are one
+  // (core/account_pool.hpp).
+  CollateralPlan collateral;
 };
 
 }  // namespace fastmm

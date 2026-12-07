@@ -127,7 +127,9 @@ std::string format_status_prometheus(const StatusSnapshot& s, std::int64_t now_n
   e.gauge("fastmm_uptime_seconds",
           "wall-clock seconds since the session started",
           static_cast<double>(s.updated_ns - s.started_ns) * kNsToS);
-  e.gauge("fastmm_kill_active", "1 while the global kill switch is engaged", s.kill_flags & 1u);
+  e.gauge("fastmm_kill_active",
+          "1 while the global kill switch is engaged",
+          static_cast<double>(s.kill_flags & 1U));
   e.gauge("fastmm_kill_latched",
           "1 when a max_loss trip is latched and the next start would refuse to trade",
           s.kill_latched ? 1 : 0);

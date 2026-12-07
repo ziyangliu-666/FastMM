@@ -978,6 +978,7 @@ TEST_CASE("core.pool_plan: up to every venue in one pool, each venue in one pool
   const PoolMembers all = plan.members(VenueId{0});
   REQUIRE(all.size() == kMaxVenues);
   CHECK(all[30] == VenueId{30});
+  CHECK(all[62] == VenueId{62});
   CHECK(plan.widest() == kMaxVenues);
   CHECK_FALSE(plan.add(VenueId{1}, VenueId{2}));  // already a member
   CHECK_FALSE(plan.add(VenueId{0}, VenueId{3}));  // a primary cannot join another pool
@@ -1352,7 +1353,7 @@ TEST_CASE("core.config: [capacity] is typed, checked and survives the effective 
 }
 
 TEST_CASE("core.config: [capacity] venues prices a venue's pool and leaves the others out") {
-  CHECK(Config::parse(pool_toml("")).capacity_config().accounts == ~0U);
+  CHECK(Config::parse(pool_toml("")).capacity_config().accounts == kAllVenues);
   std::string text = pool_toml("[capacity]\nmode = \"observe\"\nvenues = [\"binance\"]\n");
   text.replace(text.find("[[instruments]]"), 0, "[venues.usdm]\nkind = \"sim\"\n");
   const Config cfg = Config::parse(text);

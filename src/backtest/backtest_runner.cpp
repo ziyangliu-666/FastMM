@@ -64,7 +64,7 @@ struct RunTier {
   Timestamp next_look = Timestamp::max();
   std::vector<TreasuryBalance> rows;
   Timestamp trade_at = Timestamp::max();
-  std::uint32_t trade_venues = 0;
+  VenueMask trade_venues = 0;
   bool take_over = false;
   std::vector<ReconcileMsg> positions;
   std::span<const AccountFlowMsg> flows;  // in time order
@@ -456,7 +456,7 @@ BacktestSession::BacktestSession(const BacktestConfig& cfg,
       if (std::any_of(cfg_.instruments.begin(), cfg_.instruments.end(), [&](const Instrument& i) {
             return i.venue == primary;
           }))
-        trade_venues_ |= 1U << v;
+        trade_venues_ |= VenueMask{1} << v;
     }
     FASTMM_LOG_INFO("backtest: the strategy warms up on the data; trading starts at {} ns",
                     trade_at_.ns);

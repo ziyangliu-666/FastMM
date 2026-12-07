@@ -203,8 +203,8 @@ void build_replay(JournalReader& reader,
     deps.engine.session_epoch = header.session_epoch;
     deps.engine.quoting_enabled = header.quoting_enabled != 0;
     deps.engine.rng_seed = header.rng_seed;
-    deps.engine.await_reconcile = header.await_reconcile;
-    deps.engine.adopt_venues = header.adopt_venues;
+    deps.engine.await_reconcile = await_venues(header);
+    deps.engine.adopt_venues = adopt_venues(header);
   }
   deps.instruments = &instruments;
   deps.params = cfg.params;

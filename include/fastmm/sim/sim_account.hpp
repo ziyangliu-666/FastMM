@@ -34,6 +34,12 @@
 // Account pools (core/account_pool.hpp): a member venue's account holds the rows and the
 // per-instrument state (positions, holds) of its primary's instruments once more; the order calls
 // name the venue the order went to (`venue`, invalid: the instrument's own).
+//
+// Unified collateral (CollateralPlan): the venues of one exchange account that share their
+// collateral keep one set of rows, under the account's first venue. A spot buy's hold and a
+// derivative's margin come out of the same row. publish() reports the rows on the first venue;
+// snapshot() on any of them, as a unified account's report on any of its markets shows the whole
+// account. Its starting balances are given on the first venue.
 #include "fastmm/core/account_pool.hpp"
 #include "fastmm/core/containers/open_hash_map.hpp"
 #include "fastmm/core/enums.hpp"
@@ -83,7 +89,8 @@ class SimAccounts {
   SimAccounts(const InstrumentTable& instruments,
               std::span<const SimAccountConfig> accounts,
               std::span<const Ratio> initial_margin,
-              const PoolPlan* pools = nullptr);
+              const PoolPlan* pools = nullptr,
+              const CollateralPlan* collateral = nullptr);
   SimAccounts(const SimAccounts&) = delete;
   SimAccounts& operator=(const SimAccounts&) = delete;
 
@@ -142,12 +149,13 @@ class SimAccounts {
   // Each row of `venue` as one snapshot (kSnapshot, the last one also kSnapshotEnd), stamped `ts`.
   template <class F>
   void snapshot(VenueId venue, Timestamp ts, F emit) noexcept {
+    const VenueId d = collateral_.of(venue);
     std::size_t n = 0;
-    for (const Row& r : rows_) n += r.venue == venue ? 1U : 0U;
+    for (const Row& r : rows_) n += r.venue == d ? 1U : 0U;
     std::size_t k = 0;
     for (Row& r : rows_) {
-      if (r.venue != venue) continue;
-      BalanceMsg m = message(r, ts);
+      if (r.venue != d) continue;
+      BalanceMsg m = message(r, venue, ts);
       m.flags = static_cast<std::uint8_t>(BalanceMsg::kSnapshot |
                                           (++k == n ? BalanceMsg::kSnapshotEnd : 0U));
       r.pub_total = r.total;
@@ -161,12 +169,13 @@ class SimAccounts {
   void publish(VenueId venue, Timestamp ts, F emit) noexcept {
     if (!enabled(venue) || !dirty_[venue.value]) return;
     dirty_[venue.value] = false;
+    const VenueId d = collateral_.of(venue);
     for (Row& r : rows_) {
-      if (r.venue != venue || (r.total == r.pub_total && r.locked == r.pub_locked)) continue;
+      if (r.venue != d || (r.total == r.pub_total && r.locked == r.pub_locked)) continue;
       r.pub_total = r.total;
       r.pub_locked = r.locked;
       ++stats_.published;
-      BalanceMsg m = message(r, ts);
+      BalanceMsg m = message(r, venue, ts);
       emit(m);
     }
   }
@@ -200,11 +209,12 @@ class SimAccounts {
  private:
   static constexpr std::uint16_t kNone = 0xFFFF;
   struct Row {
-    VenueId venue{};
+    VenueId venue{};  // the venue, or the first venue of a unified account
     FixedString<8> asset{};
     std::int64_t total = 0;  // raw amounts in the asset; free = total - locked
     std::int64_t locked = 0;
-    std::int64_t pub_total = 0;  // as last published
+    std::int64_t spot_locked = 0;  // the part of `locked` spot orders hold
+    std::int64_t pub_total = 0;    // as last published
     std::int64_t pub_locked = 0;
   };
   struct Inst {
@@ -246,7 +256,8 @@ class SimAccounts {
   void touch(std::uint16_t row) noexcept;
   [[nodiscard]] std::uint16_t find(VenueId venue, std::string_view asset) const noexcept;
   std::uint16_t row_for(VenueId venue, std::string_view asset);
-  [[nodiscard]] BalanceMsg message(const Row& r, Timestamp ts) const noexcept;
+  // Row `r` as `venue` reports it.
+  [[nodiscard]] BalanceMsg message(const Row& r, VenueId venue, Timestamp ts) const noexcept;
 
   static constexpr std::uint8_t kNoSlot = 0xFF;
   // The account of `venue`'s slot; kNoSlot without one.
@@ -270,6 +281,7 @@ class SimAccounts {
   std::array<std::uint8_t, kMaxVenues> slot_of_venue_{};
   std::array<bool, kMaxVenues> venue_on_{};
   std::array<bool, kMaxVenues> dirty_{};
+  CollateralPlan collateral_;
   OpenHashMap<std::uint64_t, Hold, kMaxOrders> holds_;
   SimAccountStats stats_{};
 };

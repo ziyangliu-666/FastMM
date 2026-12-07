@@ -273,6 +273,12 @@ struct VenueSection {
   // its own keys, balances and order-count windows, and has no instruments or market data of its
   // own (core/account_pool.hpp). Empty: a venue of its own.
   std::string pool_of;
+  // The exchange account this venue's keys belong to; empty: the venue's own name. The venues of
+  // one account trade its markets with the same keys ([accounts.<name>] markets).
+  std::string account;
+  // "separate": the venue's balances are its own; "unified": every venue of `account` that says
+  // so draws on one set of balances (CollateralPlan, core/account_pool.hpp).
+  std::string collateral = "separate";
   // The session starts in reduce-only mode for this venue's instruments (fastmm-ctl reduce-only
   // off --venue <name> ends it).
   bool reduce_only = false;
@@ -579,8 +585,17 @@ class Config {
   [[nodiscard]] VenueId venue_id(std::string_view name) const noexcept;  // invalid if unknown
   // The account pools ([venues.<x>] pool_of), by venue id; inactive without any.
   [[nodiscard]] PoolPlan pool_plan() const noexcept;
+  // The account a venue's keys belong to ([venues.<x>] account, else its name).
+  [[nodiscard]] std::string_view account_of(const VenueSection& v) const noexcept {
+    return v.account.empty() ? std::string_view(v.name) : std::string_view(v.account);
+  }
+  // The venues whose balances are one (collateral = "unified"), by venue id; `venue_names`: the
+  // session's venues in id order when they are not this configuration's (a gateway's), else
+  // nullptr. Inactive without any.
+  [[nodiscard]] CollateralPlan collateral_plan(
+      const std::vector<std::string>* venue_names = nullptr) const noexcept;
   // The venues whose [venues.<x>] reduce_only is set, bit per venue id (EngineConfig).
-  [[nodiscard]] std::uint32_t reduce_only_venues() const noexcept;
+  [[nodiscard]] VenueMask reduce_only_venues() const noexcept;
   // The treasury of the pool whose primary is `primary` ([venues.<primary>.treasury]), typed; a
   // disabled one when the venue has none.
   [[nodiscard]] TreasuryConfig treasury_config(std::string_view primary) const;

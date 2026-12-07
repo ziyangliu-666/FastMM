@@ -23,8 +23,10 @@ std::int64_t abs64(std::int64_t v) noexcept {
 SimAccounts::SimAccounts(const InstrumentTable& instruments,
                          std::span<const SimAccountConfig> accounts,
                          std::span<const Ratio> initial_margin,
-                         const PoolPlan* pools)
+                         const PoolPlan* pools,
+                         const CollateralPlan* collateral)
     : instruments_(instruments), n_inst_(instruments.size()) {
+  if (collateral != nullptr) collateral_ = *collateral;
   slot_of_venue_.fill(kNoSlot);
   for (const SimAccountConfig& a : accounts) {
     if (!a.venue.valid() || a.venue.value >= kMaxVenues)
@@ -68,6 +70,11 @@ SimAccounts::SimAccounts(const InstrumentTable& instruments,
     }
   }
   for (const SimAccountConfig& a : accounts) {
+    if (!a.balances.empty() && collateral_.of(a.venue) != a.venue) {
+      throw std::invalid_argument(
+          "sim account: venue " + std::to_string(a.venue.value) + " shares the balances of venue " +
+          std::to_string(collateral_.of(a.venue).value) + " (unified collateral): give them there");
+    }
     std::vector<std::string> seen;
     for (const SimBalance& b : a.balances) {
       const std::string name(b.asset.view());
@@ -85,8 +92,9 @@ SimAccounts::SimAccounts(const InstrumentTable& instruments,
 }
 
 std::uint16_t SimAccounts::find(VenueId venue, std::string_view asset) const noexcept {
+  const VenueId d = collateral_.of(venue);
   for (std::size_t i = 0; i < rows_.size(); ++i) {
-    if (rows_[i].venue == venue && same_currency(rows_[i].asset.view(), asset))
+    if (rows_[i].venue == d && same_currency(rows_[i].asset.view(), asset))
       return static_cast<std::uint16_t>(i);
   }
   return kNone;
@@ -96,7 +104,7 @@ std::uint16_t SimAccounts::row_for(VenueId venue, std::string_view asset) {
   if (asset.empty()) return kNone;
   if (const std::uint16_t r = find(venue, asset); r != kNone) return r;
   Row r;
-  r.venue = venue;
+  r.venue = collateral_.of(venue);
   r.asset = FixedString<8>(asset);
   rows_.push_back(r);
   return static_cast<std::uint16_t>(rows_.size() - 1);
@@ -174,6 +182,7 @@ bool SimAccounts::admit(ClientOrderId id,
     const std::uint16_t r = side == Side::Buy ? in.quote : in.base;
     if (r != kNone && amount != 0) {
       rows_[r].locked += amount;
+      rows_[r].spot_locked += amount;
       touch(r);
     }
   } else if (amount != 0) {
@@ -219,7 +228,10 @@ void SimAccounts::fill(ClientOrderId id, Price px, Qty qty, Qty leaves, Notional
   if (!in.derivative) {
     const bool buy = o.side == Side::Buy;
     const std::uint16_t held = buy ? in.quote : in.base;
-    if (held != kNone) rows_[held].locked -= release;
+    if (held != kNone) {
+      rows_[held].locked -= release;
+      rows_[held].spot_locked -= release;
+    }
     if (in.base != kNone) {
       rows_[in.base].total += buy ? qty.raw : -qty.raw;
       touch(in.base);
@@ -292,6 +304,7 @@ void SimAccounts::close(ClientOrderId id) noexcept {
     const std::uint16_t r = o.side == Side::Buy ? in.quote : in.base;
     if (r == kNone) return;
     rows_[r].locked -= o.amount;
+    rows_[r].spot_locked -= o.amount;
     touch(r);
     return;
   }
@@ -306,7 +319,7 @@ void SimAccounts::relock(std::uint16_t row) noexcept {
     if (!in.on || !in.derivative || in.settle != row) continue;
     locked += in.position_margin + std::max(in.side_hold[0], in.side_hold[1]);
   }
-  rows_[row].locked = locked;
+  rows_[row].locked = rows_[row].spot_locked + locked;
   touch(row);
 }
 
@@ -328,12 +341,13 @@ std::int64_t SimAccounts::upnl(std::uint16_t row) const noexcept {
 }
 
 void SimAccounts::touch(std::uint16_t row) noexcept {
+  // A unified account's rows are published by its first venue, whose id they keep.
   if (row != kNone) dirty_[rows_[row].venue.value] = true;
 }
 
-BalanceMsg SimAccounts::message(const Row& r, Timestamp ts) const noexcept {
+BalanceMsg SimAccounts::message(const Row& r, VenueId venue, Timestamp ts) const noexcept {
   BalanceMsg m{};
-  init_header(m, EventType::Balance, InstrumentId{}, r.venue);
+  init_header(m, EventType::Balance, InstrumentId{}, venue);
   m.hdr.exch_ts = ts;
   const auto row = static_cast<std::uint16_t>(&r - rows_.data());
   const std::int64_t u = upnl(row);
@@ -349,7 +363,7 @@ bool SimAccounts::transfer(VenueId from,
                            VenueId to,
                            std::string_view asset,
                            Notional amount) noexcept {
-  if (from == to || amount.raw <= 0 || !enabled(from) || !enabled(to)) return false;
+  if (collateral_.same(from, to) || amount.raw <= 0 || !enabled(from) || !enabled(to)) return false;
   const std::uint16_t a = find(from, asset);
   if (a == kNone) return false;
   if (rows_[a].total + upnl(a) - rows_[a].locked < amount.raw) return false;

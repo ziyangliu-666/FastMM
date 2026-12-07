@@ -53,7 +53,7 @@ struct WindowRule {
   WindowAction action = WindowAction::Pull;
   // The scope: every instrument of these venues (bit per venue id) and these instruments; both
   // empty: every instrument of the session.
-  std::uint32_t venues = 0;
+  VenueMask venues = 0;
   std::vector<InstrumentId> instruments;
 
   [[nodiscard]] bool whole_session() const noexcept { return venues == 0 && instruments.empty(); }

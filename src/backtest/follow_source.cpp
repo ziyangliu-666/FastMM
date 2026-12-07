@@ -52,7 +52,7 @@ FollowSource::FollowSource(std::string path, const FollowOptions& options)
   for (const JournalParam& p : head.params())
     session_.params.table.emplace_back(std::string(p.name), p.type);
   session_.growing = true;
-  awaiting_ = head.has_session() ? head.header().await_reconcile : 0;
+  awaiting_ = head.has_session() ? await_venues(head.header()) : 0;
   had_awaiting_ = awaiting_ != 0;
   instrument_reach_.assign(head.instruments().size(), 0);
   // The start of the run.
@@ -168,8 +168,8 @@ void FollowSource::admit(const EventHeader& h) {
     }
     // The venues the engine waits for have all reconciled: it has what it starts from.
     if (!outbound && h.type == EventType::Reconcile &&
-        msg_cast<ReconcileMsg>(&h).kind == ReconcileMsg::Kind::End && h.venue.value < 32) {
-      awaiting_ &= ~(1U << h.venue.value);
+        msg_cast<ReconcileMsg>(&h).kind == ReconcileMsg::Kind::End && h.venue.value < 64) {
+      awaiting_ &= ~venue_mask(h.venue);
       if (awaiting_ == 0 && had_awaiting_) start_mark_ = std::min(start_mark_, scout_clock_);
     }
     if ((start_mark_ != kNoMark && scout_clock_ >= start_mark_ + opt_.settle.ns) ||

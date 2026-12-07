@@ -158,7 +158,7 @@ struct EngineLiveStats {
   RunnerStats stats;
   std::uint64_t kills = 0;        // global trips (EngineStats::kills)
   std::uint64_t venue_kills = 0;  // venue trips (EngineStats::venue_kills)
-  std::uint32_t kill_flags = 0;   // RiskEngine::kill_flags(): bit 0 global, bit 1 + venue per venue
+  std::uint64_t kill_flags = 0;   // RiskEngine::kill_flags(): bit 0 global, bit 1 + venue per venue
   KillReason kill_reason = KillReason::None;  // why the global flag was first set
   // Operator flatten (ControlCommand::Flatten): how far it got, how many instruments in its scope
   // still hold a position and how many reduce-only orders it has sent.
@@ -169,7 +169,7 @@ struct EngineLiveStats {
   std::uint8_t pad_[1] = {};
   std::uint32_t flatten_instruments_left = 0;
   std::uint64_t flatten_orders = 0;
-  std::uint32_t reduce_only_venues = 0;
+  VenueMask reduce_only_venues = 0;
   std::uint32_t reduce_only_instruments = 0;
   // [[windows]]: the open ones (bit per window) and when each next opens or closes, UTC seconds
   // (kNoEdge: never).
