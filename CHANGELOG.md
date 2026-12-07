@@ -113,6 +113,7 @@ All notable changes are recorded here (Keep a Changelog format).
 - core: the journal records inputs as `Input` events and emitted records as `Output` events; a replay delivers the same inputs.
 - core: `InputWriter` and `OutputReader` (`core/input_ring.hpp`) are the producer and reader ends of a stream's ring.
 - live: the session's `fm-input` thread reads the input rings, resolves `venue:symbol` and conflates per instrument.
+- python: `fastmm.InputWriter` and `fastmm.OutputReader` write and read stream records with the schema's fields.
 - apps: `fastmm-top` shows an instrument held by a stale input as `input_stale`.
 - tools: `journal_dump.py` prints `Input` and `Output` records.
 

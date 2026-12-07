@@ -5,7 +5,7 @@ from __future__ import annotations
 import collections.abc
 import numpy
 import typing
-__all__: list[str] = ['BacktestConfig', 'BacktestResult', 'Balance', 'BalanceView', 'BookTickerView', 'BookView', 'Capacity', 'ConfigError', 'ConnectionView', 'Context', 'FeatureTable', 'Fees', 'FillView', 'Funding', 'Instrument', 'Margin', 'OptionTickerView', 'Order', 'OrderBook', 'OrderBudget', 'OrderRejected', 'OrderUpdateView', 'PerpStateView', 'Portfolio', 'PositionView', 'RefPrice', 'RiskHeadroom', 'RiskReject', 'StaleViewError', 'TradeView', 'VenueHealth', 'build_info', 'convert_data', 'data_sources', 'disable_logging', 'enable_logging', 'evaluate_signal', 'features', 'inspect_journal', 'run_backtest', 'strategies', 'sweep', 'walk_forward']
+__all__: list[str] = ['BacktestConfig', 'BacktestResult', 'Balance', 'BalanceView', 'BookTickerView', 'BookView', 'Capacity', 'ConfigError', 'ConnectionView', 'Context', 'FeatureTable', 'Fees', 'FillView', 'Funding', 'InputWriter', 'Instrument', 'Margin', 'OptionTickerView', 'Order', 'OrderBook', 'OrderBudget', 'OrderRejected', 'OrderUpdateView', 'OutputReader', 'PerpStateView', 'Portfolio', 'PositionView', 'RefPrice', 'RiskHeadroom', 'RiskReject', 'StaleViewError', 'TradeView', 'VenueHealth', 'build_info', 'convert_data', 'data_sources', 'disable_logging', 'enable_logging', 'evaluate_signal', 'features', 'input_ring_path', 'inspect_journal', 'output_ring_path', 'run_backtest', 'strategies', 'sweep', 'walk_forward']
 class ConfigError(ValueError):
     pass
 class BacktestConfig:
@@ -1989,6 +1989,41 @@ class _SlowChannel:
         """
         Instrument symbols by id.
         """
+class InputWriter:
+    """
+    The producer of an [[inputs]] stream: writes records into the ring a running session made. One writer per ring; a session that restarts makes the ring again and the writer follows within a second.
+    """
+    @staticmethod
+    def create(path: str, schema: str, ring_bytes: typing.SupportsInt | typing.SupportsIndex = 1048576) -> InputWriter:
+        """
+        A writer that makes its own ring at `path`, for a session reading it with source = "shm:<path>". A ring already there is replaced unless another writer holds it.
+        """
+    def __init__(self, path: str, schema: str) -> None:
+        ...
+    def write(self, key: str, **kwargs) -> bool:
+        """
+        write(key, *, sent_ns=None, **fields). One record for `key` ("venue:symbol"; "" for a stream without keys), its fields as keyword arguments (floats for px, qty, ratio and notional; a missing field is 0). sent_ns is the record's timestamp (UTC ns; default now). False when the ring is full: the record is dropped.
+        """
+    @property
+    def dropped(self) -> int:
+        ...
+    @property
+    def path(self) -> str:
+        ...
+    @property
+    def written(self) -> int:
+        ...
+class OutputReader:
+    """
+    The reader of an [[outputs]] stream's ring: read() returns (key, seq, sent_ns, fields) or None.
+    """
+    def __init__(self, path: str, schema: str) -> None:
+        ...
+    def read(self) -> typing.Any:
+        ...
+    @property
+    def gaps(self) -> int:
+        ...
 def _expand_grid(grid: typing.Any) -> list:
     """
     Internal: the points of a sweep grid or list in fastmm.sweep's order, with the caller's values.
@@ -2107,9 +2142,17 @@ def features(data: typing.Any, horizons: typing.Any = None, imbalance_levels: ty
     sample_book_updates / sample_trades: what emits a row. With book updates off and trades on, the table has one row per trade, at the timestamps a backtest's fills land on.
     instruments: books kept; events for a higher instrument id are ignored.
     """
+def input_ring_path(engine: str, stream: str) -> str:
+    """
+    The ring a session named `engine` makes for its [[inputs]] stream: /dev/shm/fastmm-<engine>.in.<stream>.
+    """
 def inspect_journal(path: typing.Any) -> dict:
     """
     Header and message counts of an .fmj journal.
+    """
+def output_ring_path(engine: str, stream: str) -> str:
+    """
+    The ring a session makes for its [[outputs]] stream: /dev/shm/fastmm-<engine>.out.<stream>.
     """
 def run_backtest(config: BacktestConfig, data: typing.Any = None, strategy: str | None = None) -> BacktestResult:
     """
@@ -2131,5 +2174,5 @@ def walk_forward(config: BacktestConfig, grid: typing.Any, folds: typing.Support
     Walk-forward sweep: the points (a grid or a list, as in sweep) run on `folds` consecutive time slices of `data`, and the best point of fold i-1 by `metric` is scored on fold i. metric: net_pnl, realized_pnl, sharpe_bar, spread_captured_bps, or a callable of a BacktestResult returning a number, higher is better. Returns a dict: metric, folds (start_ts, end_ts, best, chosen, in_sample, out_of_sample, hindsight, scores, points), mean_in_sample, mean_out_of_sample, mean_hindsight, choice_changes and table (the printable report). folds=1 runs exactly fastmm.sweep. The synthetic market needs fill_model='l2_queue' for folds > 1. This entry point runs a registered C++ strategy; fastmm.walk_forward also takes a fastmm.Strategy class.
     """
 _SWEEP_SETTINGS: tuple = ('latency_fixed_us', 'latency_jitter_us', 'latency_md_us', 'latency_md_jitter_us', 'p_drop', 'queue_conservatism', 'maker_fee_bps', 'taker_fee_bps')
-__version__: str = '0.10.1'
+__version__: str = '0.14.0'
 _store_schema_version: int = 16

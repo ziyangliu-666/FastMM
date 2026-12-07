@@ -58,6 +58,7 @@ PYBIND11_MODULE(_core, m) {
   fb::bind_strategy_api(m);
   fb::bind_hot(m);
   fb::bind_store(m);
+  fb::bind_io(m);
 
   m.def(
       "enable_logging",
