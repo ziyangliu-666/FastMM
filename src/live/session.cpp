@@ -3593,12 +3593,7 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
     if (now >= next_tick) {
       next_tick += 1'000'000'000;
       ++ticks;
-      const bool log_status = status_every > 0 && ticks % status_every == 0;
-      for (std::size_t i = 0; i < slots.size(); ++i) {
-        venues::Venue* v = slots[i]->venue.get();
-        slots[i]->reactor->post([v] { v->on_timer(net::Reactor::now_ns()); });
-        if (log_status) log_venue_status(*v);
-      }
+      tick_venues(slots, status_every > 0 && ticks % status_every == 0);
       if (paper && ticks % kPaperReportTicks == 0) log_paper_quotes(slots, instruments);
     }
   }
@@ -3616,12 +3611,7 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
         cfg.engine.stall_ms);
     control_socket.close();
     bool stall_cancel_ok = true;
-    if (owner && !opts.dry_run && !gateway) {
-      for (std::size_t i = 0; i < slots.size(); ++i) {
-        if (cfg.venues[i].public_only) continue;
-        stall_cancel_ok = slots[i]->venue->cancel_all() && stall_cancel_ok;
-      }
-    }
+    if (owner && !opts.dry_run && !gateway) stall_cancel_ok = cancel_all_venues(slots, cfg);
     const EngineLiveStats stalled = runner->live_stats();
     persist_kill(stalled);
     publish_status(StatusRunState::Stopped, stalled);
@@ -3697,10 +3687,7 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
   feed.notify();
   bool cancel_ok = true;
   if (keep) {
-    for (std::size_t i = 0; i < slots.size(); ++i) {
-      if (cfg.venues[i].public_only || ((handover_kept >> i) & 1U) != 0) continue;
-      cancel_ok = slots[i]->venue->cancel_all() && cancel_ok;
-    }
+    cancel_ok = cancel_all_venues(slots, cfg, handover_kept);
   } else if (gateway) {
     FASTMM_LOG_WARN(
         "fastmm-live: no venue cancel_all here: the gateway cancels every open order when this "
@@ -3721,10 +3708,7 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
       feed.notify();
       sleep_for(milliseconds(1));
     }
-    for (std::size_t i = 0; i < slots.size(); ++i) {
-      if (cfg.venues[i].public_only) continue;  // market data only: nothing to cancel
-      cancel_ok = slots[i]->venue->cancel_all() && cancel_ok;
-    }
+    cancel_ok = cancel_all_venues(slots, cfg);
   }
   if (keep) {
     // What was in flight when the engine stopped sending is acknowledged (so the successor's
@@ -3780,15 +3764,7 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
     FASTMM_LOG_INFO("gateway: detached");
   }
   // Single: the engine thread ran the network loop and has flushed it.
-  for (auto& s : slots) {
-    s->stop.store(true);
-    s->reactor->wake();
-  }
-  for (auto& s : slots) {
-    if (s->thread.joinable()) s->thread.join();
-  }
-  stop_md_copy_threads(copy_threads);
-  for (auto& s : slots) log_md_copies(s->md_copies);
+  stop_venues(slots, &copy_threads);
   if (const LaneStatus l = runner->live_stats().lanes; l.pools != 0) {
     FASTMM_LOG_INFO(
         "fastmm-live: transfers requested={} planned={} done={} by_flows={} failed={} unknown={} "
@@ -3888,23 +3864,7 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
                     Notional::from_raw(rs.funding_raw));
   if (fx_plan.active())
     FASTMM_LOG_INFO("fastmm-live: the PnL totals are in {} ([accounting])", fx_plan.reporting());
-  for (auto& s : slots) {
-    const venues::VenueStatus st = s->venue->status();
-    FASTMM_LOG_INFO(
-        "[{}] final: books={}/{} md_msgs={} resyncs={} orders={} cancels={} order_events={} "
-        "reconnects={}",
-        s->venue->name(),
-        st.books_synced,
-        st.books_total,
-        st.md_messages,
-        st.resyncs,
-        st.orders_sent,
-        st.cancels_sent,
-        st.order_events,
-        st.reconnects);
-    log_wire_latency(s->venue->name(), st, true);
-    log_feed(s->venue->name(), st.feed, true);
-  }
+  log_venues_final(slots);
   // The engine thread has stopped, so its clock can be read here.
   FASTMM_LOG_INFO("fastmm-live: tsc clock re-anchors={} steps={} last_offset_ns={}",
                   clock.reanchors(),
@@ -3993,11 +3953,8 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
           "succession: no successor settled the orders within {} ms ([engine] "
           "succession_timeout_ms): cancelling them",
           cfg.engine.succession_timeout_ms);
-      bool swept = true;
-      for (std::size_t i = 0; i < slots.size(); ++i) {
-        if (cfg.venues[i].public_only || ((handover_kept >> i) & 1U) == 0) continue;
-        swept = slots[i]->venue->cancel_all() && swept;
-      }
+      // The kept venues' orders: the others were cancelled at the hand-over.
+      const bool swept = cancel_all_venues(slots, cfg, ~handover_kept);
       if (!swept) exit_rc = kExitRuntime;
       FASTMM_LOG_WARN("succession: cancel_all {}", swept ? "ok" : "FAILED");
     }

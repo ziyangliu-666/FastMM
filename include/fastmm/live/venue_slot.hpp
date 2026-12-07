@@ -6,6 +6,8 @@
 //   make_venue_slots()   builds the connectors and loads their reference data (main thread)
 //   wire_venue_slot()    reactor, rings, sinks; attaches the venue and subscribes its instruments
 //   net_loop()           fm-net-<i>: the reactor loop (connect, poll, drain on wake, disconnect)
+//   tick_venues() ... log_venues_final()
+//                        the host's once-a-second timers and its shutdown, shared by both
 //
 // A VenueSlot's hook, when set, runs on the network thread after every reactor iteration; the
 // gateway moves the engine's orders from a shared ring into the venue there. `pending` tells an
@@ -226,6 +228,22 @@ void net_loop(std::span<VenueSlot* const> group,
 // `engine_cpu`: the engine's core, -1 when it runs in another process): one per group of
 // net_groups, held by the group's first slot (VenueSlot::thread; the others' stay empty).
 void start_net_threads(VenueSlots& slots, const Config& cfg, int engine_cpu);
+
+// ---- the venue host's lifecycle -------------------------------------------------------------
+// fastmm-live and fastmm-gateway host their venues the same way between start_net_threads and
+// the end; only what attaches to the rings differs (the engine in-process, or strategies over
+// shared memory). These are the steps both run.
+
+// Once a second: each venue's timer on its own thread, and its status line when `log_status`.
+void tick_venues(VenueSlots& slots, bool log_status);
+// The REST cancel-all of every venue that trades, skipping the public-only ones ([venues.<name>]
+// public_only: market data only) and those in `skip` (bit per venue index). False when one failed.
+[[nodiscard]] bool cancel_all_venues(VenueSlots& slots, const Config& cfg, VenueMask skip = 0);
+// Stops and joins the network threads, then the market-data copy threads (null: none of their
+// own), and logs what the copies did.
+void stop_venues(VenueSlots& slots, MdCopyThreads* copy_threads);
+// The final line of each venue: its books, traffic and reconnects, the wire latency and the feed.
+void log_venues_final(const VenueSlots& slots);
 
 // The once-a-second status line of a venue, and its latency and feed lines.
 void log_venue_status(const venues::Venue& v);

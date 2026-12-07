@@ -605,6 +605,56 @@ void start_net_threads(VenueSlots& slots, const Config& cfg, int engine_cpu) {
   }
 }
 
+void tick_venues(VenueSlots& slots, bool log_status) {
+  for (auto& s : slots) {
+    venues::Venue* v = s->venue.get();
+    s->reactor->post([v] { v->on_timer(net::Reactor::now_ns()); });
+    if (log_status) log_venue_status(*v);
+  }
+}
+
+bool cancel_all_venues(VenueSlots& slots, const Config& cfg, VenueMask skip) {
+  bool ok = true;
+  for (std::size_t i = 0; i < slots.size(); ++i) {
+    if (i < cfg.venues.size() && cfg.venues[i].public_only) continue;  // nothing to cancel
+    if (i < 64 && ((skip >> i) & 1U) != 0) continue;
+    ok = slots[i]->venue->cancel_all() && ok;
+  }
+  return ok;
+}
+
+void stop_venues(VenueSlots& slots, MdCopyThreads* copy_threads) {
+  for (auto& s : slots) {
+    s->stop.store(true);
+    s->reactor->wake();
+  }
+  for (auto& s : slots) {
+    if (s->thread.joinable()) s->thread.join();
+  }
+  if (copy_threads != nullptr) stop_md_copy_threads(*copy_threads);
+  for (auto& s : slots) log_md_copies(s->md_copies);
+}
+
+void log_venues_final(const VenueSlots& slots) {
+  for (const auto& s : slots) {
+    const venues::VenueStatus st = s->venue->status();
+    FASTMM_LOG_INFO(
+        "[{}] final: books={}/{} md_msgs={} resyncs={} orders={} cancels={} order_events={} "
+        "reconnects={}",
+        s->venue->name(),
+        st.books_synced,
+        st.books_total,
+        st.md_messages,
+        st.resyncs,
+        st.orders_sent,
+        st.cancels_sent,
+        st.order_events,
+        st.reconnects);
+    log_wire_latency(s->venue->name(), st, true);
+    log_feed(s->venue->name(), st.feed, true);
+  }
+}
+
 void log_venue_status(const venues::Venue& v) {
   const venues::VenueStatus st = v.status();
   FASTMM_LOG_INFO(

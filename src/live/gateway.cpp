@@ -4034,11 +4034,7 @@ int run_gateway(const Config& cfg, const GatewayOptions& opts) {
     if (steady_now().ns >= next_tick) {
       next_tick += 1'000'000'000;
       ++ticks;
-      for (auto& s : slots) {
-        venues::Venue* v = s->venue.get();
-        s->reactor->post([v] { v->on_timer(net::Reactor::now_ns()); });
-        if (status_every > 0 && ticks % status_every == 0) log_venue_status(*v);
-      }
+      tick_venues(slots, status_every > 0 && ticks % status_every == 0);
       gateway.log_counters();
       gateway.log_account();
       gateway.persist_kill();
@@ -4057,34 +4053,14 @@ int run_gateway(const Config& cfg, const GatewayOptions& opts) {
   control.close();
   gateway.publish_status(StatusRunState::Stopping);
   gateway.detach_all("the gateway is shutting down");
-  bool cancel_ok = true;
-  if (!opts.dry_run) {
-    for (auto& s : slots) cancel_ok = s->venue->cancel_all() && cancel_ok;
-  }
-  for (auto& s : slots) {
-    s->stop.store(true);
-    s->reactor->wake();
-  }
-  for (auto& s : slots) {
-    if (s->thread.joinable()) s->thread.join();
-    log_md_copies(s->md_copies);
-  }
+  const bool cancel_ok = opts.dry_run || cancel_all_venues(slots, cfg);
+  stop_venues(slots, nullptr);
   gateway.log_counters();
   gateway.check_trip();
   gateway.log_account(/*force=*/true);
   gateway.persist_kill();
   gateway.publish_status(StatusRunState::Stopped);
-  for (auto& s : slots) {
-    const venues::VenueStatus st = s->venue->status();
-    FASTMM_LOG_INFO("[{}] final: md_msgs={} orders={} cancels={} order_events={} reconnects={}",
-                    s->venue->name(),
-                    st.md_messages,
-                    st.orders_sent,
-                    st.cancels_sent,
-                    st.order_events,
-                    st.reconnects);
-    log_wire_latency(s->venue->name(), st, true);
-  }
+  log_venues_final(slots);
   FASTMM_LOG_INFO("fastmm-gateway: cancel_all {}", cancel_ok ? "ok" : "FAILED");
   return cancel_ok ? kExitOk : kExitRuntime;
 }

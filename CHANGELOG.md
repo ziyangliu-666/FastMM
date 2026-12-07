@@ -110,6 +110,7 @@ All notable changes are recorded here (Keep a Changelog format).
 ### Changed
 - core: `[[windows]]` and `[engine] base_flows` are engine services (`core/service.hpp`) that reach the engine through `Engine::Kernel`.
 - core: a permit that blocks quoting is reported before the engine's other obstacles, the tightest first: a venue kill before a reconciliation.
+- live: `fastmm-gateway` logs each venue's final line as `fastmm-live` does, books and resyncs included, and skips a `public_only` venue's cancel-all.
 - core: a pool holds up to 31 accounts, not 8; the per-account tables are as wide as the widest pool.
 - core: a session takes 63 venues and pool accounts, not 31; the kill switch and every set of venues is one 64-bit word.
 - core: `PoolHomesPlan` keeps its per-pool tables on the heap, so `EngineConfig` stays small inside the engine.
