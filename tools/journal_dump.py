@@ -37,7 +37,7 @@ EVENT_TYPES = [
     "Control", "ConnectionState", "Reconcile", "LatencySample", "OutNewOrder", "OutCancel",
     "OutReplace", "OrderAddL3", "OrderExecL3", "OrderCancelL3", "OrderReplaceL3", "OptionTicker",
     "EngineTime", "ParamUpdate", "Funding", "Balance", "PerpState", "StrategyState", "AccountFlow",
-    "OwnLevels", "InstrumentRules", "InstrumentList",
+    "OwnLevels", "InstrumentRules", "InstrumentList", "Input", "Output",
 ]
 TRADING_STATUS = {0: "trading", 1: "halted", 2: "closed"}
 PARAM_TYPES = {0: "int", 1: "double", 2: "bool", 3: "decimal", 4: "bps", 5: "ms"}
@@ -335,6 +335,9 @@ def decode_body(type_name: str, body: bytes, params=()) -> str:
                 f"lot={dec(lot)} min_qty={dec(min_qty)} min_notional={dec(min_notional)} "
                 f"status={status} tier={TIERS[body[128]] if body[128] < len(TIERS) else body[128]} "
                 f"cause={LIST_CAUSES[body[129]] if body[129] < len(LIST_CAUSES) else body[129]}")
+    if type_name in ("Input", "Output") and len(body) >= 8:  # InputMsg: stream, size, the record
+        stream, size = struct.unpack_from("<HH", body, 0)
+        return f"stream={stream} size={size} data={body[8:8 + size].hex()}"
     if type_name == "PositionUpdate":
         return f"qty={dec(q(0))} avg_px={dec(q(8))} realized={dec(q(16))} unrealized={dec(q(24))} fees={dec(q(32))}"
     return f"({len(body)} body bytes)"

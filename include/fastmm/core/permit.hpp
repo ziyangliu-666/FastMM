@@ -43,6 +43,7 @@ enum class PermitHolder : std::uint8_t {
   Operator,      // Pull: fastmm-ctl pull, a flatten, [engine] quoting_enabled = false
   Lease,         // Pull: the sentinel's lease is not held (ControlCommand::Lease)
   Params,        // Pull: no parameter update within max_param_age_ms
+  Input,         // Pull or Hold: an [[inputs]] key went stale (on_stale; core/input_service.hpp)
   Status,        // Pull: the venue does not trade the instrument (Instrument::status)
   Tier,          // Pull: the instrument's tier takes no orders (Tier::Known, Tier::Watched)
   Window,        // Pull: an open [[windows]] window with action = "pull"
@@ -53,7 +54,7 @@ enum class PermitHolder : std::uint8_t {
   Retire,        // ReduceOnly: the instrument is being retired (ctx.retire, an expiry)
   Strategy,      // any: the strategy's own (ctx.set_permit)
 };
-inline constexpr std::size_t kPermitHolders = 13;
+inline constexpr std::size_t kPermitHolders = 14;
 static_assert(static_cast<std::size_t>(PermitHolder::Strategy) + 1 == kPermitHolders);
 
 [[nodiscard]] constexpr std::string_view to_string(PermitHolder h) noexcept {
@@ -66,6 +67,8 @@ static_assert(static_cast<std::size_t>(PermitHolder::Strategy) + 1 == kPermitHol
       return "lease";
     case PermitHolder::Params:
       return "params";
+    case PermitHolder::Input:
+      return "input";
     case PermitHolder::Status:
       return "status";
     case PermitHolder::Tier:

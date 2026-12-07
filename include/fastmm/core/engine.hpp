@@ -62,6 +62,7 @@
 #include "fastmm/core/engine_runner.hpp"
 #include "fastmm/core/fill_cluster.hpp"
 #include "fastmm/core/hazard.hpp"
+#include "fastmm/core/input_service.hpp"
 #include "fastmm/core/instrument.hpp"
 #include "fastmm/core/journal.hpp"
 #include "fastmm/core/latency.hpp"
@@ -208,6 +209,15 @@ struct EngineStats {
   std::uint64_t clock_steps = 0;         // ... or had to step (old mapping off by > threshold)
   RejectCounts risk_rejects_by_reason;   // sums to risk_rejects
   RejectCounts venue_rejects_by_reason;  // sums to venue_rejects
+  // [[inputs]] (core/input.hpp): records taken, records of no stream or key of the table, keys gone
+  // stale and fresh again; [[outputs]]: records sent (ctx.emit), and those the output's ring did
+  // not take.
+  std::uint64_t inputs = 0;
+  std::uint64_t inputs_unknown = 0;
+  std::uint64_t inputs_stale = 0;
+  std::uint64_t inputs_fresh = 0;
+  std::uint64_t outputs = 0;
+  std::uint64_t outputs_dropped = 0;
 };
 
 // Funding payments booked (EventType::Funding), and those not booked: seen before (the same venue
@@ -250,6 +260,8 @@ class Engine {
   // kRetirePeriod while a retire runs.
   static constexpr std::uint8_t kLifeTimer = 11;
   static constexpr Duration kRetirePeriod = milliseconds(250);
+  // [[inputs]] max_age_ms: the next deadline of a stream's keys (core/input_service.hpp).
+  static constexpr std::uint8_t kInputTimer = InputService::kTimerCode;
 
   Engine(const EngineConfig& cfg,
          const InstrumentTable& instruments,
@@ -868,6 +880,45 @@ class Engine {
     return true;
   }
 
+  // `holder` holds `level` over the session from now. A Pull that begins pulls every quote. False
+  // when that changed nothing.
+  bool set_session_permit(PermitHolder holder, Permit level) noexcept {
+    if (!permits_.set(holder, level)) return false;
+    if (level == Permit::Pull) pull_all_quotes();
+    return true;
+  }
+
+  // ---- [[inputs]] and [[outputs]] (core/input.hpp) ---------------------------------------------
+  [[nodiscard]] InputId input_id(std::string_view name) const noexcept {
+    const std::vector<InputStreamSpec>& v = cfg_.inputs.inputs;
+    for (std::size_t i = 0; i < v.size() && i < kMaxInputs; ++i) {
+      if (v[i].name == name) return InputId{static_cast<std::uint16_t>(i)};
+    }
+    return {};
+  }
+  [[nodiscard]] OutputId output_id(std::string_view name) const noexcept {
+    const std::vector<OutputStreamSpec>& v = cfg_.inputs.outputs;
+    for (std::size_t i = 0; i < v.size() && i < kMaxOutputs; ++i) {
+      if (v[i].name == name) return OutputId{static_cast<std::uint16_t>(i)};
+    }
+    return {};
+  }
+  [[nodiscard]] const InputService& inputs() const noexcept {
+    return services_.get<InputService>();
+  }
+  // Sends `data` on the output for `key` (ignored by an output without keys): into the journal (an
+  // Output record) and onto the output's ring. False when the output or the key is not one of the
+  // session's, the record is longer than kMaxInputBytes, or the ring is full.
+  bool emit(OutputId out, InstrumentId key, std::span<const std::byte> data) noexcept {
+    const std::vector<OutputStreamSpec>& outs = cfg_.inputs.outputs;
+    if (out.value >= outs.size() || out.value >= kMaxOutputs || data.size() > kMaxInputBytes)
+      return false;
+    const OutputStreamSpec& spec = outs[out.value];
+    if (spec.keyed && !instruments_.contains(key)) return false;
+    if (!spec.keyed) key = InstrumentId{};
+    return emit_record(out, spec, key, data);
+  }
+
   // What a service (core/service.hpp) may do in the engine: the kernel's calls, and nothing of the
   // engine's other state.
   class Kernel {
@@ -884,6 +935,19 @@ class Engine {
     void cancel_timer(TimerId id) noexcept { static_cast<void>(e_.timers_.cancel(id)); }
     bool set_permit(PermitHolder holder, Permit level, InstrumentId id) noexcept {
       return e_.set_permit(holder, level, id);
+    }
+    bool set_session_permit(PermitHolder holder, Permit level) noexcept {
+      return e_.set_session_permit(holder, level);
+    }
+    // An [[inputs]] key went stale with on_stale = "notify": on_input with the record.
+    void input_stale(const InputRecord& r) noexcept {
+      if constexpr (has_hook(Hook::Input)) {
+        if (!r.valid()) return;
+        InputRecord stale = r;
+        stale.stale = true;
+        e_.strategy_.on_input(e_.ctx_, stale);
+        e_.flush_out();
+      }
     }
     // The status file now, not with the next latency publication.
     void publish_status() noexcept { e_.publish_live(e_.latency_pub_.load()); }
@@ -1791,6 +1855,9 @@ class Engine {
       case EventType::ParamUpdate:
         on_param_update(msg_cast<ParamUpdateMsg>(h));
         break;
+      case EventType::Input:
+        on_input(msg_cast<InputMsg>(h));
+        break;
       case EventType::Control:
         on_control(msg_cast<ControlMsg>(h));
         break;
@@ -1815,6 +1882,7 @@ class Engine {
         // The balances follow BalanceMsg; a flow confirms a lane's transfer.
         if (FASTMM_UNLIKELY(lanes_on_)) on_account_flow(msg_cast<AccountFlowMsg>(h));
         break;
+      case EventType::Output:  // the engine's own record of ctx.emit, journal only
       case EventType::Count:
         break;  // not consumed by the L2 engine
     }
@@ -2995,6 +3063,8 @@ class Engine {
         return QuoteBlock::Lease;
       case PermitHolder::Params:
         return QuoteBlock::Params;
+      case PermitHolder::Input:
+        return QuoteBlock::InputStale;
       case PermitHolder::Status:
         return QuoteBlock::NotTrading;
       case PermitHolder::Tier:
@@ -4043,6 +4113,81 @@ class Engine {
     // A control update at once rather than with the next latency publication: fastmm-ctl param
     // --wait reads it. A strategy's own updates (a model, every event in a backtest) wait.
     if (m.origin == ParamUpdateMsg::Origin::Control) publish_live(latency_pub_.load());
+  }
+
+  // A record of an [[inputs]] stream: the key's latest from now on (InputService), the loading its
+  // sink sets, then on_input.
+  FASTMM_NOINLINE void on_input(const InputMsg& m) noexcept {
+    ++stats_.inputs;
+    // A key outside the table (a record for an instrument the session does not have).
+    if (m.stream < cfg_.inputs.inputs.size() && cfg_.inputs.inputs[m.stream].keyed &&
+        !instruments_.contains(m.hdr.instrument)) {
+      ++stats_.inputs_unknown;
+      return;
+    }
+    Kernel k{*this};
+    const InputRecord r = services_.get<InputService>().on_record(k, m);
+    if (FASTMM_UNLIKELY(!r.valid())) {
+      ++stats_.inputs_unknown;
+      return;
+    }
+    const InputStreamSpec& spec = cfg_.inputs.inputs[m.stream];
+    if (!spec.loading_factor.empty() && r.key.valid() && r.data.size() >= sizeof(std::int64_t)) {
+      FactorId& f = input_loading_[m.stream];
+      if (!f.valid()) f = exposure_.find(spec.loading_factor);
+      std::int64_t raw = 0;
+      std::memcpy(&raw, r.data.data(), sizeof raw);
+      if (f.valid()) static_cast<void>(set_loading(r.key, f, Ratio::from_raw(raw)));
+    }
+    if constexpr (has_hook(Hook::Input)) strategy_.on_input(ctx_, r);
+    flush_out();
+  }
+  FASTMM_NOINLINE bool emit_record(OutputId out,
+                                   const OutputStreamSpec& spec,
+                                   InstrumentId key,
+                                   std::span<const std::byte> data) noexcept {
+    ++stats_.outputs;
+    const std::uint32_t seq = ++output_seq_[out.value];
+    if (journal_.enabled()) {
+      InputMsg m;
+      init_header(m,
+                  EventType::Output,
+                  key,
+                  key.valid() ? instruments_.get(key).venue : VenueId{},
+                  InputMsg::length_for(data.size()));
+      m.hdr.flags |= EventHeader::kSynthetic;
+      m.hdr.recv_ts = now_;
+      m.hdr.exch_ts = now_;
+      m.hdr.venue_seq = seq;
+      m.stream = out.value;
+      m.size = static_cast<std::uint16_t>(data.size());
+      m.pad_ = 0;
+      if (!data.empty()) std::memcpy(m.data, data.data(), data.size());
+      std::memset(m.data + data.size(), 0, m.hdr.len - offsetof(InputMsg, data) - data.size());
+      if (!journal_.record(m.hdr)) ++stats_.journal_overflows;
+    }
+    const std::vector<OutputSink>& sinks = cfg_.inputs.sinks;
+    if (out.value >= sinks.size() || !sinks[out.value].valid()) return true;
+    InputWire w;
+    w.begin(data.size(), seq, now_.ns);
+    std::memset(w.key, 0, sizeof w.key);
+    if (spec.keyed) {
+      const Instrument& inst = instruments_.get(key);
+      const std::string_view venue = venue_name(inst.venue);
+      const std::string_view sym = inst.symbol.view();
+      if (venue.size() + 1 + sym.size() <= kInputKeyLen) {
+        std::memcpy(w.key, venue.data(), venue.size());
+        w.key[venue.size()] = ':';
+        std::memcpy(w.key + venue.size() + 1, sym.data(), sym.size());
+      }
+    }
+    if (!data.empty()) std::memcpy(w.data, data.data(), data.size());
+    std::memset(w.data + data.size(), 0, w.len - offsetof(InputWire, data) - data.size());
+    if (!sinks[out.value].push(sinks[out.value].ctx, w)) {
+      ++stats_.outputs_dropped;
+      return false;
+    }
+    return true;
   }
 
   // A reconciliation's End normally follows its Begin in the same batch (the connector sends the
@@ -7684,10 +7829,15 @@ class Engine {
   // The flatten slice each instrument has in flight (invalid: none).
   FixedArray<ClientOrderId> flatten_order_{inst_cap_};
   // The engine's services (core/service.hpp), called in this order.
-  using Services = ServiceSet<WindowsService, BaseFlowService>;
+  using Services = ServiceSet<WindowsService, BaseFlowService, InputService>;
   Services services_{
       WindowsService{cfg_.windows, inst_cap_},
-      BaseFlowService{cfg_.base_flows, cfg_.base_flows_settle, cfg_.base_flows_from_zero}};
+      BaseFlowService{cfg_.base_flows, cfg_.base_flows_settle, cfg_.base_flows_from_zero},
+      InputService{cfg_.inputs, inst_cap_}};
+  // [[inputs]] sink = "loading:<factor>": the factor of each input, found by name at its first
+  // record (a strategy may add it in on_start); invalid while not found.
+  std::array<FactorId, kMaxInputs> input_loading_{};
+  std::array<std::uint32_t, kMaxOutputs> output_seq_{};
   // Before each event and fired timer, after the kernel's own checks.
   FASTMM_FORCE_INLINE void before_services() noexcept {
     Kernel k{*this};

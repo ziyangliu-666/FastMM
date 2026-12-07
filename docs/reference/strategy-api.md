@@ -86,6 +86,7 @@ void on_risk_reject(auto& /*ctx*/, const RiskReject& r) noexcept {
 | `on_params(ctx)` | a parameter update was applied and `params()` holds the new values ([Parameter updates](#parameter-updates)) |
 | `on_balance(ctx, m)` | a venue reported one asset of the account; `ctx.balance` already holds it ([Balances](#balances)) |
 | `on_perp_state(ctx, id, m)` | a derivative's mark, index or funding arrived; `ctx.mark` and `ctx.funding` already hold it ([Perpetuals](#perpetuals)) |
+| `on_input(ctx, r)` | a record of an `[[inputs]]` stream arrived, or, with `on_stale = "notify"`, an instrument's record became stale (`r.stale`) ([External inputs](#external-inputs)) |
 | `on_risk_reject(ctx, r)` | the engine's own risk check refused a new order or replace, and nothing was sent ([on_risk_reject](#on_risk_reject)) |
 | `on_batch_end(ctx)` | once, after the events waiting when the strategy called `ctx.request_batch_end()` ([on_batch_end](#on_batch_end)) |
 | `on_instrument_rules(ctx, id, m)` | the venue changed the instrument's tick, lot, limits or trading status; `ctx.instrument(id)` already holds them and `m.changed` names the fields ([Trading rules](venues/trading-rules.md)) |
@@ -359,6 +360,21 @@ Whether an instrument may quote, and whether its orders may add to the position,
 The holders are the kill switches, the operator (`fastmm-ctl pull`, `reduce-only`, a flatten), the sentinel lease, `max_param_age_ms`, the instrument's trading status and tier, [scheduled windows](../how-to/operations/schedule-windows.md), a retire, a hand-over, a reconciliation, and the strategy itself through `ctx.set_permit`. Each holds its own permit, so lifting one leaves the others: `fastmm-ctl resume` does not end a window's pull, and the end of a window does not lift the strategy's.
 
 `set_quotes`, `ctx.reduce_only(id)` and the risk check read one byte per instrument, computed when a permit changes, not on every read. `fastmm-top`'s quote table names the holder of the tightest permit ([Monitoring](../how-to/operations/monitor-with-fastmm-top.md#quotes)).
+
+### External inputs
+
+Records another process writes to an `[[inputs]]` stream, and records the strategy sends to an `[[outputs]]` stream ([Feed a strategy from another process](../how-to/strategies/external-inputs.md)).
+
+| Call | Returns |
+|---|---|
+| `ctx.input_id(name)`, `ctx.output_id(name)` | the stream's id, invalid when the configuration has none of that name |
+| `ctx.input<T>(stream, id)` | the instrument's latest record as a `const T*`, nullptr before the first or when `sizeof(T)` is not the schema's size; `id` is ignored for a stream without keys |
+| `ctx.input_record(stream, id)` | the latest as an `InputRecord`: `key`, `seq`, `sent`, `at`, `stale`, `data` |
+| `ctx.input_time(stream, id)` | when the latest record arrived (engine time) |
+| `ctx.input_stale(stream, id)` | the record is older than `max_age_ms` |
+| `ctx.emit(output, id, record)` | sends `record` on the output stream keyed `venue:symbol`, and journals it; false when the ring is full |
+
+None of them allocates. `ctx.emit` copies the record into the output ring.
 
 ### Fees, risk headroom and venue health
 

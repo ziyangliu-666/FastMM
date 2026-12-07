@@ -23,7 +23,7 @@ A backtest with the same inputs sends the same orders, and replaying a journal s
 
 The rest is deterministic by construction: one engine thread, no reads of the system clock, integer arithmetic for money, containers iterated in a defined order and timers that fire in engine time.
 
-Operator actions are inputs too. Commands on the control socket ([Operate a running session](../how-to/operations/operate-a-running-session.md)) reach the engine through a journaled ring, and a flatten runs on a journaled timer. A replay of an incident reproduces the pull, the new limits and every reduce-only order the flatten sent. A venue's change of an instrument's tick, lot or trading status is an input in the same way ([Trading rules](../reference/venues/trading-rules.md)).
+Operator actions are inputs too. Commands on the control socket ([Operate a running session](../how-to/operations/operate-a-running-session.md)) reach the engine through a journaled ring, and a flatten runs on a journaled timer. A replay of an incident reproduces the pull, the new limits and every reduce-only order the flatten sent. A venue's change of an instrument's tick, lot or trading status is an input in the same way ([Trading rules](../reference/venues/trading-rules.md)). So is a record another process writes to an `[[inputs]]` stream, and the moment it goes stale is the engine's own timer ([Feed a strategy from another process](../how-to/strategies/external-inputs.md)).
 
 A live session is not repeatable, because network timing decides which event comes first, but its journal is. The journal records the engine clock of every event and timer, and in its header the session epoch, the quoting state, each venue's cancel-replace setting, the configuration and the strategy's parameter table ([Journal format](../reference/journal-format.md)). Replay restores all of them.
 
@@ -46,7 +46,7 @@ On a mismatch it prints the first differing message as recorded and as replayed 
 | Reading the system clock (`std::chrono::system_clock`, `clock_gettime`) in a hook | replay runs at a different wall time | `ctx.now()` |
 | `std::random_device`, an unseeded or time-seeded generator | a different sequence on every run | `ctx.rng()` |
 | State kept outside the strategy object (static or global variables, a counter shared by two strategies) | survives from one run to the next in the same process, as in sweeps or tests | members of the strategy |
-| Reading files, environment variables or the network from a hook | not an engine input, not journaled | parameters, read once at configuration |
+| Reading files, environment variables or the network from a hook | not an engine input, not journaled | parameters, read once at configuration, or an `[[inputs]]` stream |
 | Logic that depends on logs, or on `EngineStats` latency figures | logs are not journaled; wall-clock latencies differ | engine state visible through `ctx` |
 | Threads or asynchronous work started by the strategy | results arrive at an unrecorded time | do the work in a hook, or publish results as engine events |
 | Uninitialised members, iteration over pointer-keyed hash maps | values or order change between runs | initialise every member; order by ids |

@@ -8,7 +8,7 @@
 //   on_order_update(ctx, u)  on_timer(ctx, timer_id, tag)  on_connection(ctx, m)
 //   on_quoting(ctx, enabled)  on_params(ctx)  on_balance(ctx, m)  on_perp_state(ctx, id, m)
 //   on_risk_reject(ctx, r)  on_batch_end(ctx)  on_instrument_rules(ctx, id, m)
-//   on_instrument(ctx, id, e)
+//   on_instrument(ctx, id, e)  on_input(ctx, r)
 //
 // The engine checks every hook name when it is instantiated. If the strategy has a member with a
 // hook's name (function, template, data member, static, inherited or private) and the engine's
@@ -222,7 +222,13 @@ struct InstrumentEvent {
     "instrument",                                                                            \
     (Ctx & ctx, InstrumentId id, const InstrumentEvent& e),                                  \
     (ctx, id, e),                                                                            \
-    "void on_instrument(auto& ctx, InstrumentId id, const InstrumentEvent& e)")
+    "void on_instrument(auto& ctx, InstrumentId id, const InstrumentEvent& e)")              \
+  X(Input,                                                                                   \
+    on_input,                                                                                \
+    "input",                                                                                 \
+    (Ctx & ctx, const InputRecord& r),                                                       \
+    (ctx, r),                                                                                \
+    "void on_input(auto& ctx, const InputRecord& r)")
 
 // Optional state the engine keeps across sessions ([strategy] state_file): `std::string_view
 // state()` returns the bytes to save (valid until the strategy's next hook; the engine copies them
@@ -282,6 +288,7 @@ template <class S>
   Y(on_shutdown, on_stop)                   \
   Y(on_quote, on_quoting)                   \
   Y(on_param, on_params)                    \
+  Y(on_inputs, on_input)                    \
   Y(on_parameters, on_params)               \
   Y(on_balances, on_balance)                \
   Y(on_perp, on_perp_state)                 \

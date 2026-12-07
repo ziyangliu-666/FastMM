@@ -355,7 +355,12 @@ enum class EventType : std::uint8_t {
   // rules after an operator asked for it (fastmm-ctl universe add), and the engine gives it the
   // next id. The engine journals its own copy with the id (kSynthetic).
   InstrumentList = 34,
-  Count = 35,
+  // A record of an [[inputs]] stream (InputMsg, core/input.hpp): a value made outside the engine
+  // thread, keyed by instrument or not.
+  Input = 35,
+  // Journal only: a record the strategy sent out on an [[outputs]] stream (ctx.emit; InputMsg).
+  Output = 36,
+  Count = 37,
 };
 [[nodiscard]] constexpr std::string_view to_string(EventType t) noexcept {
   switch (t) {
@@ -429,6 +434,10 @@ enum class EventType : std::uint8_t {
       return "InstrumentRules";
     case EventType::InstrumentList:
       return "InstrumentList";
+    case EventType::Input:
+      return "Input";
+    case EventType::Output:
+      return "Output";
     case EventType::Count:
       return "Count";
   }

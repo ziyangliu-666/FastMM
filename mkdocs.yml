@@ -161,6 +161,7 @@ nav:
           - how-to/strategies/register-a-strategy.md
           - how-to/strategies/ab-test.md
           - how-to/strategies/price-order-capacity.md
+          - how-to/strategies/external-inputs.md
           - how-to/strategies/live-ab-by-instrument.md
           - how-to/strategies/python-hot-hooks.md
           - how-to/strategies/python-slow-methods.md

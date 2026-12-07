@@ -1080,6 +1080,48 @@ action = "reduce_only"
 | `instruments` | string array |  | the scope: "symbol", "venue:symbol" or a [strategy.groups] name (default: with no venues either, the whole session) |
 <!-- END config-keys -->
 
+## `[[inputs]]` and `[[outputs]]`
+
+Typed records from another process to the strategy, and from the strategy to another process ([Feed a strategy from another process](../how-to/strategies/external-inputs.md)).
+
+```toml
+[[inputs]]
+name = "theo"
+schema = "fair:px, half:px, conf:u32"
+max_age_ms = 2000
+on_stale = "pull"
+
+[[outputs]]
+name = "fair"
+schema = "fair:px, half:px, conf:u32"
+```
+
+- A schema's types are `px`, `qty`, `ratio`, `notional`, `i64`, `u64`, `f64`, `dur`, `i32`, `u32` and `bool`, laid out as a C struct of them, 440 bytes at most.
+- 32 streams of each at most. Not adjustable at run time.
+
+<!-- BEGIN config-keys inputs[] -->
+| Key | Type | Required | Meaning |
+|---|---|---|---|
+| `name` | string | yes | the stream's name, 1 to 32 letters, digits, '_', '-' or '.'; ctx.input_id(name) finds it |
+| `schema` | string | yes | the record's fields in order, "name:type, ..." with types px, qty, ratio, notional (int64 fixed point), i64, u64, f64, dur (int64 ns), i32, u32 and bool, laid out as a C struct of them; at most 440 bytes |
+| `source` | string |  | live: "shm" (the session makes the ring /dev/shm/fastmm-<engine>.in.<name> for one producer) or "shm:<path>" (it reads a ring another process makes, such as another session's output) (default "shm") |
+| `key` | string |  | "instrument": a record is for the instrument its key names ("venue:symbol"); "none": the stream has one key (default "instrument") |
+| `conflate` | boolean |  | live: while the engine's ring is full, keep the newest record of each key instead of dropping (default true) |
+| `max_age_ms` | integer |  | a key with no record for this long is stale until its next record, ms; 0 = never (default 0) |
+| `on_stale` | string |  | a stale key: "pull" pulls its instrument's quotes (the session's for key = "none"), "hold" stops them moving, "notify" only calls on_input with the record marked stale (default "pull") |
+| `sink` | string |  | "loading:<factor>": each record's first field, a ratio, is its instrument's loading on that factor (default none) |
+| `ring_bytes` | integer |  | live: the ring's size, a power of two from 4096 (default 1048576) |
+<!-- END config-keys -->
+
+<!-- BEGIN config-keys outputs[] -->
+| Key | Type | Required | Meaning |
+|---|---|---|---|
+| `name` | string | yes | the stream's name; ctx.output_id(name) finds it, and the session makes its ring /dev/shm/fastmm-<engine>.out.<name> for one reader |
+| `schema` | string | yes | the record's fields, as [[inputs]] schema |
+| `key` | string |  | "instrument": ctx.emit names an instrument, which the ring's record carries as "venue:symbol"; "none": no key (default "instrument") |
+| `ring_bytes` | integer |  | live: the ring's size, a power of two from 4096 (default 1048576) |
+<!-- END config-keys -->
+
 ## `[capacity]`
 
 The price of an order slot: a new order or a move of a resting one is sent when what it is worth covers what its slot costs at that moment ([Price order capacity](../how-to/strategies/price-order-capacity.md)). Cancels are never priced. Without the table, or with `mode = "off"`, nothing is priced.

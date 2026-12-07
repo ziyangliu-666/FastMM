@@ -106,6 +106,15 @@ All notable changes are recorded here (Keep a Changelog format).
 - core: a permit table answers whether an instrument may quote; every pull, hold and reduce-only is a holder of its own over the session, a venue or an instrument.
 - core: `ctx.set_permit(id, level)` holds the strategy's own `Pull`, `Hold` or `ReduceOnly` over an instrument.
 - apps: the quote table's obstacle names the permit's holder: `killed`, `lease`, `params_stale`, `reconciling`, `handed_over`, `strategy` are new, `quoting_off` is the operator's pull only.
+- core: `[[inputs]]` streams bring typed records from other processes to `on_input`, the latest per instrument in `ctx.input<T>`.
+- core: an input older than `max_age_ms` pulls, holds or notifies on the engine's timer until its next record.
+- core: `sink = "loading:<factor>"` sets factor loadings from an input stream.
+- core: `[[outputs]]` streams take the strategy's `ctx.emit` records to another process.
+- core: the journal records inputs as `Input` events and emitted records as `Output` events; a replay delivers the same inputs.
+- core: `InputWriter` and `OutputReader` (`core/input_ring.hpp`) are the producer and reader ends of a stream's ring.
+- live: the session's `fm-input` thread reads the input rings, resolves `venue:symbol` and conflates per instrument.
+- apps: `fastmm-top` shows an instrument held by a stale input as `input_stale`.
+- tools: `journal_dump.py` prints `Input` and `Output` records.
 
 ### Changed
 - core: `[[windows]]` and `[engine] base_flows` are engine services (`core/service.hpp`) that reach the engine through `Engine::Kernel`.

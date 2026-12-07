@@ -3,8 +3,8 @@
 // private dependency of fastmm_core); this header exposes only plain structs.
 //
 // Sections: [engine] [venues.<x>] [venues.<x>.fees] [[instruments]] [[universe]] [strategy]
-//           [strategy.params] [risk] [[windows]] [gateway] [accounting] [accounting.fx] [logging]
-//           [sim] [backtest] [storage]
+//           [strategy.params] [risk] [[windows]] [[inputs]] [[outputs]] [gateway] [accounting]
+//           [accounting.fx] [logging] [sim] [backtest] [storage]
 // A [venues.<x>] key the generic parser does not read is kept verbatim in VenueSection::extra:
 // the connector `kind` names owns it (include/fastmm/venues/registry.hpp).
 // Rules: ${VAR} is substituted only inside [venues.*] strings; a value that looks like an
@@ -18,6 +18,7 @@
 #include "fastmm/core/fill_cluster.hpp"
 #include "fastmm/core/fx.hpp"
 #include "fastmm/core/hazard.hpp"
+#include "fastmm/core/input.hpp"
 #include "fastmm/core/instrument.hpp"
 #include "fastmm/core/perp_book.hpp"
 #include "fastmm/core/pool_homes.hpp"
@@ -494,6 +495,26 @@ struct WindowSection {
   std::vector<std::string> instruments;  // ... and these; neither: the whole session
 };
 
+// One [[inputs]] table (core/input.hpp), as written; inputs_config() makes the specs.
+struct InputSection {
+  std::string name;
+  std::string source = "shm";      // "shm" | "shm:<path>"
+  std::string schema;              // "fair:px, half:px, conf:u32"
+  std::string key = "instrument";  // "instrument" | "none"
+  bool conflate = true;
+  std::int64_t max_age_ms = 0;    // 0: never stale
+  std::string on_stale = "pull";  // "pull" | "hold" | "notify"
+  std::string sink;               // "" | "loading:<factor>"
+  std::int64_t ring_bytes = 1 << 20;
+};
+// One [[outputs]] table.
+struct OutputSection {
+  std::string name;
+  std::string schema;
+  std::string key = "instrument";
+  std::int64_t ring_bytes = 1 << 20;
+};
+
 struct LoggingSection {
   std::string level = "info";
   std::string file;
@@ -564,6 +585,8 @@ class Config {
   // name ("*": every base asset no other table names). [risk.underlying] adds its base assets.
   std::map<std::string, FactorSpec> factors;
   std::vector<WindowSection> windows;  // [[windows]]
+  std::vector<InputSection> inputs;    // [[inputs]]
+  std::vector<OutputSection> outputs;  // [[outputs]]
   CapacitySection capacity;
   GatewaySection gateway;
   // [accounting]: the reporting currency and the FX source of each other settlement currency,
@@ -650,6 +673,10 @@ HazardConfig hazard_config(const Config& cfg,
 WindowsConfig window_config(const Config& cfg,
                             const InstrumentTable& table,
                             std::span<const std::string> venue_names);
+
+// [[inputs]] and [[outputs]] with their schemas read (core/input.hpp); no output sinks. Throws
+// ConfigError for what Config::parse would refuse (a configuration built in code).
+InputsConfig inputs_config(const Config& cfg);
 
 // The fee rates of each instrument: its [[instruments]] maker_bps / taker_bps, else its venue's
 // [venues.<x>.fees]; the first venue's are the default for ids outside the configuration. Without

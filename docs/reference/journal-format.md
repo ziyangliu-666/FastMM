@@ -199,6 +199,8 @@ Message layouts are the structs in `include/fastmm/core/messages.hpp`; `EventTyp
 | 32 | `OwnLevels` (v5) | a book delta's layout: our quantity at each price from then on, zero for none |
 | 33 | `InstrumentRules` (128 B, v6) | tick at 64, lot at 72, min quantity at 80, max quantity at 88, min notional at 96, max notional at 104, trading status at 112 (0 trading, 1 halted, 2 closed); the fields that changed at 113: bit 0 tick, 1 lot, 2 min quantity, 3 max quantity, 4 min notional, 5 max notional, 6 status; cause at 114: 0 the periodic read, 1 a read after a refusal |
 | 34 | `InstrumentList` (256 B, v7) | an instrument joined the table while the session ran: the `Instrument` at 64, its tier at 192 (0 known, 1 watched, 2 quoted), its cause at 193 (0 asked for, 1 a `[[universe]]` rule, 2 a backtest's first data). A connector's message has no instrument id and is an input; one from `fastmm-gateway` or a backtest names the id the table gives it. The engine's own record (`kSynthetic`) carries the id it took |
+| 35 | `Input` (128 to 512 B, v7) | a record of an `[[inputs]]` stream: the stream's index in the configuration (u16) at 64, the record's size (u16) at 66, the record at 72. `instrument` is the key (invalid for a stream without keys), `exch_ts` the producer's timestamp, `venue_seq` its sequence number |
+| 36 | `Output` (128 to 512 B, v7) | a record the strategy sent on an `[[outputs]]` stream (`kSynthetic`), laid out as `Input` with the output's index; a replay does not read it |
 
 `AccountFlow` is money in or out of an account other than by trades and funding. Binance Spot reports it as `balanceUpdate`; Binance USDⓈ-M as the `bc` of an `ACCOUNT_UPDATE` that is not for an order or funding.
 

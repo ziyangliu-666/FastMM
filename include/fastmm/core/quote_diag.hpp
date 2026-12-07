@@ -46,6 +46,7 @@ enum class QuoteBlock : std::uint8_t {
   Killed = 18,       // the session's kill switch
   HandedOver = 19,   // the session handed its orders to a successor
   Strategy = 20,     // the strategy's own permit (ctx.set_permit)
+  InputStale = 21,   // an [[inputs]] stream's record for it (or the stream's) is stale
 };
 [[nodiscard]] constexpr std::string_view to_string(QuoteBlock b) noexcept {
   switch (b) {
@@ -91,6 +92,8 @@ enum class QuoteBlock : std::uint8_t {
       return "handed_over";
     case QuoteBlock::Strategy:
       return "strategy";
+    case QuoteBlock::InputStale:
+      return "input_stale";
   }
   return "?";
 }

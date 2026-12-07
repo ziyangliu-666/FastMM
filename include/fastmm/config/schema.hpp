@@ -1541,6 +1541,81 @@ inline constexpr KeySpec kConfigSchema[] = {
      false,
      "the scope: \"symbol\", \"venue:symbol\" or a [strategy.groups] name (default: with no venues "
      "either, the whole session)"},
+    // [[inputs]]
+    {"inputs[]",
+     "name",
+     KeyType::String,
+     true,
+     "the stream's name, 1 to 32 letters, digits, '_', '-' or '.'; ctx.input_id(name) finds it"},
+    {"inputs[]",
+     "schema",
+     KeyType::String,
+     true,
+     "the record's fields in order, \"name:type, ...\" with types px, qty, ratio, notional (int64 "
+     "fixed point), i64, u64, f64, dur (int64 ns), i32, u32 and bool, laid out as a C struct of "
+     "them; at most 440 bytes"},
+    {"inputs[]",
+     "source",
+     KeyType::String,
+     false,
+     "live: \"shm\" (the session makes the ring /dev/shm/fastmm-<engine>.in.<name> for one "
+     "producer) or \"shm:<path>\" (it reads a ring another process makes, such as another "
+     "session's output) (default \"shm\")"},
+    {"inputs[]",
+     "key",
+     KeyType::String,
+     false,
+     "\"instrument\": a record is for the instrument its key names (\"venue:symbol\"); "
+     "\"none\": the stream has one key (default \"instrument\")"},
+    {"inputs[]",
+     "conflate",
+     KeyType::Bool,
+     false,
+     "live: while the engine's ring is full, keep the newest record of each key instead of "
+     "dropping (default true)"},
+    {"inputs[]",
+     "max_age_ms",
+     KeyType::Int,
+     false,
+     "a key with no record for this long is stale until its next record, ms; 0 = never "
+     "(default 0)"},
+    {"inputs[]",
+     "on_stale",
+     KeyType::String,
+     false,
+     "a stale key: \"pull\" pulls its instrument's quotes (the session's for key = \"none\"), "
+     "\"hold\" stops them moving, \"notify\" only calls on_input with the record marked stale "
+     "(default \"pull\")"},
+    {"inputs[]",
+     "sink",
+     KeyType::String,
+     false,
+     "\"loading:<factor>\": each record's first field, a ratio, is its instrument's loading on "
+     "that factor (default none)"},
+    {"inputs[]",
+     "ring_bytes",
+     KeyType::Int,
+     false,
+     "live: the ring's size, a power of two from 4096 (default 1048576)"},
+    // [[outputs]]
+    {"outputs[]",
+     "name",
+     KeyType::String,
+     true,
+     "the stream's name; ctx.output_id(name) finds it, and the session makes its ring "
+     "/dev/shm/fastmm-<engine>.out.<name> for one reader"},
+    {"outputs[]", "schema", KeyType::String, true, "the record's fields, as [[inputs]] schema"},
+    {"outputs[]",
+     "key",
+     KeyType::String,
+     false,
+     "\"instrument\": ctx.emit names an instrument, which the ring's record carries as "
+     "\"venue:symbol\"; \"none\": no key (default \"instrument\")"},
+    {"outputs[]",
+     "ring_bytes",
+     KeyType::Int,
+     false,
+     "live: the ring's size, a power of two from 4096 (default 1048576)"},
     // [accounting]
     // [capacity]
     {"capacity",

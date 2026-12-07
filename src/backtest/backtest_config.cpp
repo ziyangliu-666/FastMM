@@ -517,6 +517,7 @@ BacktestConfig BacktestConfig::from_config(const Config& cfg) {
   b.engine.fx = b.fx_plan(b.instruments);
   b.engine.hazard = hazard_config(cfg, b.instruments, b.venue_names);
   b.engine.windows = window_config(cfg, b.instruments, b.venue_names);
+  b.engine.inputs = inputs_config(cfg);
   b.underlying = cfg.risk.underlying;
   b.factors = cfg.factors_spec();
   defer_universe(cfg, b);

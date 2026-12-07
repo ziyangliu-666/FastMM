@@ -10,6 +10,7 @@
 #include "fastmm/core/enums.hpp"
 #include "fastmm/core/fixed_point.hpp"
 #include "fastmm/core/fixed_string.hpp"
+#include "fastmm/core/input.hpp"
 #include "fastmm/core/instrument.hpp"
 #include "fastmm/core/risk_limits.hpp"
 #include "fastmm/core/strong_id.hpp"
@@ -920,6 +921,32 @@ static_assert(offsetof(ParamUpdateMsg, count) == 64 && offsetof(ParamUpdateMsg, 
               offsetof(ParamUpdateMsg, field) == 80 && offsetof(ParamUpdateMsg, source) == 144 &&
               offsetof(ParamUpdateMsg, value) == 192);
 
+// ---- input and output streams (core/input.hpp) ----------------------------------------
+
+// A record of an [[inputs]] stream (EventType::Input) as the engine consumes it, or one the
+// strategy sent on an [[outputs]] stream (EventType::Output, journal only). hdr.instrument is the
+// key (invalid for a stream without keys), hdr.exch_ts the producer's clock when it wrote the
+// record, hdr.recv_ts the reader's when it took it, hdr.venue_seq the producer's sequence number.
+// Like BookDeltaMsg it is variable-length: hdr.len is length_for(size), and only `size` bytes of
+// `data` travel.
+struct InputMsg {
+  EventHeader hdr;
+  std::uint16_t stream;  // InputId (OutputId for Output)
+  std::uint16_t size;    // data bytes
+  std::uint32_t pad_;
+  std::byte data[kMaxInputBytes];
+
+  [[nodiscard]] static constexpr std::uint32_t length_for(std::size_t data_bytes) noexcept {
+    return static_cast<std::uint32_t>((72 + data_bytes + 63) & ~std::size_t{63});
+  }
+  [[nodiscard]] std::span<const std::byte> bytes() const noexcept {
+    return {data, size <= kMaxInputBytes ? size : kMaxInputBytes};
+  }
+};
+static_assert(sizeof(InputMsg) == 512 && offsetof(InputMsg, data) == 72 &&
+              std::is_trivially_copyable_v<InputMsg>);
+static_assert(InputWire::kType == static_cast<std::uint8_t>(EventType::Input));
+
 // ---- outbound (engine -> venue) --------------------------------------------------------
 
 struct OutNewOrderMsg {
@@ -1015,8 +1042,8 @@ concept MessageLike = std::is_trivially_copyable_v<M> &&
                       std::is_same_v<decltype(M::hdr), EventHeader> && alignof(M) <= 64;
 template <class M>
 concept FixedSizeMessage = MessageLike<M> && (sizeof(M) % 64 == 0);
-static_assert(MessageLike<BookDeltaMsg> && FixedSizeMessage<OrderFillMsg> &&
-              FixedSizeMessage<OutReplaceMsg>);
+static_assert(MessageLike<BookDeltaMsg> && MessageLike<InputMsg> &&
+              FixedSizeMessage<OrderFillMsg> && FixedSizeMessage<OutReplaceMsg>);
 static_assert(FixedSizeMessage<TradeMsg> && FixedSizeMessage<BookTickerMsg> &&
               FixedSizeMessage<OptionTickerMsg> && FixedSizeMessage<OrderAckMsg> &&
               FixedSizeMessage<OrderRejectMsg> && FixedSizeMessage<OrderCancelAckMsg> &&

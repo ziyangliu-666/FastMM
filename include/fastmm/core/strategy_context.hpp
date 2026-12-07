@@ -13,6 +13,7 @@
 #include "fastmm/core/fill_cluster.hpp"
 #include "fastmm/core/fixed_point.hpp"
 #include "fastmm/core/hazard.hpp"
+#include "fastmm/core/input.hpp"
 #include "fastmm/core/instrument.hpp"
 #include "fastmm/core/oms.hpp"
 #include "fastmm/core/order.hpp"
@@ -35,6 +36,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <type_traits>
 
 namespace fastmm {
 
@@ -296,6 +298,49 @@ class StrategyContext {
   // Trips the global kill switch: quoting stops, quotes are pulled and every working order is
   // cancelled. The adapter for Python hot hooks uses KillReason::StrategyError.
   void trip_kill(KillReason reason) noexcept { e_->trip_kill(reason); }
+
+  // ---- [[inputs]] and [[outputs]] (core/input.hpp) ----------------------------------------------
+  // The stream named in [[inputs]] / [[outputs]]; invalid when the session has none of that name.
+  // Look it up once (on_start), not per event.
+  [[nodiscard]] InputId input_id(std::string_view name) const noexcept {
+    return e_->input_id(name);
+  }
+  [[nodiscard]] OutputId output_id(std::string_view name) const noexcept {
+    return e_->output_id(name);
+  }
+  // The latest record of the key (ignored for a stream without keys) as T, a struct of the
+  // stream's schema; nullptr when the key has had none, or T is longer than a record. Valid until
+  // the key's next record: copy what is kept past the hook.
+  template <class T>
+  [[nodiscard]] const T* input(InputId stream, InstrumentId key = {}) const noexcept {
+    static_assert(std::is_trivially_copyable_v<T> && alignof(T) <= 8);
+    const auto& in = e_->inputs();
+    if (sizeof(T) > in.record_size(stream)) return nullptr;
+    return reinterpret_cast<const T*>(in.data(stream, key));
+  }
+  // The key's latest record with its times and sequence number; invalid() when it has had none.
+  [[nodiscard]] InputRecord input_record(InputId stream, InstrumentId key = {}) const noexcept {
+    return e_->inputs().record(stream, key);
+  }
+  // The engine's clock when the key's latest record arrived; Timestamp{} when none has.
+  [[nodiscard]] Timestamp input_time(InputId stream, InstrumentId key = {}) const noexcept {
+    return e_->inputs().arrived(stream, key);
+  }
+  // The key had no record for the stream's max_age_ms (until its next record).
+  [[nodiscard]] bool input_stale(InputId stream, InstrumentId key = {}) const noexcept {
+    return e_->inputs().stale(stream, key);
+  }
+  // Sends a record on the output for `key` (ignored by an output without keys): the journal keeps
+  // it, and the output's ring takes it live. False when the output or the key is unknown, the
+  // record is longer than kMaxInputBytes, or the ring is full.
+  bool emit(OutputId out, InstrumentId key, std::span<const std::byte> record) noexcept {
+    return e_->emit(out, key, record);
+  }
+  template <class T>
+  bool emit(OutputId out, InstrumentId key, const T& record) noexcept {
+    static_assert(std::is_trivially_copyable_v<T> && sizeof(T) <= kMaxInputBytes);
+    return e_->emit(out, key, std::as_bytes(std::span<const T, 1>(&record, 1)));
+  }
 
   // ---- venue state: fees, risk headroom, venue health -------------------------------------------
 

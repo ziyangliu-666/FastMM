@@ -28,6 +28,8 @@ tier1 fastmm/strategies/factory_replay.hpp
 tier1 fastmm/strategies/factory_live.hpp
 tier1 fastmm/testing/strategy_harness.hpp
 tier1 fastmm/core/strategy_context.hpp
+tier1 fastmm/core/input.hpp
+tier1 fastmm/core/input_ring.hpp
 tier1 fastmm/core/fixed_point.hpp
 tier1 fastmm/core/instrument.hpp
 tier1 fastmm/core/enums.hpp

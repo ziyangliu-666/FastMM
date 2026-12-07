@@ -16,6 +16,7 @@
 #include <netinet/in.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -583,6 +584,84 @@ void parse_windows(const toml::node& node, Config& cfg) {
       if (i.empty()) bad("instruments", "an instrument is empty");
     }
     cfg.windows.push_back(std::move(w));
+  }
+}
+
+// [[inputs]] and [[outputs]] (core/input.hpp): every key checked here, so a mistake fails the load
+// with its line.
+void parse_streams(const toml::node& node, Config& cfg, bool inputs) {
+  const std::string_view what = inputs ? "inputs" : "outputs";
+  const toml::array* list = node.as_array();
+  if (list == nullptr || !list->is_array_of_tables())
+    fail_at(node, fmt::format("{} must be [[{}]] tables", what, what));
+  const std::size_t max = inputs ? kMaxInputs : kMaxOutputs;
+  if (list->size() > max)
+    fail_at(node, fmt::format("[[{}]]: {} at most, got {}", what, max, list->size()));
+  for (const toml::node& n : *list) {
+    const toml::table& t = *n.as_table();
+    validate_table(t, inputs ? "inputs[]" : "outputs[]");
+    std::string name;
+    get(t, "name", name);
+    const auto where = [&](std::string_view key) -> const toml::node& {
+      const toml::node* k = t.get(key);
+      return k != nullptr ? *k : n;
+    };
+    const auto bad = [&](std::string_view key, const std::string& why) {
+      fail_at(where(key), fmt::format("{} '{}': {}", inputs ? "input" : "output", name, why));
+    };
+    if (!plain_name(name, 32, "_-."))
+      fail_at(where("name"),
+              fmt::format("{}.name must be 1 to 32 letters, digits, '_', '-' or '.'", what));
+    const bool taken = inputs ? std::any_of(cfg.inputs.begin(),
+                                            cfg.inputs.end(),
+                                            [&](const InputSection& o) { return o.name == name; })
+                              : std::any_of(cfg.outputs.begin(),
+                                            cfg.outputs.end(),
+                                            [&](const OutputSection& o) { return o.name == name; });
+    if (taken) bad("name", fmt::format("two [[{}]] are named '{}'", what, name));
+    std::string schema;
+    get(t, "schema", schema);
+    const Result<InputSchema, std::string> parsed = parse_input_schema(schema);
+    if (!parsed) bad("schema", parsed.error());
+    std::string key = "instrument";
+    get(t, "key", key);
+    if (key != "instrument" && key != "none")
+      bad("key", fmt::format("key '{}' must be \"instrument\" or \"none\"", key));
+    std::int64_t ring_bytes = std::int64_t{1} << 20;
+    get(t, "ring_bytes", ring_bytes);
+    if (ring_bytes < 4096 || ring_bytes > (std::int64_t{1} << 30) ||
+        !std::has_single_bit(static_cast<std::uint64_t>(ring_bytes)))
+      bad("ring_bytes", "ring_bytes must be a power of two from 4096 to 1073741824");
+    if (!inputs) {
+      cfg.outputs.push_back(OutputSection{name, schema, key, ring_bytes});
+      continue;
+    }
+    InputSection in;
+    in.name = name;
+    in.schema = schema;
+    in.key = key;
+    in.ring_bytes = ring_bytes;
+    get(t, "source", in.source);
+    if (in.source != "shm" && (!in.source.starts_with("shm:/") || in.source.size() < 6))
+      bad("source",
+          fmt::format("source '{}' must be \"shm\" or \"shm:<absolute path>\"", in.source));
+    get(t, "conflate", in.conflate);
+    get(t, "max_age_ms", in.max_age_ms);
+    if (in.max_age_ms < 0 || in.max_age_ms > 86'400'000)
+      bad("max_age_ms", "max_age_ms must be in [0, 86400000]");
+    get(t, "on_stale", in.on_stale);
+    if (in.on_stale != "pull" && in.on_stale != "hold" && in.on_stale != "notify")
+      bad("on_stale",
+          fmt::format("on_stale '{}' must be \"pull\", \"hold\" or \"notify\"", in.on_stale));
+    get(t, "sink", in.sink);
+    if (!in.sink.empty()) {
+      if (!in.sink.starts_with("loading:") || in.sink.size() == 8)
+        bad("sink", fmt::format("sink '{}' must be \"loading:<factor>\"", in.sink));
+      if (key != "instrument") bad("sink", "a loading sink needs key = \"instrument\"");
+      if (parsed->fields.front().type != InputFieldType::kRatio)
+        bad("sink", "a loading sink takes the schema's first field, which must be a ratio");
+    }
+    cfg.inputs.push_back(std::move(in));
   }
 }
 
@@ -1196,6 +1275,8 @@ Config Config::parse(std::string_view text, const LoadOptions& opts, std::string
                                                         "risk",
                                                         "factors",
                                                         "windows",
+                                                        "inputs",
+                                                        "outputs",
                                                         "capacity",
                                                         "gateway",
                                                         "accounting",
@@ -1800,6 +1881,8 @@ Config Config::parse(std::string_view text, const LoadOptions& opts, std::string
 
   // [[windows]]: after [venues], whose names a scope may give.
   if (const toml::node* w = doc.get("windows")) parse_windows(*w, cfg);
+  if (const toml::node* in = doc.get("inputs")) parse_streams(*in, cfg, true);
+  if (const toml::node* out = doc.get("outputs")) parse_streams(*out, cfg, false);
 
   // [capacity]
   if (const auto* t = doc["capacity"].as_table()) {
@@ -2499,6 +2582,25 @@ std::string Config::redacted() const {
     list("venues", w.venues);
     list("instruments", w.instruments);
   }
+  for (const InputSection& in : inputs) {
+    out += "\n[[inputs]]\n";
+    kq("name", in.name);
+    kq("source", in.source);
+    kq("schema", in.schema);
+    kq("key", in.key);
+    kv("conflate", in.conflate);
+    kv("max_age_ms", in.max_age_ms);
+    kq("on_stale", in.on_stale);
+    if (!in.sink.empty()) kq("sink", in.sink);
+    kv("ring_bytes", in.ring_bytes);
+  }
+  for (const OutputSection& o : outputs) {
+    out += "\n[[outputs]]\n";
+    kq("name", o.name);
+    kq("schema", o.schema);
+    kq("key", o.key);
+    kv("ring_bytes", o.ring_bytes);
+  }
   if (capacity.configured) {
     out += "\n[capacity]\n";
     kq("mode", capacity.mode);
@@ -3040,6 +3142,36 @@ std::string Config::effective_toml() const {
     }
     root.insert("windows", std::move(list));
   }
+  // Only when present, so a configuration without them keeps its effective text and hash.
+  if (!inputs.empty()) {
+    toml::array list;
+    for (const InputSection& in : inputs) {
+      toml::table t;
+      t.insert("name", in.name);
+      t.insert("source", in.source);
+      t.insert("schema", in.schema);
+      t.insert("key", in.key);
+      t.insert("conflate", in.conflate);
+      t.insert("max_age_ms", in.max_age_ms);
+      t.insert("on_stale", in.on_stale);
+      if (!in.sink.empty()) t.insert("sink", in.sink);
+      t.insert("ring_bytes", in.ring_bytes);
+      list.push_back(std::move(t));
+    }
+    root.insert("inputs", std::move(list));
+  }
+  if (!outputs.empty()) {
+    toml::array list;
+    for (const OutputSection& o : outputs) {
+      toml::table t;
+      t.insert("name", o.name);
+      t.insert("schema", o.schema);
+      t.insert("key", o.key);
+      t.insert("ring_bytes", o.ring_bytes);
+      list.push_back(std::move(t));
+    }
+    root.insert("outputs", std::move(list));
+  }
 
   // Only when present, so a configuration without it keeps its effective text and hash.
   if (capacity.configured) {
@@ -3260,6 +3392,47 @@ WindowsConfig window_config(const Config& cfg,
       }
     }
     out.rules.push_back(std::move(r));
+  }
+  return out;
+}
+
+InputsConfig inputs_config(const Config& cfg) {
+  InputsConfig out;
+  const auto schema = [](std::string_view what, const std::string& name, const std::string& text) {
+    Result<InputSchema, std::string> s = parse_input_schema(text);
+    if (!s) throw ConfigError(fmt::format("{} '{}': {}", what, name, s.error()));
+    return std::move(*s);
+  };
+  if (cfg.inputs.size() > kMaxInputs || cfg.outputs.size() > kMaxOutputs)
+    throw ConfigError(
+        fmt::format("[[inputs]], [[outputs]]: {} and {} at most", kMaxInputs, kMaxOutputs));
+  for (const InputSection& in : cfg.inputs) {
+    InputStreamSpec s;
+    s.name = in.name;
+    s.schema = schema("input", in.name, in.schema);
+    s.keyed = in.key != "none";
+    s.conflate = in.conflate;
+    s.max_age = milliseconds(in.max_age_ms);
+    s.on_stale = in.on_stale == "hold"     ? InputStale::Hold
+                 : in.on_stale == "notify" ? InputStale::Notify
+                                           : InputStale::Pull;
+    if (in.sink.starts_with("loading:")) {
+      s.loading_factor = in.sink.substr(8);
+      if (!s.keyed || s.schema.fields.front().type != InputFieldType::kRatio)
+        throw ConfigError(fmt::format(
+            "input '{}': a loading sink needs keys and a ratio as the first field", in.name));
+    }
+    s.source = in.source;
+    s.ring_bytes = static_cast<std::size_t>(in.ring_bytes);
+    out.inputs.push_back(std::move(s));
+  }
+  for (const OutputSection& o : cfg.outputs) {
+    OutputStreamSpec s;
+    s.name = o.name;
+    s.schema = schema("output", o.name, o.schema);
+    s.keyed = o.key != "none";
+    s.ring_bytes = static_cast<std::size_t>(o.ring_bytes);
+    out.outputs.push_back(std::move(s));
   }
   return out;
 }

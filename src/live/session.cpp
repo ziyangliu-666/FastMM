@@ -18,6 +18,7 @@
 #include "fastmm/live/control_socket.hpp"
 #include "fastmm/live/fill_auditor.hpp"
 #include "fastmm/live/gateway.hpp"
+#include "fastmm/live/input_reader.hpp"
 #include "fastmm/live/instance_lock.hpp"
 #include "fastmm/live/live_backend.hpp"
 #include "fastmm/live/restart_check.hpp"
@@ -1659,6 +1660,45 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
       }
     }
   }
+  // [[inputs]] (core/input.hpp): fm-input hands their records to the engine on a ring of its own;
+  // [[outputs]]: the engine writes each into a ring the session makes.
+  const InputsConfig inputs_cfg = inputs_config(cfg);
+  std::unique_ptr<MsgRing> input_ring;
+  std::unique_ptr<InputReader> input_reader;
+  std::vector<std::unique_ptr<ShmRing>> output_rings;
+  std::vector<std::string> output_paths;
+  if (!inputs_cfg.inputs.empty()) {
+    input_ring = std::make_unique<MsgRing>(std::size_t{1} << 20);
+    if (!feed.add_ring(input_ring.get())) {
+      std::fprintf(stderr, "%s: too many engine input rings\n", prog);
+      return kExitConfig;
+    }
+    input_reader = std::make_unique<InputReader>(
+        inputs_cfg, cfg.engine.name, symbols, venue_names, *input_ring, [&feed] { feed.notify(); });
+    if (auto r = input_reader->open(); !r) {
+      std::fprintf(stderr, "%s: [[inputs]] %s\n", prog, r.error().c_str());
+      return kExitConfig;
+    }
+  }
+  for (const OutputStreamSpec& o : inputs_cfg.outputs) {
+    const std::string path = output_ring_path(cfg.engine.name, o.name);
+    ::unlink(path.c_str());
+    auto r = ShmRing::create(path, o.ring_bytes);
+    if (!r) {
+      std::fprintf(stderr, "%s: [[outputs]] %s: %s\n", prog, o.name.c_str(), r.error().c_str());
+      return kExitConfig;
+    }
+    output_rings.push_back(std::make_unique<ShmRing>(std::move(*r)));
+    output_paths.push_back(path);
+    FASTMM_LOG_INFO(
+        "output {}: ring {} ({} bytes, schema {})", o.name, path, o.ring_bytes, o.schema.to_text());
+  }
+  struct OutputFiles {
+    const std::vector<std::string>* paths;
+    ~OutputFiles() {
+      for (const std::string& p : *paths) ::unlink(p.c_str());
+    }
+  } output_files{&output_paths};
   if (custom != nullptr) {
     for (MsgRing* const ring : custom->inputs) {
       if (!feed.add_ring(ring)) {
@@ -1860,6 +1900,13 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
   deps.engine.fill_cluster = cfg.fill_cluster_config();
   deps.engine.hazard = hazard_config(cfg, instruments, venue_names);
   deps.engine.windows = window_config(cfg, instruments, venue_names);
+  deps.engine.inputs = inputs_cfg;
+  for (const std::unique_ptr<ShmRing>& ring : output_rings) {
+    deps.engine.inputs.sinks.push_back(
+        OutputSink{ring.get(), [](void* ctx, const InputWire& w) noexcept {
+                     return static_cast<ShmRing*>(ctx)->try_push(&w, w.len);
+                   }});
+  }
   deps.engine.reduce_only = cfg.risk.reduce_only;
   deps.engine.reduce_only_venues = cfg.reduce_only_venues();
   deps.engine.quotes = cfg.quote_params();
@@ -2579,6 +2626,7 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
   }
   set_rt_priority(engine_thread, "fm-engine", "rt_priority", cfg.engine.rt_priority);
 
+  if (input_reader) input_reader->start();
   // A warm standby's audit and treasury start with its private channels, when it takes over.
   if (treasury && !warm) treasury->start();
   if (auditor && !warm) auditor->start();
@@ -3757,6 +3805,18 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
   }
   runner->stop();
   engine_thread.join();
+  if (input_reader) {
+    input_reader->stop();
+    const live::InputReaderStats is = input_reader->stats();
+    FASTMM_LOG_INFO(
+        "fastmm-live: inputs records={} unknown_key={} bad={} conflated={} dropped={} gaps={}",
+        is.records,
+        is.unknown_key,
+        is.bad_record,
+        is.conflated,
+        is.dropped,
+        is.gaps);
+  }
   save_strategy_state();  // the state finish() captured, after on_stop
   if (custom != nullptr && custom->finished) custom->finished(*runner);
   if (gateway) {

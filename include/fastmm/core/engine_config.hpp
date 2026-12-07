@@ -9,6 +9,7 @@
 #include "fastmm/core/fill_cluster.hpp"
 #include "fastmm/core/fx.hpp"
 #include "fastmm/core/hazard.hpp"
+#include "fastmm/core/input.hpp"
 #include "fastmm/core/oms.hpp"
 #include "fastmm/core/perp_book.hpp"
 #include "fastmm/core/pool_homes.hpp"
@@ -157,6 +158,9 @@ struct EngineConfig {
   // [[windows]]: recurring windows that pull a scope's quotes or hold it reduce-only while open,
   // on the engine's clock (core/windows.hpp; none: off).
   WindowsConfig windows;
+  // [[inputs]] and [[outputs]]: records made outside the engine thread, and records the strategy
+  // sends out (core/input.hpp; none: off). The live session fills in the outputs' sinks.
+  InputsConfig inputs;
   QuoteParams quotes;
   // [accounting]: the settlement currencies and their FX sources (inactive: nothing converted).
   FxPlan fx;

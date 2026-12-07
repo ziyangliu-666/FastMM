@@ -94,6 +94,7 @@ The obstacles, in the order the engine checks them. The first group are permits:
 | `pulled` | `fastmm-ctl pull --instrument` or `--venue`, a flatten of the instrument |
 | `lease` | the sentinel's lease is not held |
 | `params_stale` | no parameter update within `[engine] max_param_age_ms` |
+| `input_stale` | an `[[inputs]]` stream's record for the instrument, or the stream's, is older than its `max_age_ms` ([External inputs](../strategies/external-inputs.md)) |
 | `not_trading` | the venue halted or closed the instrument; quoting resumes when it trades again ([Venue trading rules](../../reference/venues/trading-rules.md)) |
 | `tier` | the instrument's tier takes no orders (`fastmm-ctl universe`) |
 | `window` | an open [scheduled window](schedule-windows.md) with `action = "pull"` |
