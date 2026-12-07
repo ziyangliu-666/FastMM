@@ -52,6 +52,7 @@
 // engine clock.
 #include "fastmm/core/account_pool.hpp"
 #include "fastmm/core/balance_book.hpp"
+#include "fastmm/core/base_flow_service.hpp"
 #include "fastmm/core/book/l2_book.hpp"
 #include "fastmm/core/config_macros.hpp"
 #include "fastmm/core/containers/fixed_array.hpp"
@@ -70,6 +71,7 @@
 #include "fastmm/core/oms.hpp"
 #include "fastmm/core/order_budget.hpp"
 #include "fastmm/core/own_quantity.hpp"
+#include "fastmm/core/permit.hpp"
 #include "fastmm/core/perp_book.hpp"
 #include "fastmm/core/pool_homes.hpp"
 #include "fastmm/core/position.hpp"
@@ -82,6 +84,7 @@
 #include "fastmm/core/risk.hpp"
 #include "fastmm/core/rng.hpp"
 #include "fastmm/core/seqlock.hpp"
+#include "fastmm/core/service.hpp"
 #include "fastmm/core/spsc_ring.hpp"
 #include "fastmm/core/strategy_context.hpp"
 #include "fastmm/core/thread_utils.hpp"
@@ -91,6 +94,7 @@
 #include "fastmm/core/transfer_lane.hpp"
 #include "fastmm/core/transport.hpp"
 #include "fastmm/core/venue_health.hpp"
+#include "fastmm/core/windows_service.hpp"
 #include "fastmm/strategies/hooks.hpp"
 #include "fastmm/strategies/param_overrides.hpp"
 
@@ -236,10 +240,9 @@ class Engine {
   static constexpr std::uint8_t kSweepTimer = 7;
   static constexpr Duration kSweepPeriod = milliseconds(250);
   // [engine] base_flows: the base assets' balances against the positions, every kFlowPeriod.
-  static constexpr std::uint8_t kFlowTimer = 8;
-  static constexpr Duration kFlowPeriod = seconds(1);
+  static constexpr std::uint8_t kFlowTimer = BaseFlowService::kTimerCode;
   // [[windows]]: the next instant a window opens or closes (core/windows.hpp).
-  static constexpr std::uint8_t kWindowTimer = 9;
+  static constexpr std::uint8_t kWindowTimer = WindowsService::kTimerCode;
   // [engine] md_on_demand: which instruments' market data is needed, every kMdDemandPeriod.
   static constexpr std::uint8_t kMdDemandTimer = 10;
   static constexpr Duration kMdDemandPeriod = seconds(1);
@@ -274,9 +277,7 @@ class Engine {
         rng_(cfg.rng_seed),
         spin_(cfg.spin_mode),
         reject_log_(cfg.reject_log_interval),
-        fx_on_(cfg.fx.active()),
-        quoting_off_(static_cast<std::uint8_t>((cfg.quoting_enabled ? 0 : kOffOperator) |
-                                               (cfg.max_param_age.ns > 0 ? kOffParams : 0))) {
+        fx_on_(cfg.fx.active()) {
     // Every hook the strategy declares must match the engine's call (strategies/hooks.hpp).
     static_assert(verify_strategy<Strategy, Context, Book>());
     // Quotes are replaced in place on the instruments whose venue supports it; [engine]
@@ -289,8 +290,12 @@ class Engine {
       if (!venue_replace && qp.replace_all_venues) qp.supports_replace = false;
     }
     quotes_.set_params(qp);
-    for (const Instrument& inst : instruments_)
-      closed_[inst.id.value] = inst.trading() ? 0 : kClosedStatus;
+    if (!cfg.quoting_enabled) permits_.set(PermitHolder::Operator, Permit::Pull);
+    if (cfg.max_param_age.ns > 0) permits_.set(PermitHolder::Params, Permit::Pull);
+    for (const Instrument& inst : instruments_) {
+      permits_.place(inst.id, inst.venue);
+      if (!inst.trading()) permits_.set(PermitHolder::Status, Permit::Pull, inst.id);
+    }
     cluster_.configure(cfg_.fill_cluster);
     hazard_.configure(cfg_.hazard, inst_cap_);
     hazard_on_ = hazard_.enabled();
@@ -326,7 +331,6 @@ class Engine {
       }
       balances_->reserve(list_cap_ - instruments_.size(), accounts);
     }
-    if (cfg.base_flows != BaseFlows::Off) build_flows();
     perp_.configure(cfg.perp);
     // Venues whose positions wait for their first reconciliation: only those an instrument trades,
     // and the members of their pools.
@@ -338,9 +342,13 @@ class Engine {
     // An earlier session's orders are adopted only before this one has sent anything there.
     adopting_ = awaiting_ & cfg.adopt_venues;
     if (awaiting_ == 0) succession_.store(kSuccessionSettled, std::memory_order_relaxed);
-    ro_session_ = cfg.reduce_only;
-    ro_venues_ = cfg.reduce_only_venues;
-    refresh_reduce_only();
+    sync_reconcile_permit();
+    if (cfg.reduce_only) permits_.set(PermitHolder::ReduceOnly, Permit::ReduceOnly);
+    for (std::size_t v = 0; v < kMaxVenues; ++v) {
+      const VenueId vid{static_cast<std::uint8_t>(v)};
+      if (has_venue(cfg.reduce_only_venues, vid))
+        permits_.set(PermitHolder::ReduceOnly, Permit::ReduceOnly, vid);
+    }
     if (pools_on_) held_ = std::make_unique<HeldTable>(inst_cap_, pool_width_);
     if (cfg.capacity.on()) {
       CapacityConfig cc = cfg.capacity;
@@ -504,8 +512,12 @@ class Engine {
       }
       set_lanes_live(live);
     }
-    // The windows open at the start are open before on_start: it sees their pulls and holds.
-    if (cfg_.windows.any()) step_windows();
+    // The services' start: the windows open at the start are open before on_start, which sees
+    // their pulls and holds.
+    {
+      Kernel k{*this};
+      services_.start(k);
+    }
     const bool quoting_before = quoting_enabled();
     if constexpr (has_hook(Hook::Start)) strategy_.on_start(ctx_);
     after_hooks(quoting_before);
@@ -529,7 +541,10 @@ class Engine {
       if (cfg_.checkpoint_interval.ns > 0)
         checkpoint_timer_ = timers_.add(now_, cfg_.checkpoint_interval, /*repeat=*/true);
     }
-    if (!flows_.empty()) flow_timer_ = timers_.add(now_, kFlowPeriod, /*repeat=*/true);
+    {
+      Kernel k{*this};
+      services_.after_start(k);
+    }
     if (cfg_.md_on_demand) {
       md_since_.fill(now_.ns);
       arm_md_timer();
@@ -830,22 +845,89 @@ class Engine {
   }
   // The session has handed its orders to a successor (ControlCommand::HandOver).
   [[nodiscard]] bool handed_over() const noexcept { return handed_over_; }
+  // No permit over the whole session blocks quoting (core/permit.hpp): not pulled, killed, waiting
+  // for a lease or parameters, reconciling or handed over.
   [[nodiscard]] bool quoting_enabled() const noexcept {
-    return quoting_off_ == 0 && !reconciling() && !risk_.killed();
+    return (permits_.session() & PermitTable::kNoQuote) == 0;
   }
-  // ... and this instrument was not pulled on its own, nor its venue (ControlCommand::PullQuotes
-  // with a scope, an engine-owned flatten, an open [[windows]] window).
+  // ... nor one over the instrument or its venue (a scoped pull, a flatten, a window, a venue
+  // kill, its status or tier), and the feed-lag gate does not hold its venue.
   [[nodiscard]] bool quoting_enabled(InstrumentId id) const noexcept {
-    if (!quoting_enabled() || !instruments_.contains(id)) return false;
-    const Instrument& inst = instruments_.get(id);
-    return inst_pulled_[id.value] == 0 && closed_[id.value] == 0 && !venue_is_pulled(inst.venue) &&
-           !risk_.venue_killed(inst.venue) && !health_.gated(inst.venue, now());
+    if (!instruments_.contains(id) || !permits_.quotes(id)) return false;
+    return !health_.gated(instruments_.get(id).venue, now());
   }
+  // Who holds what over quoting (core/permit.hpp).
+  [[nodiscard]] const PermitTable& permits() const noexcept { return permits_; }
+  // `holder` holds `level` over the instrument from now (core/permit.hpp). A Pull that begins pulls
+  // its quotes; a ReduceOnly that begins cancels its working orders that add to the position. False
+  // when that changed nothing.
+  bool set_permit(PermitHolder holder, Permit level, InstrumentId id) noexcept {
+    if (!instruments_.contains(id) || !permits_.set(holder, level, id)) return false;
+    if (level == Permit::Pull) pull_quotes(id);
+    if (level == Permit::ReduceOnly) cancel_adding(id);
+    return true;
+  }
+
+  // What a service (core/service.hpp) may do in the engine: the kernel's calls, and nothing of the
+  // engine's other state.
+  class Kernel {
+   public:
+    explicit Kernel(Engine& e) noexcept : e_(e) {}
+    [[nodiscard]] Timestamp now() const noexcept { return e_.now_; }
+    [[nodiscard]] const InstrumentTable& instruments() const noexcept { return e_.instruments_; }
+    [[nodiscard]] std::string_view venue_name(VenueId v) const noexcept { return e_.venue_name(v); }
+    [[nodiscard]] EngineStats& stats() noexcept { return e_.stats_; }
+    // A one-shot or repeating timer of the service's; invalid when the timer pool is full.
+    TimerId add_timer(Duration after, bool repeat = false) noexcept {
+      return e_.timers_.add(e_.now_, after, repeat);
+    }
+    void cancel_timer(TimerId id) noexcept { static_cast<void>(e_.timers_.cancel(id)); }
+    bool set_permit(PermitHolder holder, Permit level, InstrumentId id) noexcept {
+      return e_.set_permit(holder, level, id);
+    }
+    // The status file now, not with the next latency publication.
+    void publish_status() noexcept { e_.publish_live(e_.latency_pub_.load()); }
+    // A record of the service's own, journaled as the engine's (kSynthetic): a replay makes it
+    // again.
+    template <class M>
+    void journal_record(M& m, EventType type, InstrumentId id, VenueId v) noexcept {
+      if (!e_.journal_.enabled()) return;
+      init_header(m, type, id, v);
+      m.hdr.flags |= EventHeader::kSynthetic;
+      m.hdr.recv_ts = e_.now_;
+      if (!e_.journal_.record(m.hdr)) ++e_.stats_.journal_overflows;
+    }
+    // Positions and balances.
+    [[nodiscard]] Qty position(InstrumentId id) const noexcept { return e_.positions_.get(id).qty; }
+    // Books `qty` to the instrument's position at its mid (its last mark, its average price
+    // without one), as a flow no fill made.
+    void book_to_position(InstrumentId id, Qty qty) noexcept { e_.book_to_position(id, qty); }
+    [[nodiscard]] bool balances_live() const noexcept { return e_.balances_live_; }
+    [[nodiscard]] bool reconciling() const noexcept { return e_.reconciling(); }
+    [[nodiscard]] const PoolMembers& accounts_of(VenueId primary) const noexcept {
+      return e_.cfg_.pools.members(primary);
+    }
+    [[nodiscard]] bool order_link_up(VenueId v) const noexcept {
+      return (e_.order_link_down_ & venue_mask(v)) == 0;
+    }
+    [[nodiscard]] std::int64_t base_total(InstrumentId id, VenueId account) const noexcept {
+      return e_.balances_->base_total(id, account);
+    }
+    // A transfer of the asset between the pool's accounts is in flight.
+    [[nodiscard]] bool transfer_busy(VenueId primary, std::string_view asset) const noexcept {
+      return e_.transfer_busy(primary, asset);
+    }
+
+   private:
+    Engine& e_;
+  };
   // The [[windows]] open now, bit per window in the configuration's order, and the next instant
   // (UTC seconds) each may open or close (kNoEdge: never).
-  [[nodiscard]] std::uint32_t windows_open() const noexcept { return windows_open_; }
+  [[nodiscard]] std::uint32_t windows_open() const noexcept {
+    return services_.get<WindowsService>().open();
+  }
   [[nodiscard]] std::int64_t window_edge(std::size_t i) const noexcept {
-    return i < kMaxWindows ? window_edge_[i] : kNoEdge;
+    return services_.get<WindowsService>().edge(i);
   }
   // Where the operator's flatten stands, and how many orders it has sent.
   [[nodiscard]] FlattenState flatten_state() const noexcept { return flatten_state_; }
@@ -854,22 +936,30 @@ class Engine {
   // Reduce-only mode holds the instrument (ControlCommand::ReduceOnly, [risk] reduce_only): an
   // order or replace on it that would leave its position no nearer zero is refused.
   [[nodiscard]] bool reduce_only(InstrumentId id) const noexcept {
-    return id.value < inst_cap_ && reduce_only_[id.value];
+    return permits_.reduce_only(id);
   }
-  // The scopes it was turned on for: the whole session, the venues (bit per venue id), and how
-  // many instruments it holds through any of them.
-  [[nodiscard]] bool reduce_only_session() const noexcept { return ro_session_; }
-  [[nodiscard]] VenueMask reduce_only_venues() const noexcept { return ro_venues_; }
-  [[nodiscard]] std::uint32_t reduce_only_count() const noexcept { return ro_count_; }
+  // The scopes the operator turned it on for: the whole session, the venues (bit per venue id); and
+  // how many instruments it holds through any holder and scope.
+  [[nodiscard]] bool reduce_only_session() const noexcept {
+    return permits_.held(PermitHolder::ReduceOnly) != Permit::Quote;
+  }
+  [[nodiscard]] VenueMask reduce_only_venues() const noexcept {
+    return permits_.venues_held(PermitHolder::ReduceOnly);
+  }
+  [[nodiscard]] std::uint32_t reduce_only_count() const noexcept { return permits_.reduce_count(); }
   // A venue's orders and position are being reconciled, or (EngineConfig::await_reconcile) have
   // not been since the session started: the positions may still be missing fills.
   [[nodiscard]] bool reconciling() const noexcept { return (reconciling_ | awaiting_) != 0; }
   // Venues whose first reconciliation has not ended (EngineConfig::await_reconcile).
   [[nodiscard]] VenueMask awaiting_reconcile() const noexcept { return awaiting_; }
   // max_param_age is set and no ParamUpdate was applied within it (or none yet).
-  [[nodiscard]] bool params_stale() const noexcept { return (quoting_off_ & kOffParams) != 0; }
+  [[nodiscard]] bool params_stale() const noexcept {
+    return permits_.held(PermitHolder::Params) != Permit::Quote;
+  }
   // The session's sentinel lease is lost or not granted yet (ControlCommand::Lease).
-  [[nodiscard]] bool lease_lost() const noexcept { return (quoting_off_ & kOffLease) != 0; }
+  [[nodiscard]] bool lease_lost() const noexcept {
+    return permits_.held(PermitHolder::Lease) != Permit::Quote;
+  }
   // The first reason the global kill switch was set for (None while it is not set).
   [[nodiscard]] KillReason kill_reason() const noexcept { return kill_reason_; }
   // Engine time the global kill switch was set (0 while it is not set).
@@ -1374,18 +1464,15 @@ class Engine {
     flush_out();
     return r;
   }
-  // False when the quotes are ignored: quoting is disabled for the session or for this instrument
-  // or its venue (an operator pull, a flatten), the instrument is not in the table, its venue's
-  // kill switch is engaged (its quotes were pulled when it tripped) or the feed-lag gate holds it.
+  // False when the quotes are ignored: the instrument is not in the table, a permit over the
+  // session, its venue or the instrument blocks quoting (core/permit.hpp: a pull, a flatten, a
+  // kill, a reconciliation, its status or tier, a window) or the feed-lag gate holds its venue.
   bool set_quotes(InstrumentId id, const DesiredQuotes& q) noexcept {
     if (FASTMM_UNLIKELY(!instruments_.contains(id))) return false;
     note_asked(id, q);
-    if (!quoting_enabled()) return false;
-    if (FASTMM_UNLIKELY(inst_pulled_[id.value] != 0 || closed_[id.value] != 0)) return false;
+    if (FASTMM_UNLIKELY(!permits_.quotes(id))) return false;
     const Instrument& inst = instruments_.get(id);
-    if (FASTMM_UNLIKELY(risk_.venue_killed(inst.venue) || venue_is_pulled(inst.venue) ||
-                        health_.gated(inst.venue, now())))
-      return false;
+    if (FASTMM_UNLIKELY(health_.gated(inst.venue, now()))) return false;
     enter_api();
     Placer place{this};
     quotes_.reconcile(inst, q, oms_, now_, place);
@@ -1625,7 +1712,7 @@ class Engine {
     if (FASTMM_UNLIKELY(capacity_on_)) capacity_clock();
     // A replayed timer that fired from the wheel looks at the windows where the session did: inside
     // its call (on_recorded_timer), so a window timer it re-arms takes the session's timer id.
-    if (!kFeedReplaysTimers || h->type != EventType::Timer) check_windows();
+    if (!kFeedReplaysTimers || h->type != EventType::Timer) before_services();
     dispatch(h);
     after_hooks(quoting_before);
     unlatch_clock();
@@ -1736,10 +1823,10 @@ class Engine {
   // A journaled TimerMsg: what the timer, or the batch end, did in the session.
   void on_recorded_timer(const TimerMsg& t) noexcept {
     // As fire_timer and batch_end_hook did (a checkpoint the journal asked for looks at nothing).
-    if (t.timer_id.valid() || t.engine == kBatchEndTimer) check_windows();
-    if (t.engine == kWindowTimer) {
-      // The windows were looked at above; as fire_timer, a timer that fired before the edge.
-      if (window_timer_.valid() && window_timer_ == t.timer_id) arm_window_timer();
+    if (t.timer_id.valid() || t.engine == kBatchEndTimer) before_services();
+    Kernel k{*this};
+    if (services_.on_timer(k, t.engine, t.timer_id)) {
+      // a service's timer (core/service.hpp)
     } else if (t.engine == kAckSweepTimer) {
       sweep_acks();  // replay of the engine's ack_timeout sweep
     } else if (t.engine == kFlattenTimer) {
@@ -1752,8 +1839,6 @@ class Engine {
       journal_checkpoint();  // replay of the journal's checkpoint
     } else if (t.engine == kSweepTimer) {
       sweep_tick();  // replay of the pools' sweep
-    } else if (t.engine == kFlowTimer) {
-      flow_tick();  // replay of the base flows' look
     } else if (t.engine == kMdDemandTimer) {
       md_demand_tick();  // replay of the market-data demand's look
     } else if (t.engine == kLifeTimer) {
@@ -2300,10 +2385,9 @@ class Engine {
       inst.min_notional = m.min_notional;
     if ((c & InstrumentRulesMsg::kMaxNotional) != 0 && !m.max_notional.is_negative())
       inst.max_notional = m.max_notional;
-    const bool was_trading = (closed_[id.value] & kClosedStatus) == 0;
+    const bool was_trading = !not_trading(id);
     if ((c & InstrumentRulesMsg::kStatus) != 0) inst.status = m.status;
-    closed_[id.value] = static_cast<std::uint8_t>((closed_[id.value] & ~kClosedStatus) |
-                                                  (inst.trading() ? 0 : kClosedStatus));
+    permits_.set(PermitHolder::Status, inst.trading() ? Permit::Quote : Permit::Pull, id);
     ++stats_.rules_changes;
     FASTMM_LOG_WARN("{}: the venue's rules changed: tick {} lot {} min_qty {} min_notional {} {}",
                     inst.symbol.view(),
@@ -2446,8 +2530,9 @@ class Engine {
     const bool claim = session && tier == Tier::Quoted && !inst.enabled();
     if (claim) tier = Tier::Watched;
     tier_[i] = tier;
-    closed_[i] = static_cast<std::uint8_t>((inst.trading() ? 0 : kClosedStatus) |
-                                           (tier == Tier::Quoted ? 0 : kClosedTier));
+    permits_.place(id, inst.venue);
+    permits_.set(PermitHolder::Status, inst.trading() ? Permit::Quote : Permit::Pull, id);
+    permits_.set(PermitHolder::Tier, tier == Tier::Quoted ? Permit::Quote : Permit::Pull, id);
     if (tier != Tier::Quoted) arm_md_timer();
     if (!cfg_.fees.has_override(id)) {
       if (const FeeRates* r = cfg_.fees.venue_schedule(inst.venue))
@@ -2558,7 +2643,7 @@ class Engine {
       return;
     }
     inst.flags = static_cast<std::uint8_t>(inst.flags | Instrument::kEnabled);
-    inst_pulled_[i] &= static_cast<std::uint8_t>(~kPulledByOperator);
+    permits_.set(PermitHolder::Operator, Permit::Quote, id);
     FASTMM_LOG_INFO("{}:{} claim granted", venue_name(inst.venue), inst.symbol.view());
     static_cast<void>(admit_instrument(id, Tier::Quoted, /*notify=*/true));
   }
@@ -2571,8 +2656,7 @@ class Engine {
     const Tier from = tier_[id.value];
     const std::size_t i = id.value;
     tier_[i] = to;
-    closed_[i] = static_cast<std::uint8_t>((closed_[i] & ~kClosedTier) |
-                                           (to == Tier::Quoted ? 0 : kClosedTier));
+    permits_.set(PermitHolder::Tier, to == Tier::Quoted ? Permit::Quote : Permit::Pull, id);
     ++stats_.tier_changes;
     if (to != Tier::Quoted) arm_md_timer();
     const Instrument& inst = instruments_.get(id);
@@ -2612,9 +2696,8 @@ class Engine {
     if ((life_[i] & kLifeRetiring) != 0) {
       life_[i] &= static_cast<std::uint8_t>(~kLifeRetiring);
       --retiring_;
-      closed_[i] = static_cast<std::uint8_t>((closed_[i] & ~kClosedTier) |
-                                             (tier_[i] == Tier::Quoted ? 0 : kClosedTier));
-      refresh_reduce_only();
+      permits_.set(PermitHolder::Tier, tier_[i] == Tier::Quoted ? Permit::Quote : Permit::Pull, id);
+      permits_.set(PermitHolder::Retire, Permit::Quote, id);
       FASTMM_LOG_INFO("{}: retire called off", instruments_.get(id).symbol.view());
     }
     set_tier(id, to, notify);
@@ -2634,8 +2717,8 @@ class Engine {
     life_[i] |= kLifeRetiring;
     ++retiring_;
     ++stats_.retires;
-    closed_[i] &= static_cast<std::uint8_t>(~kClosedTier);
-    refresh_reduce_only();
+    permits_.set(PermitHolder::Tier, Permit::Quote, id);
+    permits_.set(PermitHolder::Retire, Permit::ReduceOnly, id);
     FASTMM_LOG_INFO("{}:{} retiring ({}): reduce-only, position {}",
                     venue_name(inst.venue),
                     inst.symbol.view(),
@@ -2673,8 +2756,8 @@ class Engine {
     ++stats_.retired;
     const Tier from = tier_[i];
     tier_[i] = Tier::Known;
-    closed_[i] |= kClosedTier;
-    refresh_reduce_only();
+    permits_.set(PermitHolder::Tier, Permit::Pull, id);
+    permits_.set(PermitHolder::Retire, Permit::Quote, id);
     if (from != Tier::Known) ++stats_.tier_changes;
     arm_md_timer();
     if (const MdLevel want = md_level_for(inst); want != md_level_[i]) {
@@ -2885,15 +2968,9 @@ class Engine {
                                        std::int64_t working_qty) const noexcept {
     const InstrumentId id = inst.id;
     if (t.asked_qty_raw <= 0) return QuoteBlock::NotWanted;
-    if (!quoting_enabled()) return QuoteBlock::QuotingOff;
-    // A venue kill pulls the venue's quotes too; the kill is the cause to report.
-    if (risk_.venue_killed(inst.venue)) return QuoteBlock::VenueKilled;
-    if ((closed_[id.value] & kClosedStatus) != 0) return QuoteBlock::NotTrading;
-    if ((closed_[id.value] & kClosedTier) != 0) return QuoteBlock::Tier;
-    if ((inst_pulled_[id.value] & kPulledByOperator) != 0 || quotes_.pulled(id) ||
-        venue_is_pulled(inst.venue))
-      return QuoteBlock::Pulled;
-    if (inst_pulled_[id.value] != 0) return QuoteBlock::Window;
+    if (const PermitTable::Blocker b = permits_.blocker(id); b.level != Permit::Quote)
+      return quote_block_of(b);
+    if (quotes_.pulled(id)) return QuoteBlock::Pulled;
     if (health_.gated(inst.venue, now_)) return QuoteBlock::FeedLag;
     if (quotes_.side_held(side)) return QuoteBlock::FillCluster;
     if (quotes_.side_held(id, side)) return QuoteBlock::Hazard;
@@ -2906,6 +2983,36 @@ class Engine {
     if (t.refused != RejectReason::None && now_.ns - t.refused_ns < kRefusedNs)
       return QuoteBlock::Refused;
     return QuoteBlock::Pending;
+  }
+  [[nodiscard]] static QuoteBlock quote_block_of(PermitTable::Blocker b) noexcept {
+    const bool session = b.scope == PermitScope::Session;
+    switch (b.holder) {
+      case PermitHolder::Kill:
+        return session ? QuoteBlock::Killed : QuoteBlock::VenueKilled;
+      case PermitHolder::Operator:
+        return session ? QuoteBlock::QuotingOff : QuoteBlock::Pulled;
+      case PermitHolder::Lease:
+        return QuoteBlock::Lease;
+      case PermitHolder::Params:
+        return QuoteBlock::Params;
+      case PermitHolder::Status:
+        return QuoteBlock::NotTrading;
+      case PermitHolder::Tier:
+        return QuoteBlock::Tier;
+      case PermitHolder::Window:
+        return QuoteBlock::Window;
+      case PermitHolder::HandOver:
+        return QuoteBlock::HandedOver;
+      case PermitHolder::Reconcile:
+        return QuoteBlock::Reconciling;
+      case PermitHolder::Strategy:
+        return QuoteBlock::Strategy;
+      case PermitHolder::ReduceOnly:
+      case PermitHolder::WindowReduce:
+      case PermitHolder::Retire:
+        break;  // ReduceOnly holders, never a blocker
+    }
+    return QuoteBlock::Pulled;
   }
   // The quote table, a row per instrument; a side's obstacle keeps the time it began until it
   // changes.
@@ -2924,7 +3031,7 @@ class Engine {
       q.realized_raw = p.realized.raw;
       q.unrealized_raw = p.unrealized.raw;
       q.mid_raw = books_[inst.id.value].mid().raw;
-      q.reduce_only = reduce_only_[inst.id.value] ? 1 : 0;
+      q.reduce_only = permits_.reduce_only(inst.id) ? 1 : 0;
       q.arm = ab_arm_[inst.id.value];
       q.own_params = static_cast<std::uint8_t>(param_own_[inst.id.value].count());
       q.home = home_[inst.id.value].value;
@@ -3517,7 +3624,7 @@ class Engine {
     if (u.changed && u.prev == OrderState::PendingReplace && !keep) queue_.remove(u.slot);
     after_oms_update(u, m.hdr);
     // An order in flight when reduce-only mode came on could not be cancelled then.
-    if (FASTMM_UNLIKELY(ro_count_ != 0) && u.changed && u.handle.valid())
+    if (FASTMM_UNLIKELY(permits_.reduce_count() != 0) && u.changed && u.handle.valid())
       cancel_if_adding(u.handle);
   }
   void on_order_reject(const OrderRejectMsg& m) noexcept {
@@ -3924,7 +4031,7 @@ class Engine {
     emit_param(m);
     if constexpr (requires { strategy_.apply_param_update(m); }) strategy_.apply_param_update(m);
     if (cfg_.max_param_age.ns > 0) {
-      set_quoting_off(kOffParams, false);
+      permits_.set(PermitHolder::Params, Permit::Quote);
       param_deadline_ = now_ + cfg_.max_param_age;
       param_deadline_armed_ = true;
       if (param_timer_.valid()) static_cast<void>(timers_.cancel(param_timer_));
@@ -3962,7 +4069,7 @@ class Engine {
   // timer.
   FASTMM_NOINLINE void expire_params() noexcept {
     param_deadline_armed_ = false;
-    set_quoting_off(kOffParams, true);
+    permits_.set(PermitHolder::Params, Permit::Pull);
     ++stats_.param_expiries;
     FASTMM_LOG_WARN(
         "no parameter update for {} ms (max_param_age_ms): quotes pulled until the next",
@@ -3985,23 +4092,22 @@ class Engine {
         } else if (c.hdr.venue.valid()) {
           pull_venue(c.hdr.venue);
         } else {
-          set_quoting_off(kOffOperator, true);
+          permits_.set(PermitHolder::Operator, Permit::Pull);
           pull_all_quotes();
         }
         break;
       case ControlCommand::ResumeQuotes:
         if (c.hdr.instrument.valid()) {
           if (instruments_.contains(c.hdr.instrument))
-            inst_pulled_[c.hdr.instrument.value] &= static_cast<std::uint8_t>(~kPulledByOperator);
+            permits_.set(PermitHolder::Operator, Permit::Quote, c.hdr.instrument);
         } else if (c.hdr.venue.valid()) {
-          venue_pulled_ &= ~venue_mask(c.hdr.venue);
+          permits_.set(PermitHolder::Operator, Permit::Quote, c.hdr.venue);
         } else {
           // A resume without a scope is the operator taking the session back: every scoped pull is
           // cleared and a flatten that is still running is abandoned (the strategy quotes again).
           // An open window's pull stays: the schedule, not the operator, ends it.
-          set_quoting_off(kOffOperator, false);
-          for (std::uint8_t& p : inst_pulled_) p &= static_cast<std::uint8_t>(~kPulledByOperator);
-          venue_pulled_ = 0;
+          permits_.set(PermitHolder::Operator, Permit::Quote);
+          permits_.release_scoped(PermitHolder::Operator);
           if (flatten_state_ == FlattenState::Working) end_flatten(FlattenState::Stopped);
         }
         break;
@@ -4105,13 +4211,17 @@ class Engine {
         if (c.hdr.venue.valid()) {
           risk_.reset_venue(c.hdr.venue);
           venue_kill_reasons_[RiskEngine::venue_slot(c.hdr.venue)] = KillReason::None;
+          permits_.set(PermitHolder::Kill, Permit::Quote, c.hdr.venue);
         } else {
           risk_.reset();
           kill_reason_ = KillReason::None;
           kill_ts_ = Timestamp{};
           venue_kill_reasons_.fill(KillReason::None);
+          permits_.set(PermitHolder::Kill, Permit::Quote);
+          permits_.release_scoped(PermitHolder::Kill);
         }
-        set_quoting_off(kOffOperator, false);
+        // As before the permit table: a reset also lifts the operator's session-wide pull.
+        permits_.set(PermitHolder::Operator, Permit::Quote);
         publish_live(latency_pub_.load());
         break;
       case ControlCommand::RecalibrateTsc:
@@ -4187,6 +4297,8 @@ class Engine {
     handed_over_ = true;
     handover_kept_ = kept;
     awaiting_ = kAllVenues;
+    permits_.set(PermitHolder::HandOver, Permit::Hold);
+    sync_reconcile_permit();
     enter_api();
     Placer place{this};
     for (const Instrument& inst : instruments_) {
@@ -4224,7 +4336,7 @@ class Engine {
   // a mass cancel; nothing is quoted until the lease is held again.
   FASTMM_NOINLINE void set_lease(bool held) noexcept {
     if (held == !lease_lost()) return;
-    set_quoting_off(kOffLease, !held);
+    permits_.set(PermitHolder::Lease, held ? Permit::Quote : Permit::Pull);
     if (held) {
       FASTMM_LOG_WARN("sentinel lease held: quoting may resume");
       return;
@@ -4379,6 +4491,7 @@ class Engine {
           reconcile_hold_over_ = false;
         }
         reconciling_ |= venue_mask(m.hdr.venue);
+        sync_reconcile_permit();
         reconcile_exact_ = (m.flags & ReconcileMsg::kExecutionsExact) != 0;
         if (reconcile_exact_) {
           ++stats_.exact_reconciles;
@@ -4421,6 +4534,7 @@ class Engine {
         // their slots too.
         oms_.reconcile_end([&](const OmsUpdate& u) { after_oms_update(u, m.hdr); }, m.hdr.venue);
         reconciling_ &= ~venue_mask(m.hdr.venue);
+        sync_reconcile_permit();
         if (FASTMM_UNLIKELY(handed_over_)) break;  // nothing is sent again
         if (FASTMM_UNLIKELY((adopting_ & venue_mask(m.hdr.venue)) != 0)) {
           adopting_ &= ~venue_mask(m.hdr.venue);
@@ -4430,6 +4544,7 @@ class Engine {
         }
         if ((awaiting_ & venue_mask(m.hdr.venue)) != 0) {
           awaiting_ &= ~venue_mask(m.hdr.venue);
+          sync_reconcile_permit();
           if (awaiting_ == 0) {
             FASTMM_LOG_INFO(
                 "every venue has reconciled its orders and executions since the start; orders "
@@ -4471,18 +4586,14 @@ class Engine {
 
   // ---- operator scopes and flatten -------------------------------------------------------------
 
-  static_assert(kMaxVenues <= 64, "a VenueMask has a bit for every venue id");
-  [[nodiscard]] bool venue_is_pulled(VenueId v) const noexcept {
-    return (venue_pulled_ & venue_mask(v)) != 0;
-  }
   // One instrument stops quoting and its quotes go; the rest of the session keeps trading.
   void pull_instrument(InstrumentId id) noexcept {
     if (!instruments_.contains(id)) return;
-    inst_pulled_[id.value] |= kPulledByOperator;
+    permits_.set(PermitHolder::Operator, Permit::Pull, id);
     pull_quotes(id);
   }
   void pull_venue(VenueId v) noexcept {
-    venue_pulled_ |= venue_mask(v);
+    permits_.set(PermitHolder::Operator, Permit::Pull, v);
     enter_api();
     Placer place{this};
     for (const Instrument& inst : instruments_) {
@@ -4495,147 +4606,44 @@ class Engine {
   // instrument it now holds that takes the position away from zero (both sides when flat); an
   // order still in flight is cancelled at its ack. The strategy reads it with ctx.reduce_only.
   void set_reduce_only(InstrumentId id, VenueId v, bool on) noexcept {
+    const Permit level = on ? Permit::ReduceOnly : Permit::Quote;
     if (id.valid()) {
       if (!instruments_.contains(id)) return;
-      ro_inst_[id.value] = on;
+      permits_.set(PermitHolder::ReduceOnly, level, id);
     } else if (v.valid()) {
-      ro_venues_ = on ? ro_venues_ | venue_mask(v) : ro_venues_ & ~venue_mask(v);
-    } else if (on) {
-      ro_session_ = true;
+      permits_.set(PermitHolder::ReduceOnly, level, v);
     } else {
-      ro_session_ = false;
-      ro_venues_ = 0;
-      ro_inst_.fill(false);
+      permits_.set(PermitHolder::ReduceOnly, level);
+      if (!on) permits_.release_scoped(PermitHolder::ReduceOnly);
     }
-    refresh_reduce_only();
     ++stats_.reduce_only_switches;
     FASTMM_LOG_INFO("reduce-only {} ({}): {} instruments held",
                     on ? "on" : "off",
                     id.valid()  ? instruments_.get(id).symbol.view()
                     : v.valid() ? venue_name(v)
                                 : std::string_view("session"),
-                    ro_count_);
-    if (on) {
-      enter_api();
-      for (const Instrument& inst : instruments_) {
-        if (!reduce_only_[inst.id.value]) continue;
-        HandleLists::List handles = handle_lists_.take();
-        oms_.for_each_open_order(inst.id, [&](Handle<Order> h, const Order& o) {
-          if (o.is_working() && adds(inst.id, o.side)) static_cast<void>(handles.push_back(h));
-        });
-        for (Handle<Order> h : handles) static_cast<void>(submit_cancel(h));
-      }
-      flush_out();
-    }
+                    permits_.reduce_count());
+    if (on) cancel_all_adding();
     // At once rather than with the next latency publication: the status shows the switch.
     publish_live(latency_pub_.load());
   }
-  void refresh_reduce_only() noexcept {
-    ro_count_ = 0;
-    for (const Instrument& inst : instruments_) {
-      if (inst.id.value >= inst_cap_) continue;
-      const bool held = ro_session_ || (ro_venues_ & venue_mask(inst.venue)) != 0 ||
-                        ro_inst_[inst.id.value] || win_ro_[inst.id.value] ||
-                        (life_[inst.id.value] & kLifeRetiring) != 0;
-      reduce_only_[inst.id.value] = held;
-      ro_count_ += held ? 1U : 0U;
-    }
-  }
-  // ---- [[windows]] (core/windows.hpp) -----------------------------------------------------------
-
-  // Before each event and fired timer: one compare until the next instant a window opens or closes.
-  FASTMM_FORCE_INLINE void check_windows() noexcept {
-    if (FASTMM_UNLIKELY(now_ >= windows_next_)) step_windows();
-  }
-  // Which windows are open at now_, when each next opens or closes, and the timer for the first of
-  // those; the pulls and holds follow the windows that opened or closed.
-  FASTMM_NOINLINE void step_windows() noexcept {
-    const std::int64_t s = floor_div(now_.ns, 1'000'000'000);
-    const std::vector<WindowRule>& rules = cfg_.windows.rules;
-    std::uint32_t open = 0;
-    std::int64_t next = kNoEdge;
-    for (std::size_t i = 0; i < rules.size() && i < kMaxWindows; ++i) {
-      if (rules[i].active(s)) open |= 1U << i;
-      window_edge_[i] = rules[i].next_edge(s);
-      next = std::min(next, window_edge_[i]);
-    }
-    windows_next_ = next >= std::numeric_limits<std::int64_t>::max() / 1'000'000'000
-                        ? Timestamp::max()
-                        : Timestamp{next * 1'000'000'000};
-    arm_window_timer();
-    if (open != windows_open_) apply_windows(open);
-  }
-  void arm_window_timer() noexcept {
-    if (window_timer_.valid()) static_cast<void>(timers_.cancel(window_timer_));
-    window_timer_ = TimerId{};
-    if (windows_next_ == Timestamp::max()) return;
-    // An invalid id (timer pool full) leaves the check before each event and timer.
-    window_timer_ =
-        timers_.add(now_, Duration{std::max<std::int64_t>(windows_next_.ns - now_.ns, 0)}, false);
-  }
-  void apply_windows(std::uint32_t open) noexcept {
-    const std::vector<WindowRule>& rules = cfg_.windows.rules;
-    const std::uint32_t changed = open ^ windows_open_;
-    windows_open_ = open;
-    ++stats_.window_switches;
-    FixedArray<bool>& pull = win_pull_;
-    FixedArray<bool>& hold = win_hold_;
-    pull.fill(false);
-    hold.fill(false);
-    for (std::size_t i = 0; i < rules.size() && i < kMaxWindows; ++i) {
-      const WindowRule& w = rules[i];
-      if ((changed >> i) & 1U) {
-        FASTMM_LOG_INFO(
-            "window {} {}: {} {}",
-            std::string_view(w.name),
-            ((open >> i) & 1U) != 0 ? "opens" : "closes",
-            to_string(w.action),
-            w.whole_session() ? std::string_view("the session") : std::string_view("its scope"));
-      }
-      if (((open >> i) & 1U) == 0) continue;
-      FixedArray<bool>& mark = w.action == WindowAction::Pull ? pull : hold;
-      for (const Instrument& inst : instruments_) {
-        if (inst.id.value >= inst_cap_) continue;
-        if (w.whole_session() || (w.venues & venue_mask(inst.venue)) != 0)
-          mark[inst.id.value] = true;
-      }
-      for (const InstrumentId id : w.instruments) {
-        if (id.value < inst_cap_) mark[id.value] = true;
-      }
-    }
+  // The working orders that add to a position on each instrument reduce-only holds go.
+  void cancel_all_adding() noexcept {
     enter_api();
-    Placer place{this};
-    bool holds_changed = false;
     for (const Instrument& inst : instruments_) {
-      const std::uint32_t k = inst.id.value;
-      if (k >= inst_cap_) continue;
-      const bool was_pulled = (inst_pulled_[k] & kPulledByWindow) != 0;
-      if (pull[k] && !was_pulled) {
-        inst_pulled_[k] |= kPulledByWindow;
-        quotes_.pull_quotes(inst, oms_, place);
-      } else if (!pull[k] && was_pulled) {
-        inst_pulled_[k] &= static_cast<std::uint8_t>(~kPulledByWindow);
-      }
-      holds_changed = holds_changed || hold[k] != win_ro_[k];
-    }
-    if (holds_changed) {
-      win_ro_.swap(hold);  // hold is scratch: refilled before its next use
-      refresh_reduce_only();
-      // As set_reduce_only: the working orders that add to a position on a held instrument go.
-      for (const Instrument& inst : instruments_) {
-        if (inst.id.value >= inst_cap_ || !win_ro_[inst.id.value]) continue;
-        HandleLists::List handles = handle_lists_.take();
-        oms_.for_each_open_order(inst.id, [&](Handle<Order> h, const Order& o) {
-          if (o.is_working() && adds(inst.id, o.side)) static_cast<void>(handles.push_back(h));
-        });
-        for (Handle<Order> h : handles) static_cast<void>(submit_cancel(h));
-      }
+      if (!permits_.reduce_only(inst.id)) continue;
+      HandleLists::List handles = handle_lists_.take();
+      oms_.for_each_open_order(inst.id, [&](Handle<Order> h, const Order& o) {
+        if (o.is_working() && adds(inst.id, o.side)) static_cast<void>(handles.push_back(h));
+      });
+      for (Handle<Order> h : handles) static_cast<void>(submit_cancel(h));
     }
     flush_out();
-    // At once rather than with the next latency publication: the status shows the change.
-    publish_live(latency_pub_.load());
   }
-
+  // A venue's reconciliation, or the wait for its first: quotes hold where they rest.
+  void sync_reconcile_permit() noexcept {
+    permits_.set(PermitHolder::Reconcile, reconciling() ? Permit::Hold : Permit::Quote);
+  }
   // An order on `side` takes the instrument's position away from zero (either side when flat).
   [[nodiscard]] bool adds(InstrumentId id, Side side) const noexcept {
     const std::int64_t q = positions_.get(id).qty.raw;
@@ -4671,7 +4679,7 @@ class Engine {
       for (Handle<Order> h : handles) static_cast<void>(submit_cancel(h));
       flush_out();
     } else {
-      set_quoting_off(kOffOperator, true);
+      permits_.set(PermitHolder::Operator, Permit::Pull);
       pull_all_quotes();
       mass_cancel();
     }
@@ -4803,7 +4811,7 @@ class Engine {
   void on_kill(KillReason reason, bool planned_stop = false) noexcept {
     risk_band_stale_ = true;
     ++stats_.kills;
-    set_quoting_off(kOffOperator, true);
+    permits_.set(PermitHolder::Kill, Permit::Pull);
     if (kill_reason_ == KillReason::None) {
       kill_reason_ = reason;
       kill_ts_ = now();
@@ -4833,6 +4841,7 @@ class Engine {
   void on_venue_kill(VenueId venue, KillReason reason) noexcept {
     if (risk_.venue_killed(venue)) return;  // the first reason stays
     risk_.trip_venue(venue);
+    permits_.set(PermitHolder::Kill, Permit::Pull, venue);
     ++stats_.venue_kills;
     venue_kill_reasons_[RiskEngine::venue_slot(venue)] = reason;
     emit_kill(reason, venue, /*per_venue=*/true);
@@ -4918,7 +4927,7 @@ class Engine {
       if (FASTMM_UNLIKELY(hazard_on_) && hazard_.lift_due(now_)) lift_hazard();
       if (FASTMM_UNLIKELY(factor_windows_on_) && exposure_.lift_due(now_)) lift_factor_holds();
       if (FASTMM_UNLIKELY(capacity_on_)) capacity_clock();
-      check_windows();
+      before_services();
       call_batch_end();
       after_hooks(quoting_before);
       unlatch_clock();
@@ -4965,29 +4974,27 @@ class Engine {
     const bool state_timer = state_timer_.valid() && id == state_timer_;
     const bool checkpoint_timer = checkpoint_timer_.valid() && id == checkpoint_timer_;
     const bool sweep_timer = sweep_timer_.valid() && id == sweep_timer_;
-    const bool flow_timer = flow_timer_.valid() && id == flow_timer_;
-    const bool window_timer = window_timer_.valid() && id == window_timer_;
+    const std::uint8_t service_timer = services_.timer_code(id);
     const bool md_timer = md_timer_.valid() && id == md_timer_;
     const bool life_timer = life_timer_.valid() && id == life_timer_;
     const bool engine_timer = ack_timer || flatten_timer || state_timer || checkpoint_timer ||
-                              sweep_timer || flow_timer || window_timer || md_timer || life_timer ||
+                              sweep_timer || service_timer != 0 || md_timer || life_timer ||
                               (param_timer_.valid() && id == param_timer_);
     // Journal a synthetic TimerMsg so replay reproduces the strategy's timer calls.
     if (journal_.enabled()) {
       TimerMsg t{};
       init_header(t, EventType::Timer);
       t.timer_id = id;
-      t.engine = ack_timer          ? kAckSweepTimer
-                 : flatten_timer    ? kFlattenTimer
-                 : state_timer      ? kStateTimer
-                 : checkpoint_timer ? kCheckpointTimer
-                 : sweep_timer      ? kSweepTimer
-                 : flow_timer       ? kFlowTimer
-                 : window_timer     ? kWindowTimer
-                 : md_timer         ? kMdDemandTimer
-                 : life_timer       ? kLifeTimer
-                 : engine_timer     ? 1
-                                    : 0;
+      t.engine = ack_timer            ? kAckSweepTimer
+                 : flatten_timer      ? kFlattenTimer
+                 : state_timer        ? kStateTimer
+                 : checkpoint_timer   ? kCheckpointTimer
+                 : sweep_timer        ? kSweepTimer
+                 : service_timer != 0 ? service_timer
+                 : md_timer           ? kMdDemandTimer
+                 : life_timer         ? kLifeTimer
+                 : engine_timer       ? 1
+                                      : 0;
       t.user_data = user_data;
       t.fire_ts = now_;
       t.hdr.flags |= EventHeader::kSynthetic;
@@ -5006,10 +5013,11 @@ class Engine {
     if (FASTMM_UNLIKELY(hazard_on_) && hazard_.lift_due(now_)) lift_hazard();
     if (FASTMM_UNLIKELY(factor_windows_on_) && exposure_.lift_due(now_)) lift_factor_holds();
     if (FASTMM_UNLIKELY(capacity_on_)) capacity_clock();
-    // A window timer re-arms itself in here: window_timer_ is the next one after this.
-    check_windows();
-    if (window_timer) {
-      if (window_timer_ == id) arm_window_timer();  // fired before the edge: wait again
+    // A service may re-arm the timer that fired in here (the windows' next edge).
+    before_services();
+    if (service_timer != 0) {
+      Kernel k{*this};
+      services_.on_timer(k, service_timer, id);
       flush_out();
     } else if (ack_timer) {
       sweep_acks();
@@ -5021,8 +5029,6 @@ class Engine {
       journal_checkpoint();
     } else if (sweep_timer) {
       sweep_tick();
-    } else if (flow_timer) {
-      flow_tick();
     } else if (md_timer) {
       md_demand_tick();
     } else if (life_timer) {
@@ -5373,10 +5379,8 @@ class Engine {
                                                  bool flatten = false,
                                                  const Purchase* buy = nullptr) noexcept {
     // A tier that takes no orders still lets a flatten slice through.
-    if (FASTMM_UNLIKELY(!instruments_.contains(req.instrument) ||
-                        closed_[req.instrument.value] != 0)) {
-      if (!instruments_.contains(req.instrument) ||
-          (closed_[req.instrument.value] & kClosedStatus) != 0 || !flatten)
+    if (FASTMM_UNLIKELY(!instruments_.contains(req.instrument) || closed(req.instrument))) {
+      if (!instruments_.contains(req.instrument) || not_trading(req.instrument) || !flatten)
         return fail(RejectReason::InstrumentDisabled);
     }
     if (FASTMM_UNLIKELY(awaiting_ != 0)) return fail(RejectReason::NotReconciled);
@@ -5438,7 +5442,7 @@ class Engine {
     in.primary_killed = account != inst.venue && risk_.venue_killed(inst.venue);
     in.account_full = window_full;
     in.flatten = flatten;
-    in.reduce_only = reduce_only_[req.instrument.value];
+    in.reduce_only = permits_.reduce_only_unchecked(req.instrument);
     const RejectReason rr = risk_.check_new(oi, inst, in);
     if (FASTMM_UNLIKELY(rr != RejectReason::None)) {
       ++stats_.risk_rejects;
@@ -6302,150 +6306,23 @@ class Engine {
                     to_string(lane.breaker(now_)));
   }
 
-  // ---- base flows ([engine] base_flows) ---------------------------------------------------------
-  //
-  // A spot instrument's position and its accounts' balance of the base asset move together: a fill
-  // moves both, a transfer of the engine's between the pool's accounts moves neither's total. What
-  // moves the balance alone is a flow the engine did not make: a token dividend credited as tokens,
-  // an airdrop, a venue's adjustment, a deposit or a withdrawal. Once a second, for every base
-  // asset of a pool's spot instruments, the accounts' total less the position of its instruments
-  // (the offset) is measured; a change of it that holds base_flows_settle is a flow. "report" logs
-  // and journals it; "adjust" books it to the position as well (PositionTracker::adjust, at the
-  // mid), so the position follows the venue. A missed fill looks the same until the venue's
-  // executions book it; the position then follows the balance back, a flow the other way.
-  //
-  // No look while the balances are not live or a venue reconciles, while a pool account's order
-  // link is down or one of its balances is unreported, or while a transfer of the asset is in
-  // flight. An asset that is also an instrument's quote or settlement currency on the venue moves
-  // with those trades: it is not watched.
+  // ---- what the services ask of the kernel (Kernel) ---------------------------------------------
 
-  // One base asset of a pool's spot instruments: its offset, and since when that has held.
-  static constexpr std::int64_t kNoOffset = std::numeric_limits<std::int64_t>::min();
-  struct FlowGroup {
-    VenueId primary{};
-    FixedString<8> asset{};
-    InstrumentId first{};             // the instrument a flow is booked to
-    std::vector<InstrumentId> insts;  // every spot instrument of the pool with this base
-    std::int64_t baseline = 0;        // the offset that is no flow
-    bool based = false;               // baseline is set
-    std::int64_t last = kNoOffset;    // the offset at the last look
-    Timestamp since{};                // ... unchanged since
-    std::int64_t reported = 0;        // the flow last reported (base_flows = "report")
-    std::int64_t balance = 0;         // the accounts' total and the position at the last look
-    std::int64_t position = 0;
-  };
-
-  void build_flows() {
-    for (const Instrument& inst : instruments_) {
-      if (inst.is_derivative() || inst.id.value >= inst_cap_ || inst.base.empty()) continue;
-      FlowGroup* g = nullptr;
-      for (FlowGroup& x : flows_) {
-        if (x.primary == inst.venue && same_currency(x.asset.view(), inst.base.view())) g = &x;
-      }
-      if (g == nullptr) {
-        g = &flows_.emplace_back();
-        g->primary = inst.venue;
-        g->asset = inst.base;
-        g->first = inst.id;
-        g->based = cfg_.base_flows_from_zero;
-      }
-      g->insts.push_back(inst.id);
-    }
-    std::erase_if(flows_, [&](const FlowGroup& g) {
-      for (const Instrument& inst : instruments_) {
-        if (inst.venue != g.primary) continue;
-        const std::string_view other =
-            inst.is_derivative() ? inst.settlement_ccy() : inst.quote.view();
-        if (same_currency(other, g.asset.view())) return true;
-      }
-      return false;
-    });
-  }
-  // The offset of `g` now (its balance and position kept for the record); kNoOffset when it cannot
-  // be measured.
-  [[nodiscard]] std::int64_t flow_offset(FlowGroup& g) noexcept {
-    const VenueId primary = g.primary;
-    const std::string_view asset = g.asset.view();
-    if (primary.value < kMaxVenues) {
-      if (lanes_[primary.value] != nullptr && lanes_[primary.value]->busy(asset)) return kNoOffset;
-      const TransferHold& h = transfer_holds_[primary.value];
-      if (h.active && same_currency(h.asset.view(), asset)) return kNoOffset;
-    }
-    std::int64_t balance = 0;
-    for (const VenueId v : cfg_.pools.members(primary)) {
-      if ((order_link_down_ & venue_mask(v)) != 0) return kNoOffset;
-      const std::int64_t total = balances_->base_total(g.first, v);
-      if (total == BalanceBook::kUnreported) return kNoOffset;
-      balance += total;
-    }
-    std::int64_t position = 0;
-    for (const InstrumentId id : g.insts) position += positions_.get(id).qty.raw;
-    g.balance = balance;
-    g.position = position;
-    return balance - position;
-  }
-  FASTMM_NOINLINE void flow_tick() noexcept {
-    const bool measurable = balances_live_ && !reconciling();
-    for (FlowGroup& g : flows_) {
-      const std::int64_t off = measurable ? flow_offset(g) : kNoOffset;
-      if (off == kNoOffset || off != g.last) {
-        g.last = off;
-        g.since = now_;
-        continue;
-      }
-      if (now_ - g.since < cfg_.base_flows_settle) continue;
-      if (!g.based) {
-        g.baseline = off;
-        g.based = true;
-        continue;
-      }
-      const std::int64_t flow = off - g.baseline;
-      if (flow == 0) {
-        g.reported = 0;
-        continue;
-      }
-      if (cfg_.base_flows == BaseFlows::Report && flow == g.reported) continue;  // said once
-      g.reported = flow;
-      on_base_flow(g, flow);
-    }
-  }
-  void on_base_flow(FlowGroup& g, std::int64_t flow) noexcept {
-    const bool book = cfg_.base_flows == BaseFlows::Adjust;
-    const Instrument& inst = instruments_.get(g.first);
-    ++stats_.base_flows;
-    FASTMM_LOG_WARN(
-        "{}: {} {} {} that no fill or transfer explains: the accounts hold {}, the position is {}; "
-        "{}",
-        venue_name(g.primary),
-        Qty::from_raw(flow < 0 ? -flow : flow),
-        g.asset.view(),
-        flow < 0 ? "left" : "came in",
-        Qty::from_raw(g.balance),
-        Qty::from_raw(g.position),
-        book ? "booked to the position" : "reported only ([engine] base_flows = \"report\")");
-    if (journal_.enabled()) {
-      ControlBaseFlowMsg m{};
-      init_header(m, EventType::Control, g.first, g.primary);
-      m.hdr.flags |= EventHeader::kSynthetic;
-      m.hdr.recv_ts = now_;
-      m.command = ControlCommand::BaseFlow;
-      m.flags = book ? ControlBaseFlowMsg::kBooked : 0;
-      m.arg = static_cast<std::uint64_t>(flow);
-      m.balance = g.balance;
-      m.position = g.position;
-      m.asset = g.asset;
-      if (!journal_.record(m.hdr)) ++stats_.journal_overflows;
-    }
-    if (!book) return;
-    ++stats_.base_flows_booked;
-    const Position& p = positions_.get(g.first);
-    Price px = books_[g.first.value].mid();
+  void book_to_position(InstrumentId id, Qty qty) noexcept {
+    const Instrument& inst = instruments_.get(id);
+    const Position& p = positions_.get(id);
+    Price px = books_[id.value].mid();
     if (!px.is_positive()) px = p.last_mark.is_positive() ? p.last_mark : p.avg_px;
-    positions_.adjust(g.first, Qty::from_raw(flow), px, inst);
-    exposure_position(g.first, false);
-    g.last = kNoOffset;
-    emit_position(g.first);
+    positions_.adjust(id, qty, px, inst);
+    exposure_position(id, false);
+    emit_position(id);
     if (risk_.on_pnl(net_pnl())) on_kill(KillReason::MaxLoss);
+  }
+  [[nodiscard]] bool transfer_busy(VenueId primary, std::string_view asset) const noexcept {
+    if (primary.value >= kMaxVenues) return false;
+    if (lanes_[primary.value] != nullptr && lanes_[primary.value]->busy(asset)) return true;
+    const TransferHold& h = transfer_holds_[primary.value];
+    return h.active && same_currency(h.asset.view(), asset);
   }
 
   // The pool account a new order on `inst` goes from (EngineConfig::pools). The request's own
@@ -6500,8 +6377,7 @@ class Engine {
   Result<void, RejectReason> submit_cancel(Handle<Order> h) noexcept {
     // The venue refuses a cancel on an instrument it does not trade; the order stays as the engine
     // knows it until the reconciliation that follows the instrument's return.
-    if (FASTMM_UNLIKELY(oms_.is_live(h) &&
-                        (closed_[oms_.get(h).instrument.value] & kClosedStatus) != 0))
+    if (FASTMM_UNLIKELY(oms_.is_live(h) && not_trading(oms_.get(h).instrument)))
       return fail(RejectReason::InstrumentDisabled);
     auto r = oms_.request_cancel(h, now_);
     if (!r) return r;
@@ -6522,8 +6398,7 @@ class Engine {
     if (!oms_.is_live(h)) return fail(RejectReason::UnknownOrder);
     const Order& o = oms_.get(h);
     if (!o.is_working()) return fail(RejectReason::InvalidState);
-    if (FASTMM_UNLIKELY(closed_[o.instrument.value] != 0))
-      return fail(RejectReason::InstrumentDisabled);
+    if (FASTMM_UNLIKELY(closed(o.instrument))) return fail(RejectReason::InstrumentDisabled);
     if (!transport_.supports_replace(o.venue)) return fail(RejectReason::VenueReject);
     const Instrument& inst = instruments_.get(o.instrument);
     const Timestamp now = now_;
@@ -6547,7 +6422,7 @@ class Engine {
                                          holds_[h.idx],
                                          o.has(Order::kReduceOnly),
                                          in.open_same_side - o.leaves_qty());
-    in.reduce_only = reduce_only_[o.instrument.value];
+    in.reduce_only = permits_.reduce_only_unchecked(o.instrument);
     const RejectReason rr = risk_.check_replace(oi, o, inst, in);
     if (FASTMM_UNLIKELY(rr != RejectReason::None)) {
       ++stats_.risk_rejects;
@@ -6817,8 +6692,7 @@ class Engine {
   FASTMM_NOINLINE bool adopt_order(const ReconcileMsg& m) noexcept {
     const ClientOrderId id = m.cl_ord_id;
     if (!own_order_id(id) || cl_ord_id_epoch(id) >= cfg_.session_epoch) return false;
-    if (!instruments_.contains(m.hdr.instrument) || closed_[m.hdr.instrument.value] != 0)
-      return false;
+    if (!instruments_.contains(m.hdr.instrument) || closed(m.hdr.instrument)) return false;
     if (oms_.classify(id) != OrderClass::Unknown) return false;
     OmsUpdate u = oms_.adopt(m, 0, now_);
     if (!u.changed) return false;
@@ -6834,7 +6708,7 @@ class Engine {
     }
     // Reduce-only mode (the session's, a venue's, an instrument's) leaves no order resting that
     // adds to the position, an adopted one included.
-    if (FASTMM_UNLIKELY(ro_count_ != 0)) cancel_if_adding(u.handle);
+    if (FASTMM_UNLIKELY(permits_.reduce_count() != 0)) cancel_if_adding(u.handle);
     return true;
   }
 
@@ -6844,8 +6718,7 @@ class Engine {
     // cancel_unknown = "own" an order whose id is not ours (a manual order, another program's)
     // stays. An instrument the venue does not trade now waits for the reconciliation that follows
     // its return, which reports the order again.
-    if (instruments_.contains(h.instrument) && (closed_[h.instrument.value] & kClosedStatus) != 0)
-      return;
+    if (instruments_.contains(h.instrument) && not_trading(h.instrument)) return;
     OutCancelMsg m{};
     init_header(m, EventType::OutCancel, h.instrument, h.venue);
     m.hdr.recv_ts = now_;
@@ -7114,11 +6987,11 @@ class Engine {
     live.flatten_instruments_left = flatten_state_ == FlattenState::Off ? 0 : flatten_left();
     live.flatten_orders = stats_.flatten_orders;
     if (lanes_on_) lane_status(live.lanes);
-    live.reduce_only = ro_session_ ? 1 : 0;
-    live.reduce_only_venues = ro_venues_;
-    live.reduce_only_instruments = ro_count_;
-    live.windows_open = windows_open_;
-    live.window_edge_s = window_edge_;
+    live.reduce_only = reduce_only_session() ? 1 : 0;
+    live.reduce_only_venues = reduce_only_venues();
+    live.reduce_only_instruments = reduce_only_count();
+    live.windows_open = services_.get<WindowsService>().open();
+    live.window_edge_s = services_.get<WindowsService>().edges();
     presence_.settle(now_);
     const QuotePresenceStats presence = presence_.total();
     live.quoting_elapsed_ns = presence.elapsed_ns;
@@ -7635,6 +7508,9 @@ class Engine {
   MdInterest interest_;
   FixedArray<bool> interest_stale_{inst_cap_, true};
   bool interest_any_stale_ = true;
+  // Who holds what over quoting and adding orders (core/permit.hpp): quoting_enabled(id) and the
+  // risk check's reduce-only read one byte of it.
+  PermitTable permits_{inst_cap_};
   Oms oms_;
   RiskEngine risk_;
   // [factors] / [risk.underlying]: exposure per risk factor (core/exposure.hpp). Configured always
@@ -7752,19 +7628,15 @@ class Engine {
   const bool homes_on_ = cfg_.pools.active && cfg_.homes.active();
   bool latched_ = false;
   bool in_engine_ = false;  // inside step(), drain(), start() or finish()
-  // Why quoting is off, other than a reconciliation or the kill switch, a bit per reason:
-  // quoting_enabled(), which each event asks several times, tests them as one byte.
-  //   kOffOperator  EngineConfig::quoting_enabled false, ControlCommand::Disable, a whole-session
-  //                 flatten, a kill
-  //   kOffParams    max_param_age passed, or no ParamUpdate yet
-  //   kOffLease     ControlCommand::Lease: the sentinel's lease is not held
-  static constexpr std::uint8_t kOffOperator = 1;
-  static constexpr std::uint8_t kOffParams = 2;
-  static constexpr std::uint8_t kOffLease = 4;
-  std::uint8_t quoting_off_;
-  void set_quoting_off(std::uint8_t reason, bool on) noexcept {
-    quoting_off_ =
-        static_cast<std::uint8_t>(on ? (quoting_off_ | reason) : (quoting_off_ & ~reason));
+  // The instrument's own Status or Tier permit: closed to new orders (a flatten slice still goes),
+  // and its venue does not trade it (nothing is sent, not even a cancel).
+  static constexpr PermitTable::HolderMask kClosedHolders =
+      PermitTable::bit(PermitHolder::Status) | PermitTable::bit(PermitHolder::Tier);
+  [[nodiscard]] bool closed(InstrumentId id) const noexcept {
+    return permits_.held_own(id, kClosedHolders) != 0;
+  }
+  [[nodiscard]] bool not_trading(InstrumentId id) const noexcept {
+    return permits_.held_own(id, PermitTable::bit(PermitHolder::Status)) != 0;
   }
   // queue_.enabled(), next to the flags every event reads: without queue tracking the market-data
   // handlers do not touch the tracker's lines.
@@ -7809,42 +7681,18 @@ class Engine {
   InstrumentId flatten_scope_{};  // the flatten's instrument; invalid: every instrument
   std::int64_t flatten_bps_ = 0;
   Timestamp flatten_deadline_ = Timestamp::max();
-  // Instruments pulled on their own, by whom: an operator (ControlCommand::PullQuotes with a
-  // scope, a flatten), until a matching resume; an open [[windows]] window, until it closes.
-  static constexpr std::uint8_t kPulledByOperator = 1;
-  static constexpr std::uint8_t kPulledByWindow = 2;
-  FixedArray<std::uint8_t> inst_pulled_{inst_cap_};
-  // What closes an instrument to orders. kClosedStatus: the venue does not trade it
-  // (Instrument::status), nothing is sent for it; kClosedTier: its tier takes no orders (Tier), its
-  // quotes are pulled and new orders refused, but cancels and a flatten go.
-  static constexpr std::uint8_t kClosedStatus = 1;
-  static constexpr std::uint8_t kClosedTier = 2;
-  FixedArray<std::uint8_t> closed_{inst_cap_};
   // The flatten slice each instrument has in flight (invalid: none).
   FixedArray<ClientOrderId> flatten_order_{inst_cap_};
-  VenueMask venue_pulled_ = 0;
-  // Reduce-only mode by scope (ControlCommand::ReduceOnly), and reduce_only_ per instrument, the
-  // union the risk check reads; ro_count_ instruments it holds.
-  bool ro_session_ = false;
-  VenueMask ro_venues_ = 0;
-  FixedArray<bool> ro_inst_{inst_cap_};
-  FixedArray<bool> reduce_only_{inst_cap_};
-  std::uint32_t ro_count_ = 0;
-  // [[windows]]: the open ones (bit per window), the next instant one opens or closes (max: none),
-  // each one's next edge in UTC seconds, the instruments the open reduce_only windows hold, and the
-  // one-shot timer at the next edge.
-  std::uint32_t windows_open_ = 0;
-  Timestamp windows_next_ = Timestamp::max();
-  std::array<std::int64_t, kMaxWindows> window_edge_ = [] {
-    std::array<std::int64_t, kMaxWindows> a{};
-    a.fill(kNoEdge);
-    return a;
-  }();
-  FixedArray<bool> win_ro_{inst_cap_};
-  // apply_windows' scratch: the instruments the open windows pull and hold.
-  FixedArray<bool> win_pull_{inst_cap_};
-  FixedArray<bool> win_hold_{inst_cap_};
-  TimerId window_timer_{};
+  // The engine's services (core/service.hpp), called in this order.
+  using Services = ServiceSet<WindowsService, BaseFlowService>;
+  Services services_{
+      WindowsService{cfg_.windows, inst_cap_},
+      BaseFlowService{cfg_.base_flows, cfg_.base_flows_settle, cfg_.base_flows_from_zero}};
+  // Before each event and fired timer, after the kernel's own checks.
+  FASTMM_FORCE_INLINE void before_services() noexcept {
+    Kernel k{*this};
+    services_.before_event(k);
+  }
   // Bit per venue whose order link is not live (ConnectionStateMsg channel 1): the pool routing
   // skips such a member.
   VenueMask order_link_down_ = 0;
@@ -7946,9 +7794,6 @@ class Engine {
   std::unique_ptr<SweepCells> sweep_cells_;
   FixedArray<FixedString<8>> sweep_seen_;  // sweep_pool's base assets, with sweep_cells_
   FixedArray<bool> sweep_now_{inst_cap_};  // fastmm-ctl pool sweep SYMBOL
-  // [engine] base_flows: the base assets watched (FlowGroup).
-  std::vector<FlowGroup> flows_;
-  TimerId flow_timer_{};
   // [engine] md_on_demand: the strategy's want (need_market_data), whether the engine has the data
   // asked for, and when each instrument was last needed (engine clock, ns).
   TimerId md_timer_{};

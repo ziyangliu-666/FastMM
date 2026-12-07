@@ -175,7 +175,8 @@ void underlying_metrics(Exposition& e,
 
 // The quote table, per instrument and side: fastmm_quote_obstacle (the QuoteBlock code: 0 quoting,
 // 1 not wanted, 2 quoting off, 3 pulled, 4 venue killed, 5 feed lag, 6 backoff, 7 starved,
-// 8 refused, 9 pending, 10 fill cluster, 11 hazard, 12 window, 13 not trading) and its age, the
+// 8 refused, 9 pending, 10 fill cluster, 11 hazard, 12 window, 13 not trading, 14 tier, 15 params
+// stale, 16 lease, 17 reconciling, 18 killed, 19 handed over, 20 strategy) and its age, the
 // asked and working quantities and the strategy's budget; fastmm_position per instrument;
 // fastmm_strategy_metric{name} for each ctx.metric.
 void quote_metrics(Exposition& e, const StatusSnapshot& s) {

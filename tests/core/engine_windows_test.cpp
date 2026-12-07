@@ -270,3 +270,87 @@ TEST_CASE(
   CHECK_FALSE(r.engine->reduce_only(kA));
   CHECK(r.engine->reduce_only_count() == 0);
 }
+
+// The permit table (core/permit.hpp) in the engine: each mechanism is a holder of its own, so one
+// lifting its permit leaves the others'; the strategy holds one too (ctx.set_permit).
+TEST_CASE("core.engine.permits: a window, the operator and the strategy hold apart") {
+  Rig r(kSundayOpenEdt - 60, {sunday_reopen(WindowAction::Pull)});
+  auto& ctx = r.engine->context();
+  r.book(kA, "100.00", "100.02");
+  REQUIRE(r.transport.news().size() == 2);
+  r.ack_all();
+  const std::size_t cancels = r.transport.cancels().size();
+
+  // The strategy pulls its own: the quotes go, set_quotes is ignored, the blocker says who.
+  CHECK(ctx.set_permit(kA, Permit::Pull));
+  CHECK_FALSE(ctx.set_permit(kA, Permit::Pull));  // held already
+  CHECK(r.transport.cancels().size() == cancels + 2);
+  CHECK_FALSE(r.engine->quoting_enabled(kA));
+  CHECK(r.engine->quoting_enabled(kB));
+  CHECK(r.engine->permits().blocker(kA).holder == PermitHolder::Strategy);
+  r.book(kA, "100.01", "100.03");
+  CHECK(r.strategy.accepted.back() == false);
+
+  // The operator's pull and resume of the session leave the strategy's.
+  r.control(ControlCommand::PullQuotes);
+  CHECK(r.engine->permits().blocker(kB).holder == PermitHolder::Operator);
+  CHECK(r.engine->permits().blocker(kB).scope == PermitScope::Session);
+  r.control(ControlCommand::ResumeQuotes);
+  CHECK(r.engine->quoting_enabled(kB));
+  CHECK_FALSE(r.engine->quoting_enabled(kA));
+
+  // A window over the session: lifting the strategy's pull leaves the window's.
+  r.tick(seconds(60));
+  CHECK(r.engine->windows_open() == 1);
+  CHECK(ctx.set_permit(kA, Permit::Quote));
+  CHECK_FALSE(r.engine->quoting_enabled(kA));
+  CHECK(r.engine->permits().blocker(kA).holder == PermitHolder::Window);
+  r.tick(seconds(1800));
+  CHECK(r.engine->windows_open() == 0);
+  CHECK(r.engine->quoting_enabled(kA));
+  r.book(kA, "100.00", "100.02");
+  CHECK(r.strategy.accepted.back() == true);
+}
+
+TEST_CASE("core.engine.permits: the strategy's reduce-only cancels what adds and refuses it") {
+  Rig r(kSundayOpenEdt - 3600, {});
+  auto& ctx = r.engine->context();
+  r.book(kA, "100.00", "100.02");
+  r.fill(kA, Side::Buy, "100.00", "0.500");  // long: the bid adds
+  r.ack_all();
+  const std::size_t cancels = r.transport.cancels().size();
+  CHECK(ctx.set_permit(kA, Permit::ReduceOnly));
+  CHECK(r.engine->reduce_only(kA));
+  CHECK(r.engine->reduce_only_count() == 1);
+  CHECK_FALSE(r.engine->reduce_only_session());
+  const std::vector<OutCancelMsg> cs = r.transport.cancels();
+  REQUIRE(cs.size() == cancels + 1);
+  CHECK(side_of(r, cs.back().cl_ord_id) == Side::Buy);
+  CHECK(r.engine->quoting_enabled(kA));  // the side that reduces still quotes
+  auto bid = ctx.send(NewOrderRequest::limit(kA, Side::Buy, px("99.00"), qt("0.010")));
+  CHECK(bid.error() == RejectReason::ReduceOnly);
+  CHECK(ctx.set_permit(kA, Permit::Quote));
+  CHECK(r.engine->reduce_only_count() == 0);
+}
+
+TEST_CASE("core.engine.permits: a reconciliation holds the quotes where they rest") {
+  Rig r(kSundayOpenEdt - 3600, {});
+  r.book(kA, "100.00", "100.02");
+  r.ack_all();
+  ReconcileMsg b{};
+  init_header(b, EventType::Reconcile, InstrumentId::invalid(), VenueId{0});
+  b.kind = ReconcileMsg::Kind::Begin;
+  r.push(b);
+  CHECK_FALSE(r.engine->quoting_enabled());
+  const PermitTable::Blocker held = r.engine->permits().blocker(kB);
+  CHECK(held.level == Permit::Hold);
+  CHECK(held.holder == PermitHolder::Reconcile);
+  const std::size_t cancels = r.transport.cancels().size();
+  ReconcileMsg e{};
+  init_header(e, EventType::Reconcile, InstrumentId::invalid(), VenueId{0});
+  e.kind = ReconcileMsg::Kind::End;
+  r.push(e);
+  CHECK(r.engine->quoting_enabled());
+  CHECK(r.engine->permits().blocker(kA).level == Permit::Quote);
+  CHECK(r.transport.cancels().size() == cancels);  // held, not pulled
+}

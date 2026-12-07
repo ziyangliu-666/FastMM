@@ -83,16 +83,23 @@ risk_rejects=17 (MaxPosition 12, RateLimit 5) venue_rejects=3 (PostOnlyWouldCros
 
 The `quotes` table has a row per instrument and side that asks for something, works, or carries a note. It shows what the strategy asked for (level-0 price x quantity over every level), what works (best price x leaves, in how many orders), the first obstacle and how long it has held, and the strategy's note and budget. Stuck sides are yellow.
 
-The obstacles, in the order the engine checks them:
+The obstacles, in the order the engine checks them. The first group are permits: when several hold, the column shows a pull before a hold, and among pulls the first in this table.
 
 | Obstacle | Means |
 |---|---|
 | `not_wanted` | the strategy asks for nothing |
-| `quoting_off` | quoting is disabled: pulled, killed, reconciling or parameters stale |
+| `killed` | the session's kill switch is engaged |
 | `venue_killed` | the venue's kill switch is engaged |
+| `quoting_off` | `fastmm-ctl pull` of the session, a flatten of every instrument, or `[engine] quoting_enabled = false` |
+| `pulled` | `fastmm-ctl pull --instrument` or `--venue`, a flatten of the instrument |
+| `lease` | the sentinel's lease is not held |
+| `params_stale` | no parameter update within `[engine] max_param_age_ms` |
 | `not_trading` | the venue halted or closed the instrument; quoting resumes when it trades again ([Venue trading rules](../../reference/venues/trading-rules.md)) |
-| `pulled` | `fastmm-ctl pull` |
+| `tier` | the instrument's tier takes no orders (`fastmm-ctl universe`) |
 | `window` | an open [scheduled window](schedule-windows.md) with `action = "pull"` |
+| `strategy` | the strategy's own permit (`ctx.set_permit`) |
+| `handed_over` | the session handed its orders to a successor |
+| `reconciling` | a venue's orders are being reconciled, or not yet since the start; the quotes rest where they are |
 | `feed_lag` | the feed-lag gate |
 | `fill_cluster` | the fill-cluster guard holds the side ([risk] `fill_cluster_names`) |
 | `hazard` | a hazard group holds the side (`[[risk.hazard]]`) |

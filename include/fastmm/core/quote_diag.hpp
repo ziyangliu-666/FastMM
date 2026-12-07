@@ -21,12 +21,13 @@ inline constexpr std::size_t kStrategyMetricNameLen = 24;
 // The accounts of a pool a quote side shows its leaves for: the first 31.
 inline constexpr std::size_t kQuoteDiagAccounts = 31;
 
-// The first obstacle between what the strategy asked for on a side and orders working there. The
-// engine checks them in this order, except that a venue kill comes before the pull it causes.
+// The first obstacle between what the strategy asked for on a side and orders working there. A
+// permit that blocks quoting comes first (core/permit.hpp: the tightest level, then its holder's
+// order), then the engine's other checks in this order.
 enum class QuoteBlock : std::uint8_t {
   Quoting = 0,      // the working orders cover what the strategy asked for
   NotWanted = 1,    // the strategy asks for nothing on this side (its note may say why)
-  QuotingOff = 2,   // the session does not quote: pulled, killed, reconciling, parameters stale
+  QuotingOff = 2,   // the operator pulled the session's quotes, or a flatten of every instrument
   Pulled = 3,       // this instrument or its venue is pulled (fastmm-ctl pull --instrument/--venue)
   VenueKilled = 4,  // its venue's kill switch
   FeedLag = 5,      // the venue's feed-lag gate holds ([risk] max_feed_lag_ms)
@@ -39,6 +40,12 @@ enum class QuoteBlock : std::uint8_t {
   Window = 12,       // an open [[windows]] window with action = "pull" covers the instrument
   NotTrading = 13,   // the venue does not trade the instrument now (Instrument::status)
   Tier = 14,         // its tier takes no orders (Tier::Known, Tier::Watched; fastmm-ctl universe)
+  Params = 15,       // no parameter update within [engine] max_param_age_ms
+  Lease = 16,        // the sentinel's lease is not held
+  Reconciling = 17,  // a venue's orders are being reconciled, or not yet since the start
+  Killed = 18,       // the session's kill switch
+  HandedOver = 19,   // the session handed its orders to a successor
+  Strategy = 20,     // the strategy's own permit (ctx.set_permit)
 };
 [[nodiscard]] constexpr std::string_view to_string(QuoteBlock b) noexcept {
   switch (b) {
@@ -72,6 +79,18 @@ enum class QuoteBlock : std::uint8_t {
       return "not_trading";
     case QuoteBlock::Tier:
       return "tier";
+    case QuoteBlock::Params:
+      return "params_stale";
+    case QuoteBlock::Lease:
+      return "lease";
+    case QuoteBlock::Reconciling:
+      return "reconciling";
+    case QuoteBlock::Killed:
+      return "killed";
+    case QuoteBlock::HandedOver:
+      return "handed_over";
+    case QuoteBlock::Strategy:
+      return "strategy";
   }
   return "?";
 }

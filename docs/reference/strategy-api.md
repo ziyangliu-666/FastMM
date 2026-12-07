@@ -267,6 +267,7 @@ static_assert(std::same_as<decltype(lvalue<Ctx>().quoting_enabled()), bool>);
 static_assert(std::same_as<decltype(lvalue<Ctx>().killed()), bool>);
 static_assert(std::same_as<decltype(lvalue<Ctx>().venue_killed(VenueId{})), bool>);
 static_assert(std::same_as<decltype(lvalue<Ctx>().reduce_only(InstrumentId{})), bool>);
+static_assert(std::same_as<decltype(lvalue<Ctx>().set_permit(InstrumentId{}, Permit::Pull)), bool>);
 static_assert(std::same_as<decltype(lvalue<Ctx>().request_stop()), void>);
 static_assert(std::same_as<decltype(lvalue<Ctx>().request_checkpoint()), void>);
 static_assert(std::same_as<decltype(lvalue<Ctx>().trip_kill(KillReason::StrategyError)), void>);
@@ -297,6 +298,7 @@ static_assert(std::same_as<decltype(lvalue<Ctx>().rng()), Xoshiro256ss&>);
 | `need_market_data(id, on)`, `market_data_held(id)` | with `[engine] md_on_demand`, whether the strategy needs an instrument's market data at all ([Market data on demand](../how-to/operations/running-in-production.md#market-data-on-demand)); every instrument is needed at the start. `false` on one it neither quotes nor prices from releases it after `md_release_s` without a position or working order, and its book is empty from then on; `true` asks for it again at once |
 | `quoting_enabled()`, `killed()`, `venue_killed(venue)` | quoting state, the global kill switch, one venue's kill switch |
 | `reduce_only(id)` | [reduce-only mode](../how-to/operations/operate-a-running-session.md#reduce-only-mode) holds the instrument: an order or replace that would leave its position no nearer zero is refused with `ReduceOnly`, so quote only the side that reduces |
+| `set_permit(id, level)` | the strategy's own permit over an instrument, next to the operator's, the windows' and the engine's ([Permits](#permits)): `Permit::Pull` pulls its quotes and ignores `set_quotes`, `Permit::Hold` ignores `set_quotes` and leaves the quotes resting, `Permit::ReduceOnly` cancels and refuses the orders that add to the position, `Permit::Quote` lifts it. False for an unknown instrument or no change |
 | `note_quote(id, side, reason, budget = {})` | why the strategy quotes a side as it does, up to 23 bytes, and its budget, for `fastmm-top`'s quote table ([Monitoring](../how-to/operations/monitor-with-fastmm-top.md)) |
 | `metric(name, value)` | publishes a named number in the status file, `fastmm-top` and `fastmm_strategy_metric`; first 32 names, 23 bytes each |
 | `request_stop()` | sets the stop flag: a backtest ends after the current step; replay always drains the journal |
@@ -342,6 +344,21 @@ void requote(auto& ctx, InstrumentId id, Price fair, Price bid, Price ask) {
 ```
 
 Neither call allocates or leaves the engine thread. The numbers are part of the engine's state, so a replay of the journal records the same ones.
+
+### Permits
+
+Whether an instrument may quote, and whether its orders may add to the position, is one table in the engine (`core/permit.hpp`). Each mechanism that can stop quoting holds a permit over a scope: the session, a venue, or one instrument. A permit is one of four levels:
+
+| Level | Effect |
+|---|---|
+| `Quote` | nothing in the way |
+| `Hold` | `set_quotes` is ignored; the quotes rest where they are |
+| `ReduceOnly` | an order or replace that adds to the position is refused with `ReduceOnly`; the side that reduces may still quote |
+| `Pull` | `set_quotes` is ignored and the quotes are pulled when the permit begins |
+
+The holders are the kill switches, the operator (`fastmm-ctl pull`, `reduce-only`, a flatten), the sentinel lease, `max_param_age_ms`, the instrument's trading status and tier, [scheduled windows](../how-to/operations/schedule-windows.md), a retire, a hand-over, a reconciliation, and the strategy itself through `ctx.set_permit`. Each holds its own permit, so lifting one leaves the others: `fastmm-ctl resume` does not end a window's pull, and the end of a window does not lift the strategy's.
+
+`set_quotes`, `ctx.reduce_only(id)` and the risk check read one byte per instrument, computed when a permit changes, not on every read. `fastmm-top`'s quote table names the holder of the tightest permit ([Monitoring](../how-to/operations/monitor-with-fastmm-top.md#quotes)).
 
 ### Fees, risk headroom and venue health
 

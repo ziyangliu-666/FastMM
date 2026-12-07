@@ -17,6 +17,7 @@
 #include "fastmm/core/oms.hpp"
 #include "fastmm/core/order.hpp"
 #include "fastmm/core/order_budget.hpp"
+#include "fastmm/core/permit.hpp"
 #include "fastmm/core/perp_book.hpp"
 #include "fastmm/core/pool_homes.hpp"
 #include "fastmm/core/position.hpp"
@@ -266,10 +267,18 @@ class StrategyContext {
   // with NotReconciled until then). Positions may be missing fills while this holds.
   [[nodiscard]] bool reconciling() const noexcept { return e_->reconciling(); }
   [[nodiscard]] bool killed() const noexcept { return e_->risk().killed(); }
-  // Reduce-only mode holds the instrument (fastmm-ctl reduce-only, [risk] reduce_only): an order
-  // or replace that would leave its position no nearer zero is refused with
-  // RejectReason::ReduceOnly. A strategy that reads it quotes only the side that reduces.
+  // A reduce-only permit holds the instrument (fastmm-ctl reduce-only, [risk] reduce_only, a
+  // window, a retire, set_permit; core/permit.hpp): an order or replace that would leave its
+  // position no nearer zero is refused with RejectReason::ReduceOnly. A strategy that reads it
+  // quotes only the side that reduces.
   [[nodiscard]] bool reduce_only(InstrumentId id) const noexcept { return e_->reduce_only(id); }
+  // The strategy's own permit over the instrument (core/permit.hpp): Hold stops its quotes moving,
+  // ReduceOnly refuses its orders that add to the position (and cancels those working), Pull pulls
+  // its quotes; Quote lifts it. Other holders' permits stay. False for an unknown instrument or no
+  // change.
+  bool set_permit(InstrumentId id, Permit level) noexcept {
+    return e_->set_permit(PermitHolder::Strategy, level, id);
+  }
   // One venue's kill switch: new orders to it are refused and set_quotes ignores its instruments.
   [[nodiscard]] bool venue_killed(VenueId v) const noexcept { return e_->risk().venue_killed(v); }
   // The venue's [venues.<name>], for log lines ("venue <id>" when the session names none).

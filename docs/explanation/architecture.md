@@ -42,6 +42,14 @@ With `fastmm-live --gateway <socket>` there are no `fm-net-<i>` threads. The ven
 
 The rings stay, as same-thread queues, and the journal records the same order of events, so replay works unchanged. The cost: while the engine works nobody reads the sockets, and a slow strategy hook delays the venue's heartbeats too. Numbers: [Benchmarks](benchmarks.md).
 
+## Kernel and services
+
+The engine thread's work splits in two. The kernel is the event dispatch, the clock, the journal, the books, the order manager, the quote manager, the permit table and the exposure ledger. A service is a piece with state of its own that acts at times of its own: the `[[windows]]` schedule and the base-flow watch are services today (`core/windows_service.hpp`, `core/base_flow_service.hpp`).
+
+A service reaches the kernel through `Engine::Kernel`, a short list of calls: set a permit over an instrument, add a timer, journal a record, read a position or a balance, book a flow to a position. Its timers carry a code of their own in the journal, so a replay hands each one back to the service that set it. The services are a fixed list in the engine type (`core/service.hpp`), called in order with no virtual call; a service that is not configured costs one compare per event.
+
+Whether an instrument may quote is the permit table's answer ([Permits](../reference/strategy-api.md#permits)). A kill switch, an operator's pull, a window and the strategy each hold a permit of their own over the session, a venue or an instrument, and the hot path reads one byte per instrument that the table keeps current.
+
 ## Network reactor
 
 Every connection runs on a single-threaded event loop with a timer heap and a mailbox that other threads may post to. One iteration waits for I/O until the next timer, dispatches it, then runs posted tasks and expired timers, without allocating. `[engine] net_backend` picks the backend for `fastmm-live` and `fastmm-sim-exchange`:

@@ -103,8 +103,13 @@ All notable changes are recorded here (Keep a Changelog format).
 - apps: `fastmm-ctl limits factor.<NAME>.max_net=...` sets a factor's limit; `underlying.<BASE>.max_net` still works.
 - config: `[markets]`, `[accounts]`, `[groups]` and `[links]` describe venues by exchange account and market; each account on each market is a venue, and `[venues]` still works.
 - core: `collateral = "unified"` puts an account's markets on one set of balance rows, in the engine and the simulator; the gateway refuses it.
+- core: a permit table answers whether an instrument may quote; every pull, hold and reduce-only is a holder of its own over the session, a venue or an instrument.
+- core: `ctx.set_permit(id, level)` holds the strategy's own `Pull`, `Hold` or `ReduceOnly` over an instrument.
+- apps: the quote table's obstacle names the permit's holder: `killed`, `lease`, `params_stale`, `reconciling`, `handed_over`, `strategy` are new, `quoting_off` is the operator's pull only.
 
 ### Changed
+- core: `[[windows]]` and `[engine] base_flows` are engine services (`core/service.hpp`) that reach the engine through `Engine::Kernel`.
+- core: a permit that blocks quoting is reported before the engine's other obstacles, the tightest first: a venue kill before a reconciliation.
 - core: a pool holds up to 31 accounts, not 8; the per-account tables are as wide as the widest pool.
 - core: a session takes 63 venues and pool accounts, not 31; the kill switch and every set of venues is one 64-bit word.
 - core: `PoolHomesPlan` keeps its per-pool tables on the heap, so `EngineConfig` stays small inside the engine.
