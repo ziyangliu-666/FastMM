@@ -10,6 +10,7 @@
 #include "fastmm/venues/binance/binance_sbe_md_parser.hpp"
 #include "fastmm/venues/binance/binance_user_parser.hpp"
 #include "fastmm/venues/binance/generated/binance_stream_sbe.hpp"
+#include "fastmm/venues/binance_usdm/binance_usdm_md_parser.hpp"
 #include "fastmm/venues/bybit/bybit_md_parser.hpp"
 #include "fastmm/venues/bybit/bybit_private_parser.hpp"
 #include "fastmm/venues/deribit/deribit_md_parser.hpp"
@@ -78,6 +79,13 @@ std::string bybit_delta(int per_side) {
 
 const char* kBookTicker =
     R"({"stream":"btcusdt@bookTicker","data":{"u":1801512,"s":"BTCUSDT","b":"76745.18000000","B":"8.74206000","a":"76745.19000000","A":"12.06313000"}})";
+// The same frame with one space, which the bookTicker shape refuses: simdjson's path.
+const char* kBookTickerSpaced =
+    R"({"stream":"btcusdt@bookTicker","data": {"u":1801512,"s":"BTCUSDT","b":"76745.18000000","B":"8.74206000","a":"76745.19000000","A":"12.06313000"}})";
+const char* kUsdmBookTicker =
+    R"({"stream":"btcusdt@bookTicker","data":{"e":"bookTicker","u":429012276615,"s":"BTCUSDT","ps":"BTCUSDT","b":"76947.30","B":"0.0374","a":"76968.30","A":"2237.2173","T":1789469121938,"E":1789469121939,"st":1}})";
+const char* kUsdmBookTickerSpaced =
+    R"({"stream":"btcusdt@bookTicker","data": {"e":"bookTicker","u":429012276615,"s":"BTCUSDT","ps":"BTCUSDT","b":"76947.30","B":"0.0374","a":"76968.30","A":"2237.2173","T":1789469121938,"E":1789469121939,"st":1}})";
 const char* kTrade =
     R"({"stream":"btcusdt@trade","data":{"e":"trade","E":1789295134226,"s":"BTCUSDT","t":388510,"p":"76745.19000000","q":"0.00065000","T":1789295134225,"m":false,"M":true}})";
 const char* kExecReport =
@@ -122,6 +130,28 @@ void BM_Json_BinanceBookTicker(benchmark::State& state) {
   run_decode(state, kBookTicker, p);
 }
 BENCHMARK(BM_Json_BinanceBookTicker);
+
+// The general (simdjson) path on the same message, for comparison with the shaped one above.
+void BM_Json_BinanceBookTickerGeneral(benchmark::State& state) {
+  Universe u;
+  binance::BinanceMdParser p(u.symbols, VenueId{0});
+  run_decode(state, kBookTickerSpaced, p);
+}
+BENCHMARK(BM_Json_BinanceBookTickerGeneral);
+
+void BM_Json_BinanceUsdmBookTicker(benchmark::State& state) {
+  Universe u;
+  binance_usdm::BinanceUsdmMdParser p(u.symbols, VenueId{0});
+  run_decode(state, kUsdmBookTicker, p);
+}
+BENCHMARK(BM_Json_BinanceUsdmBookTicker);
+
+void BM_Json_BinanceUsdmBookTickerGeneral(benchmark::State& state) {
+  Universe u;
+  binance_usdm::BinanceUsdmMdParser p(u.symbols, VenueId{0});
+  run_decode(state, kUsdmBookTickerSpaced, p);
+}
+BENCHMARK(BM_Json_BinanceUsdmBookTickerGeneral);
 
 void BM_Json_BinanceTrade(benchmark::State& state) {
   Universe u;

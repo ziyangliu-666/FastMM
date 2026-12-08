@@ -1,5 +1,6 @@
 #include "fastmm/venues/binance/binance_md_parser.hpp"
 
+#include "fastmm/venues/binance/book_ticker_shape.hpp"
 #include "fastmm/venues/decimal.hpp"
 #include "fastmm/venues/level_spill.hpp"
 
@@ -270,6 +271,9 @@ DecodeResult BinanceMdParser::decode(std::string_view json,
     r.status = ParseStatus::Overflow;
     return r;
   }
+  // The bookTicker as Binance writes it skips the general parser (book_ticker_shape.hpp).
+  if (decode_book_ticker_shape(json, symbols_, venue_, recv_ts, t0, out, false, stats_, r))
+    return r;
   od::document doc;
   if (impl_->parser.iterate(padded(json)).get(doc) != sj::SUCCESS) return fail(stats_, r);
   od::object root;
