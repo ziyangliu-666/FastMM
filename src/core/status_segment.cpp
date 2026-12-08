@@ -968,6 +968,9 @@ void append_venues(std::string& out, const StatusSnapshot& s, bool color) {
                      f.xdp_rx_ring_full,
                      f.xdp_fill_ring_empty,
                      f.xdp_fallback);
+    } else if (f.backend == 3) {
+      fmt::format_to(
+          std::back_inserter(out), "{:<14} af_packet ring_dropped={}\n", "", f.xdp_rx_dropped);
     }
   }
 }
