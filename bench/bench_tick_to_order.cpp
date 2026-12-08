@@ -17,6 +17,13 @@
 //                            the same settled state. Only the batch's first event can requote: its
 //                            orders are still in flight for the other 31. Counter
 //                            out_msgs_per_step.
+//   BM_TickToOrder_SimCold/<KiB>
+//                            the same event after the core did something else: before each timed
+//                            event a buffer of <KiB> is written (one store per cache line) and 4096
+//                            data-dependent indirect calls through 512 targets run. 64 KiB clears
+//                            L1, 2048 KiB L2, 262144 KiB L3 and the branch predictors too. A live
+//                            event meets the caches this way: between two ticks the core decrypts,
+//                            logs and serves other instruments for tens of microseconds.
 //   BM_TickToOrder_SimQueue, BM_EngineStep_SimQueue
 //                            the same with the engine's queue position estimate on (the strategy
 //                            called ctx.queue_ahead once): both resting quotes are tracked through
@@ -43,8 +50,10 @@
 
 #include <benchmark/benchmark.h>
 
+#include <array>
 #include <cstring>
 #include <memory>
+#include <utility>
 #include <vector>
 
 using namespace fastmm;
@@ -215,10 +224,37 @@ class Rig {
 
 }  // namespace
 
+namespace {
+
+// Cache and predictor eviction of BM_TickToOrder_SimCold.
+using ScrambleFn = std::uint64_t (*)(std::uint64_t);
+template <int N>
+[[gnu::noinline]] std::uint64_t scramble(std::uint64_t x) {
+  return (x ^ (x >> (N % 13 + 1))) * (0x9E3779B97F4A7C15ULL + 2 * N);
+}
+template <std::size_t... I>
+constexpr std::array<ScrambleFn, sizeof...(I)> scramble_table(std::index_sequence<I...>) {
+  return {&scramble<static_cast<int>(I)>...};
+}
+constexpr auto kScramble = scramble_table(std::make_index_sequence<512>{});
+
+[[gnu::noinline]] std::uint64_t evict(std::vector<std::uint8_t>& buf, std::uint64_t seed) {
+  std::uint64_t x = seed | 1U;
+  for (std::size_t i = 0; i < buf.size(); i += 64) x += ++buf[i];
+  for (int k = 0; k < 4096; ++k) {
+    x = kScramble[x >> 55U](x);
+    if ((x & 0x10U) != 0) x ^= x << 7U;
+  }
+  return x;
+}
+
+}  // namespace
+
 static void tick_to_order(benchmark::State& state,
                           bool hash_outbound,
                           bool track_queue = false,
-                          bool underlying = false) {
+                          bool underlying = false,
+                          std::size_t evict_bytes = 0) {
   auto rig = std::make_unique<Rig>(hash_outbound, track_queue, underlying);
   if (!rig->settled()) {
     state.SkipWithError("rig did not settle after the snapshot");
@@ -226,11 +262,13 @@ static void tick_to_order(benchmark::State& state,
   }
   LogLinearHistogram with_orders;
   LogLinearHistogram all;
+  std::vector<std::uint8_t> evict_buf(evict_bytes, 1);
   std::size_t i = 0;
   bool settled = true;
   for (auto _ : state) {
     const std::uint64_t sent_before = rig->sent();
     const TapeMsg& m = rig->tick_msg(i++);
+    if (evict_bytes != 0) benchmark::DoNotOptimize(evict(evict_buf, i));
     const Cycles t0 = rdtsc();
     rig->push(m);
     rig->engine().step();
@@ -262,6 +300,11 @@ static void BM_TickToOrder_Sim(benchmark::State& state) {
   tick_to_order(state, false);
 }
 BENCHMARK(BM_TickToOrder_Sim)->UseManualTime();
+
+static void BM_TickToOrder_SimCold(benchmark::State& state) {
+  tick_to_order(state, false, false, false, static_cast<std::size_t>(state.range(0)) << 10U);
+}
+BENCHMARK(BM_TickToOrder_SimCold)->UseManualTime()->Arg(64)->Arg(2048)->Arg(262144)->MinTime(0.002);
 
 static void BM_TickToOrder_SimHash(benchmark::State& state) {
   tick_to_order(state, true);
