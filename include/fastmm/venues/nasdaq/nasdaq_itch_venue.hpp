@@ -5,7 +5,7 @@
 //
 // Market data, all on the venue's network thread:
 //
-//   Kernel | Xdp | DpdkDatagramSource             lines A and B      (rx_backend)
+//   Kernel | Xdp | Dpdk | PacketDatagramSource    lines A and B      (rx_backend)
 //     -> moldudp::Receiver<RxHandler, ItchRxMeta> A/B arbitration, reorder, gap timeout,
 //                                                 re-requests to `rerequest` (line 2)
 //     -> RecoveryBuffer                           while waiting for a snapshot
@@ -49,8 +49,14 @@
 // connection closes, so a lost OUCH connection is reported as a reconciliation with no open
 // orders; cancel_all() shuts the connection down from the calling thread for the same effect.
 //
-// The OUCH connection runs on a kernel TCP socket (TcpLink, TCP_NODELAY). Kernel bypass for it is
-// OpenOnload or NVIDIA XLIO through LD_PRELOAD (docs/how-to/operations/low-latency-tcp.md).
+// order_transport = "kernel" runs the OUCH connection on a kernel TCP socket (TcpLink);
+// "user_tcp" on net::UserTcp with its own IPv4 address (UserTcpLink, user_tcp_link.hpp), polled
+// from poll() on every loop iteration. Its frames go through the market-data device: its own
+// AF_PACKET ring with the kernel backend, the source's ring with af_packet, the XDP sockets (the
+// program also redirects the link's TCP and ARP; the first socket gets a TX ring) with af_xdp, the
+// DPDK port with dpdk. With [engine] threading = "single" one thread then reads the datagram,
+// runs the engine and writes the order's frame: no thread hand-off and, on af_xdp and dpdk, no
+// kernel on the path.
 //
 // Market data may be unicast: a line's "group" is then a local address the simulator sends to (no
 // IGMP). With dpdk_exception_port (a net_tap vdev) the kernel keeps an interface on the DPDK port
@@ -65,10 +71,12 @@
 #include "fastmm/core/seqlock.hpp"
 #include "fastmm/net/dpdk_datagram_source.hpp"
 #include "fastmm/net/kernel_datagram_source.hpp"
+#include "fastmm/net/packet_datagram_source.hpp"
 #include "fastmm/net/udp_socket.hpp"
 #include "fastmm/net/xdp_datagram_source.hpp"
 #include "fastmm/venues/nasdaq/recovery_buffer.hpp"
 #include "fastmm/venues/nasdaq/tcp_link.hpp"
+#include "fastmm/venues/nasdaq/user_tcp_link.hpp"
 #include "fastmm/venues/order_commands.hpp"
 #include "fastmm/venues/venue.hpp"
 
@@ -83,7 +91,8 @@
 
 namespace fastmm::venues::nasdaq {
 
-enum class RxBackend : std::uint8_t { Kernel = 0, AfXdp = 1, Dpdk = 2 };
+enum class RxBackend : std::uint8_t { Kernel = 0, AfXdp = 1, Dpdk = 2, AfPacket = 3 };
+enum class OrderTransport : std::uint8_t { Kernel = 0, UserTcp = 1 };
 enum class OrderEntry : std::uint8_t { None = 0, SimOuch = 1 };
 enum class HwClock : std::uint8_t { None = 0, PhcSynced = 1 };
 
@@ -127,7 +136,12 @@ struct NasdaqItchVenueConfig {
   std::string ouch_url;  // "ip:port" (sim_ouch)
   std::string ouch_username = "fmouch";
   std::string ouch_password = "ouch";
-  bool dry_run = false;  // no order entry
+  OrderTransport order_transport = OrderTransport::Kernel;
+  std::string user_tcp_interface;   // "" = interface
+  std::string user_tcp_ip;          // user_tcp: the link's own IPv4 address
+  std::string user_tcp_gateway;     // user_tcp: next hop when the OUCH server is not on-link
+  std::uint16_t user_tcp_port = 0;  // user_tcp: fixed local port; 0 = random per connection
+  bool dry_run = false;             // no order entry
 };
 
 class NasdaqItchVenue final : public Venue {
@@ -225,7 +239,7 @@ class NasdaqItchVenue final : public Venue {
     void on_snapshot_end(std::uint64_t seq) noexcept { v->on_snapshot_end(seq); }
   };
   using Glimpse = codecs::itch::glimpse::GlimpseClient<TcpLink, SnapshotHandler>;
-  using OuchSession = codecs::soupbin::ClientSession<TcpLink>;
+  using OuchSession = codecs::soupbin::ClientSession<ByteLink>;
 
   // t0_cycles of a receive batch -> sequence number of its first message (the order token).
   struct TokenSlot {
@@ -301,6 +315,7 @@ class NasdaqItchVenue final : public Venue {
   std::unique_ptr<net::KernelDatagramSource> kernel_;
   std::unique_ptr<net::XdpDatagramSource> xdp_;
   std::unique_ptr<net::DpdkDatagramSource> dpdk_;
+  std::unique_ptr<net::PacketDatagramSource> packet_;
   std::vector<int> registered_fds_;
   SourceIo source_io_;
   RerequestIo rerequest_io_;
@@ -337,7 +352,8 @@ class NasdaqItchVenue final : public Venue {
 
   // OUCH
   OuchLink ouch_link_;
-  std::unique_ptr<TcpLink> ouch_tcp_;
+  std::unique_ptr<ByteLink> ouch_tcp_;
+  UserTcpLink* user_tcp_ = nullptr;  // ouch_tcp_ with order_transport = "user_tcp"
   std::optional<OuchSession> ouch_session_;
   net::SockAddr ouch_addr_{};
   std::unique_ptr<codecs::ouch50::UserRefMap> ouch_ids_;

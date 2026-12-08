@@ -9,7 +9,9 @@
 
 #include <fmt/format.h>
 
+#include <ifaddrs.h>
 #include <netinet/in.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cerrno>
@@ -24,6 +26,18 @@ namespace {
 namespace glimpse = codecs::itch::glimpse;
 namespace ouch50 = codecs::ouch50;
 
+// True when a kernel interface in this network namespace has the IPv4 address (network order).
+bool host_has_address(std::uint32_t ip) noexcept {
+  ifaddrs* list = nullptr;
+  if (::getifaddrs(&list) != 0) return false;
+  bool found = false;
+  for (const ifaddrs* a = list; a != nullptr && !found; a = a->ifa_next) {
+    if (a->ifa_addr == nullptr || a->ifa_addr->sa_family != AF_INET) continue;
+    found = reinterpret_cast<const sockaddr_in*>(a->ifa_addr)->sin_addr.s_addr == ip;
+  }
+  ::freeifaddrs(list);
+  return found;
+}
 namespace soupbin = codecs::soupbin;
 namespace nasdaq_fields = codecs::nasdaq;
 
@@ -54,6 +68,8 @@ std::string_view backend_name(RxBackend b) noexcept {
       return "af_xdp";
     case RxBackend::Dpdk:
       return "dpdk";
+    case RxBackend::AfPacket:
+      return "af_packet";
   }
   return "?";
 }
@@ -98,7 +114,38 @@ NasdaqItchVenue::NasdaqItchVenue(VenueId id, NasdaqItchVenueConfig cfg)
     throw std::invalid_argument(cfg_.name + ": ouch_url must be ip:port");
   glimpse_tcp_ = std::make_unique<TcpLink>(glimpse_link_, kLinkRxBytes, kLinkTxBytes);
   if (cfg_.order_entry == OrderEntry::SimOuch) {
-    ouch_tcp_ = std::make_unique<TcpLink>(ouch_link_, kLinkRxBytes, kLinkTxBytes);
+    if (cfg_.order_transport == OrderTransport::UserTcp) {
+      UserTcpLinkConfig uc;
+      uc.interface = cfg_.user_tcp_interface;
+      if (!net::parse_ipv4(cfg_.user_tcp_ip, uc.local_ip))
+        throw std::invalid_argument(cfg_.name + ": user_tcp_ip must be an IPv4 address");
+      if (!cfg_.user_tcp_gateway.empty() && !net::parse_ipv4(cfg_.user_tcp_gateway, uc.gateway))
+        throw std::invalid_argument(cfg_.name + ": user_tcp_gateway must be an IPv4 address");
+      uc.local_port = cfg_.user_tcp_port;
+      uc.register_fd = !cfg_.busy_poll;
+      // af_xdp on the host's own address: the kernel keeps the ARP traffic.
+      if (cfg_.rx_backend == RxBackend::AfXdp && host_has_address(uc.local_ip)) {
+        if (uc.local_port == 0)
+          throw std::invalid_argument(
+              cfg_.name + ": user_tcp_ip is a local address: user_tcp_port must be set");
+        uc.neighbour_mac = true;
+      }
+      // af_packet sees a copy of each frame: the kernel would answer the segments with RSTs.
+      if (cfg_.rx_backend == RxBackend::AfPacket && host_has_address(uc.local_ip))
+        throw std::invalid_argument(cfg_.name +
+                                    ": with rx_backend = af_packet, user_tcp_ip must not be an "
+                                    "address of a kernel interface");
+      if (cfg_.rx_backend == RxBackend::Dpdk && cfg_.user_tcp_port == 0 &&
+          !cfg_.dpdk_exception_ip.empty() &&
+          cfg_.dpdk_exception_ip.substr(0, cfg_.dpdk_exception_ip.find('/')) == cfg_.user_tcp_ip)
+        throw std::invalid_argument(
+            cfg_.name + ": user_tcp_ip is the exception interface's address: set user_tcp_port");
+      auto link = std::make_unique<UserTcpLink>(ouch_link_, uc);
+      user_tcp_ = link.get();
+      ouch_tcp_ = std::move(link);
+    } else {
+      ouch_tcp_ = std::make_unique<TcpLink>(ouch_link_, kLinkRxBytes, kLinkTxBytes);
+    }
     ouch_ids_ = std::make_unique<ouch50::UserRefMap>(1);
     ouch_encoder_ = std::make_unique<ouch50::OuchEncoder>(*ouch_ids_);
     ouch_decoder_ = std::make_unique<ouch50::OuchDecoder>(ouch_ids_.get(), id_);
@@ -151,6 +198,12 @@ Result<void, std::string> NasdaqItchVenue::load_reference_data(InstrumentTable& 
   } catch (const std::exception& e) {
     return fail(std::string(e.what()));
   }
+  if (user_tcp_ != nullptr && cfg_.rx_backend == RxBackend::Kernel) {
+    std::string err;
+    if (user_tcp_->init(err) != 0)
+      return fail(fmt::format(
+          "{}: order_transport = user_tcp on {}: {}", cfg_.name, cfg_.user_tcp_interface, err));
+  }
   FASTMM_LOG_INFO("{}: {} instruments from [[instruments]]; {} lines on {} backend",
                   cfg_.name,
                   n,
@@ -196,7 +249,7 @@ void NasdaqItchVenue::subscribe(std::span<const InstrumentId> instruments) {
 }
 
 void NasdaqItchVenue::open_sources() {
-  if (kernel_ != nullptr || xdp_ != nullptr || dpdk_ != nullptr) return;
+  if (kernel_ != nullptr || xdp_ != nullptr || dpdk_ != nullptr || packet_ != nullptr) return;
   const std::size_t lines = cfg_.lines[1].group.empty() ? 1 : 2;
   if (cfg_.rx_backend == RxBackend::Kernel) {
     net::KernelSourceConfig kc;
@@ -243,6 +296,45 @@ void NasdaqItchVenue::open_sources() {
     kernel_ = std::move(src);
     return;
   }
+  if (cfg_.rx_backend == RxBackend::AfPacket) {
+    net::PacketSourceConfig pc;
+    pc.interface = cfg_.lines[0].interface;
+    for (std::size_t i = 0; i < lines; ++i) {
+      const ItchLine& l = cfg_.lines[i];
+      if (l.interface != pc.interface)
+        throw std::runtime_error(fmt::format(
+            "{}: af_packet reads one interface: both lines on {}", cfg_.name, pc.interface));
+      net::PacketSubscription s;
+      if (!net::parse_ipv4(l.group, s.group))
+        throw std::runtime_error(fmt::format("{}: bad group {}", cfg_.name, l.group));
+      s.port = l.port;
+      if (!l.source.empty() && !net::parse_ipv4(l.source, s.source))
+        throw std::runtime_error(fmt::format("{}: bad source {}", cfg_.name, l.source));
+      pc.subscriptions.push_back(s);
+    }
+    pc.batch = cfg_.batch;
+    if (user_tcp_ != nullptr) {
+      if (cfg_.user_tcp_interface != pc.interface)
+        throw std::runtime_error(
+            fmt::format("{}: af_packet: user_tcp_interface must be the lines' interface {}",
+                        cfg_.name,
+                        pc.interface));
+      if (!net::parse_ipv4(cfg_.user_tcp_ip, pc.tcp_ip))
+        throw std::runtime_error(fmt::format("{}: bad user_tcp_ip", cfg_.name));
+    }
+    auto src = std::make_unique<net::PacketDatagramSource>();
+    if (src->open(pc) != 0)
+      throw std::runtime_error(fmt::format("{}: {}", cfg_.name, src->error()));
+    for (const std::string& w : src->warnings())
+      FASTMM_LOG_WARN("{}: {}", cfg_.name, std::string_view(w));
+    FASTMM_LOG_INFO("{}: af_packet ring on {}", cfg_.name, pc.interface);
+    if (user_tcp_ != nullptr) {
+      user_tcp_->init_shared(src->frame_tx(), src->mac(), src->mtu());
+      src->set_frame_sink(user_tcp_->frame_sink());
+    }
+    packet_ = std::move(src);
+    return;
+  }
   if (cfg_.rx_backend == RxBackend::Dpdk) {
     net::DpdkConfig dc;
     dc.eal_args = split_args(cfg_.dpdk_eal_args);
@@ -270,6 +362,10 @@ void NasdaqItchVenue::open_sources() {
                     src->port_name(),
                     src->exception_interface().empty() ? "" : ", kernel exception interface ",
                     src->exception_interface());
+    if (user_tcp_ != nullptr) {
+      user_tcp_->init_shared(src->frame_tx(), src->mac(), src->mtu());
+      src->set_frame_sink(user_tcp_->frame_sink());
+    }
     dpdk_ = std::move(src);
     return;
   }
@@ -292,6 +388,13 @@ void NasdaqItchVenue::open_sources() {
   xc.batch = cfg_.batch;
   xc.mode = cfg_.xdp_mode;
   xc.busy_poll = cfg_.busy_poll;
+  if (user_tcp_ != nullptr) {
+    xc.tcp_interface = cfg_.user_tcp_interface;
+    if (!net::parse_ipv4(cfg_.user_tcp_ip, xc.tcp_ip))
+      throw std::runtime_error(fmt::format("{}: bad user_tcp_ip", cfg_.name));
+    xc.tcp_port = cfg_.user_tcp_port;
+    xc.tcp_arp = !host_has_address(xc.tcp_ip);
+  }
   auto src = std::make_unique<net::XdpDatagramSource>();
   if (src->open(xc) != 0)
     throw std::runtime_error(fmt::format("{}: af_xdp: {}", cfg_.name, src->error()));
@@ -302,6 +405,10 @@ void NasdaqItchVenue::open_sources() {
   }
   if (!src->interfaces().empty())
     stats_.feed.xdp_mode = static_cast<std::uint8_t>(src->interfaces()[0].mode);
+  if (user_tcp_ != nullptr) {
+    user_tcp_->init_shared(src->frame_tx(), src->mac(), src->mtu());
+    src->set_frame_sink(user_tcp_->frame_sink());
+  }
   xdp_ = std::move(src);
 }
 
@@ -349,6 +456,8 @@ void NasdaqItchVenue::connect(net::Reactor& reactor) {
         registered_fds_.push_back(kernel_->fd(i));
     } else if (xdp_) {
       for (const int fd : xdp_->fds()) registered_fds_.push_back(fd);
+    } else if (packet_) {
+      registered_fds_.push_back(packet_->fd());
     }
     for (const int fd : registered_fds_) {
       if (!reactor.add(fd, source_io_, net::IoEvent::Read))
@@ -368,13 +477,16 @@ void NasdaqItchVenue::connect(net::Reactor& reactor) {
   const std::int64_t now = now_ns();
   next_service_ns_ = now;
   next_session_timer_ns_ = now + kSessionTimerNs;
-  FASTMM_LOG_INFO("{}: joined {} line(s); order_entry={} busy_poll={} rerequest={} glimpse={}",
-                  cfg_.name,
-                  cfg_.lines[1].group.empty() ? 1 : 2,
-                  cfg_.order_entry == OrderEntry::SimOuch ? "sim_ouch" : "none",
-                  cfg_.busy_poll,
-                  cfg_.rerequest.empty() ? std::string_view("none") : cfg_.rerequest,
-                  cfg_.glimpse_url.empty() ? std::string_view("none") : cfg_.glimpse_url);
+  FASTMM_LOG_INFO(
+      "{}: joined {} line(s); order_entry={} order_transport={} busy_poll={} rerequest={} "
+      "glimpse={}",
+      cfg_.name,
+      cfg_.lines[1].group.empty() ? 1 : 2,
+      cfg_.order_entry == OrderEntry::SimOuch ? "sim_ouch" : "none",
+      user_tcp_ != nullptr ? "user_tcp" : "kernel",
+      cfg_.busy_poll,
+      cfg_.rerequest.empty() ? std::string_view("none") : cfg_.rerequest,
+      cfg_.glimpse_url.empty() ? std::string_view("none") : cfg_.glimpse_url);
   publish_status();
 }
 
@@ -396,7 +508,48 @@ void NasdaqItchVenue::disconnect() {
     ouch_tcp_->close();
     ouch_up_ = false;
   }
+  if (user_tcp_ != nullptr) {
+    // Let the FIN go out and be acknowledged.
+    for (int i = 0; i < 200; ++i) {
+      if (user_tcp_->shared()) drain_sources();  // the link's frames arrive through the source
+      user_tcp_->poll();
+      if (i % 20 == 19) ::usleep(1000);
+    }
+    if (const net::UserTcpStats* t = user_tcp_->tcp_stats()) {
+      FASTMM_LOG_INFO(
+          "{}: user_tcp: {} segments out, {} in, {} retransmits ({} RTO, {} fast), {} out of "
+          "order, {} bad frames, {} unknown, {} RSTs in, {} TX drops, srtt {} us",
+          cfg_.name,
+          t->segments_out,
+          t->segments_in,
+          t->retransmits,
+          t->rto_expiries,
+          t->fast_retransmits,
+          t->out_of_order,
+          t->bad_frames,
+          t->unknown_segments,
+          t->rst_in,
+          t->tx_drops,
+          t->srtt_ns / 1000);
+    }
+  }
   if (kernel_) kernel_->close();
+  if (packet_) {
+    packet_->refresh_stats();
+    const net::PacketSourceStats& p = packet_->stats();
+    FASTMM_LOG_INFO(
+        "{}: af_packet: {} datagrams, {} unmatched, {} bad frames, {} to user_tcp, {} dropped "
+        "with the ring full, {} frames sent",
+        cfg_.name,
+        p.datagrams,
+        p.unmatched,
+        p.bad_frames,
+        p.to_sink,
+        p.ring_drops,
+        packet_->ring_stats().tx_frames);
+    publish_status();
+    packet_->close();
+  }
   if (xdp_) {
     const int stats_rc = xdp_->refresh_stats();
     const net::XdpStats& x = xdp_->stats();
@@ -413,6 +566,13 @@ void NasdaqItchVenue::disconnect() {
         fallback,
         stats_rc < 0 ? "; statistics incomplete" : "");
     publish_status();  // the final XDP counters, before close() clears them
+    if (user_tcp_ != nullptr)
+      FASTMM_LOG_INFO("{}: af_xdp: {} frames to user_tcp, {} sent, {} TX drops, {} kicks",
+                      cfg_.name,
+                      x.to_sink,
+                      x.tx_frames,
+                      x.tx_drops,
+                      x.tx_kicks);
     xdp_->close();
   }
   if (dpdk_) {
@@ -420,7 +580,7 @@ void NasdaqItchVenue::disconnect() {
     const net::DpdkStats& d = dpdk_->stats();
     FASTMM_LOG_INFO(
         "{}: dpdk: {} packets, {} missed, {} errors, {} no-mbuf, {} bad frames, {} other, {} "
-        "unmatched, {} to / {} from the kernel, {} ARP replies, {} TX drops",
+        "unmatched, {} to user_tcp, {} to / {} from the kernel, {} sent, {} TX drops",
         cfg_.name,
         d.ipackets,
         d.imissed,
@@ -429,9 +589,10 @@ void NasdaqItchVenue::disconnect() {
         d.bad_frames,
         d.other,
         d.unmatched,
+        d.to_sink,
         d.to_kernel,
         d.from_kernel,
-        d.arp_replies,
+        d.tx_frames,
         d.tx_drops);
     dpdk_->close();
   }
@@ -450,6 +611,9 @@ void NasdaqItchVenue::drain_sources() noexcept {
   };
   if (kernel_) {
     while (kernel_->poll(handler) != 0) {
+    }
+  } else if (packet_) {
+    while (packet_->poll(handler) != 0) {
     }
   } else if (xdp_) {
     while (xdp_->poll(handler) != 0) {
@@ -742,6 +906,7 @@ void NasdaqItchVenue::on_snapshot_end(std::uint64_t) noexcept {
 void NasdaqItchVenue::poll() noexcept {
   if (!connected_) return;
   if (cfg_.busy_poll) drain_sources();
+  if (user_tcp_ != nullptr) user_tcp_->poll();
   const std::int64_t now = now_ns();
   if (now < next_service_ns_) return;
   next_service_ns_ = now + kServiceIntervalNs;
@@ -784,8 +949,9 @@ void NasdaqItchVenue::service(std::int64_t now) noexcept {
     roll_midnight();
     publish_status();
   }
-  if ((xdp_ || dpdk_) && now >= next_xdp_stats_ns_) {
+  if ((xdp_ || dpdk_ || packet_) && now >= next_xdp_stats_ns_) {
     next_xdp_stats_ns_ = now + kXdpStatsNs;
+    if (packet_) packet_->refresh_stats();
     if (xdp_) static_cast<void>(xdp_->refresh_stats());
     if (dpdk_) static_cast<void>(dpdk_->refresh_stats());
   }
@@ -915,7 +1081,7 @@ bool NasdaqItchVenue::cancel_all() {
 // All orders the ring holds go out in one write (SoupBinTCP header and OUCH message of each).
 template <class Ring>
 void NasdaqItchVenue::write_orders(Ring& ring) {
-  TcpLink* const link = ouch_tcp_.get();
+  ByteLink* const link = ouch_tcp_.get();
   drain_outbound_coalesced(
       ring,
       wire_,
@@ -1082,6 +1248,10 @@ void NasdaqItchVenue::publish_status() noexcept {
     for (const net::XdpInterfaceStatus& i : xdp_->interfaces())
       f.xdp_fallback += i.fallback_packets;
   }
+  if (packet_) {
+    f.malformed = (rx_ ? rx_->stats().malformed : 0) + packet_->stats().bad_frames;
+    f.xdp_rx_dropped = packet_->stats().ring_drops;
+  }
   if (dpdk_) {
     f.malformed = (rx_ ? rx_->stats().malformed : 0) + dpdk_->stats().bad_frames;
     f.xdp_rx_dropped = dpdk_->stats().imissed + dpdk_->stats().rx_nombuf;
@@ -1158,13 +1328,15 @@ NasdaqItchVenueConfig make_nasdaq_itch_config(const VenueSection& v, bool dry_ru
     c.rx_backend = RxBackend::Kernel;
   } else if (backend == "af_xdp") {
     c.rx_backend = RxBackend::AfXdp;
+  } else if (backend == "af_packet") {
+    c.rx_backend = RxBackend::AfPacket;
   } else if (backend == "dpdk") {
     c.rx_backend = RxBackend::Dpdk;
     if (!busy_poll)
       throw bad("rx_backend",
                 "dpdk has no descriptor to wait on: needs [engine] spin_mode = \"busy\"");
   } else {
-    throw bad("rx_backend", "expected kernel, af_xdp or dpdk");
+    throw bad("rx_backend", "expected kernel, af_packet, af_xdp or dpdk");
   }
   c.dpdk_eal_args = extra("dpdk_eal_args");
   c.dpdk_port = extra("dpdk_port");
@@ -1198,8 +1370,10 @@ NasdaqItchVenueConfig make_nasdaq_itch_config(const VenueSection& v, bool dry_ru
     l.interface = extra((key + "_interface").c_str());
     if (l.interface.empty()) l.interface = interface;
     l.source = extra((key + "_source").c_str());
-    if (c.rx_backend == RxBackend::AfXdp && l.interface.empty())
-      throw bad(key + "_interface", "af_xdp needs an interface name (or interface)");
+    if ((c.rx_backend == RxBackend::AfXdp || c.rx_backend == RxBackend::AfPacket) &&
+        l.interface.empty())
+      throw bad(key + "_interface",
+                fmt::format("{} needs an interface name (or interface)", backend));
   }
   std::string queues;  // "0,1" or the stringified array "[0, 1]"
   for (const char ch : extra("queues")) {
@@ -1281,12 +1455,26 @@ NasdaqItchVenueConfig make_nasdaq_itch_config(const VenueSection& v, bool dry_ru
   if (const std::string p = extra("ouch_password"); !p.empty()) c.ouch_password = p;
   if (c.ouch_username.size() > 6) throw bad("ouch_username", "at most 6 characters");
   if (c.ouch_password.size() > 10) throw bad("ouch_password", "at most 10 characters");
-  // Kernel TCP is the only transport; the user-space one was removed (CHANGELOG).
-  if (const std::string t = extra("order_transport"); !t.empty() && t != "kernel")
-    throw bad("order_transport",
-              fmt::format("'{}' is not supported; valid: kernel (the user-space TCP transport was "
-                          "removed; see docs/how-to/operations/low-latency-tcp.md)",
-                          t));
+  const std::string transport = extra("order_transport");
+  if (transport.empty() || transport == "kernel") {
+    c.order_transport = OrderTransport::Kernel;
+  } else if (transport == "user_tcp") {
+    c.order_transport = OrderTransport::UserTcp;
+    c.user_tcp_interface = extra("user_tcp_interface");
+    if (c.user_tcp_interface.empty()) c.user_tcp_interface = interface;
+    if (c.user_tcp_interface.empty() && c.rx_backend != RxBackend::Dpdk)
+      throw bad("user_tcp_interface", "user_tcp needs an interface name (or interface)");
+    c.user_tcp_port = static_cast<std::uint16_t>(extra_u64("user_tcp_port", 0, 0, 65535));
+    c.user_tcp_ip = extra("user_tcp_ip");
+    std::uint32_t probe_ip = 0;
+    if (!net::parse_ipv4(c.user_tcp_ip, probe_ip))
+      throw bad("user_tcp_ip", "user_tcp needs its own IPv4 address");
+    c.user_tcp_gateway = extra("user_tcp_gateway");
+    if (!c.user_tcp_gateway.empty() && !net::parse_ipv4(c.user_tcp_gateway, probe_ip))
+      throw bad("user_tcp_gateway", "expected an IPv4 address");
+  } else {
+    throw bad("order_transport", "expected kernel or user_tcp");
+  }
   if (dry_run) c.order_entry = OrderEntry::None;
   return c;
 }

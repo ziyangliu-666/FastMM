@@ -12,12 +12,14 @@ constexpr VenueKeySpec kNasdaqItchKeys[] = {
     {"rx_backend",
      KeyType::String,
      false,
-     "multicast receive, kernel (UDP sockets) | af_xdp (needs CAP_NET_ADMIN, CAP_NET_RAW, CAP_BPF, "
-     "CAP_IPC_LOCK) | dpdk (a -DFASTMM_WITH_DPDK=ON build, spin_mode = \"busy\") (default kernel)"},
+     "multicast receive, kernel (UDP sockets) | af_packet (a mapped AF_PACKET ring, CAP_NET_RAW) "
+     "| af_xdp (needs CAP_NET_ADMIN, CAP_NET_RAW, CAP_BPF, CAP_IPC_LOCK) | dpdk (a "
+     "-DFASTMM_WITH_DPDK=ON build, spin_mode = \"busy\") (default kernel)"},
     {"interface",
      KeyType::String,
      false,
-     "interface of both lines, name or IPv4 address; af_xdp needs a name (default: routing table)"},
+     "interface of both lines, name or IPv4 address; af_xdp and af_packet need a name (default: "
+     "routing table)"},
     {"line_a",
      KeyType::String,
      false,
@@ -141,7 +143,23 @@ constexpr VenueKeySpec kNasdaqItchKeys[] = {
     {"order_transport",
      KeyType::String,
      false,
-     "sim_ouch: kernel (TCP socket, TCP_NODELAY; the only value) (default kernel)"},
+     "sim_ouch: kernel (TCP socket) | user_tcp (user-space TCP over the rx_backend's device: "
+     "AF_PACKET ring, XDP socket or DPDK port; needs user_tcp_ip) (default kernel)"},
+    {"user_tcp_ip",
+     KeyType::String,
+     false,
+     "user_tcp: the connection's own IPv4 address on the interface's subnet, not assigned to any "
+     "kernel interface (af_xdp, dpdk: or the host's own with user_tcp_port; kernel, af_packet: "
+     "never the host's own)"},
+    {"user_tcp_port",
+     KeyType::Int,
+     false,
+     "user_tcp: fixed local TCP port; 0 = random per connection (default 0)"},
+    {"user_tcp_interface", KeyType::String, false, "user_tcp: netdev (default: interface)"},
+    {"user_tcp_gateway",
+     KeyType::String,
+     false,
+     "user_tcp: next hop IPv4 address when the OUCH server is not on-link"},
     {"ouch_username",
      KeyType::String,
      false,

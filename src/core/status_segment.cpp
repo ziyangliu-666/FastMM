@@ -936,6 +936,7 @@ void append_venues(std::string& out, const StatusSnapshot& s, bool color) {
     const std::string_view fstate = feed_state_name(f.state);
     const std::string rx = f.backend == 1   ? fmt::format("af_xdp/{}", xdp_mode_name(f.xdp_mode))
                            : f.backend == 2 ? std::string("dpdk")
+                           : f.backend == 3 ? std::string("af_packet")
                                             : std::string("kernel");
     const std::int64_t skew = std::max(f.line_skew_max_ns[0], f.line_skew_max_ns[1]);
     fmt::format_to(std::back_inserter(out),
@@ -1600,6 +1601,7 @@ void json_venues(std::string& out, const StatusSnapshot& s) {
                    feed_state_name(f.state),
                    f.backend == 1   ? "af_xdp"
                    : f.backend == 2 ? "dpdk"
+                   : f.backend == 3 ? "af_packet"
                                     : "kernel",
                    xdp_mode_name(f.xdp_mode),
                    f.packets,
