@@ -722,8 +722,8 @@ Line and recovery keys apply to the multicast feed; `rx_backend` selects how it 
 <!-- BEGIN config-keys venue:nasdaq_itch -->
 | Key | Type | Required | Meaning |
 |---|---|---|---|
-| `rx_backend` | string |  | multicast receive, kernel (UDP sockets) \| af_xdp (needs CAP_NET_ADMIN, CAP_NET_RAW, CAP_BPF, CAP_IPC_LOCK) \| dpdk (a -DFASTMM_WITH_DPDK=ON build, spin_mode = "busy") (default kernel) |
-| `interface` | string |  | interface of both lines, name or IPv4 address; af_xdp needs a name (default: routing table) |
+| `rx_backend` | string |  | multicast receive, kernel (UDP sockets) \| af_packet (a mapped AF_PACKET ring, CAP_NET_RAW) \| af_xdp (needs CAP_NET_ADMIN, CAP_NET_RAW, CAP_BPF, CAP_IPC_LOCK) \| dpdk (a -DFASTMM_WITH_DPDK=ON build, spin_mode = "busy") (default kernel) |
+| `interface` | string |  | interface of both lines, name or IPv4 address; af_xdp and af_packet need a name (default: routing table) |
 | `line_a` | string |  | line A, "<multicast group or local unicast address>:<port>" (required) |
 | `line_b` | string |  | line B, "<multicast group or local unicast address>:<port>"; absent = one line |
 | `line_a_interface` | string |  | interface of line A, overrides interface |
@@ -756,7 +756,11 @@ Line and recovery keys apply to the multicast feed; `rx_backend` selects how it 
 | `hw_clock` | string |  | none \| phc_synced: use the NIC timestamp as recv_ts (only when the PHC is synchronised to CLOCK_REALTIME) (default none) |
 | `order_entry` | string |  | none (every order is rejected) \| sim_ouch (OUCH 5.0 to fastmm-sim-itch) (default none) |
 | `ouch_url` | string |  | sim_ouch: OUCH 5.0 server, "<IPv4 address>:<port>" |
-| `order_transport` | string |  | sim_ouch: kernel (TCP socket, TCP_NODELAY; the only value) (default kernel) |
+| `order_transport` | string |  | sim_ouch: kernel (TCP socket) \| user_tcp (user-space TCP over the rx_backend's device: AF_PACKET ring, XDP socket or DPDK port; needs user_tcp_ip) (default kernel) |
+| `user_tcp_ip` | string |  | user_tcp: the connection's own IPv4 address on the interface's subnet, not assigned to any kernel interface (af_xdp, dpdk: or the host's own with user_tcp_port; kernel, af_packet: never the host's own) |
+| `user_tcp_port` | integer |  | user_tcp: fixed local TCP port; 0 = random per connection (default 0) |
+| `user_tcp_interface` | string |  | user_tcp: netdev (default: interface) |
+| `user_tcp_gateway` | string |  | user_tcp: next hop IPv4 address when the OUCH server is not on-link |
 | `ouch_username` | string |  | sim_ouch: login, at most 6 characters (default fmouch, the simulator's) |
 | `ouch_password` | string |  | sim_ouch: password, at most 10 characters (default ouch) |
 <!-- END config-keys -->

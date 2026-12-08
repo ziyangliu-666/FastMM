@@ -61,6 +61,8 @@
 
 # Venue connectors (bench/bench_json.cpp, bench/bench_order_encoders.cpp).
 "BM_Json_BinanceDepth20" = 750
+"BM_Json_BinanceBookTicker" = 80        # 65 ns (release, 2026-12-09): the shaped path, not simdjson
+"BM_Json_BinanceUsdmBookTicker" = 110   # 92 ns (release, 2026-12-09): the shaped path
 "BM_Json_BybitOrderbook20" = 795          # 10 bids + 10 asks delta
 "BM_Json_BybitTrade" = 180
 "BM_Json_DeribitBookChange" = 755         # 7 bids + 3 asks, exponent amounts

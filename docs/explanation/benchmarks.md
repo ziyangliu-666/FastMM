@@ -42,6 +42,44 @@ Time per operation.
 Range over 3 runs.
 <!-- END bench-e2e -->
 
+## Run to completion
+
+The same benchmark on another machine (AMD Ryzen 7 7800X3D under WSL2, Linux 6.6, gcc 13.3, preset `release`), with the [run-to-completion path](../how-to/operations/low-latency-tcp.md#4-run-to-completion) beside the default. Simulator, engine and network thread on CPUs 2, 4 and 6; three interleaved runs of 30 s each, 2026-12-09. The figures are higher than above because a veth under WSL2 is slower; compare the rows with each other.
+
+| Build and path | Wire to wire p50 | p99 | Kernel receive to T0 p50 |
+|---|---:|---:|---:|
+| main (971f2207): kernel sockets, two threads | 22.5 µs | 38.9 to 114.7 µs | 3.1 µs |
+| this version: kernel sockets, two threads | 22.5 to 23.6 µs | 38.9 to 77.8 µs | 3.1 µs |
+| kernel sockets, one thread | 21.5 µs | 32.8 to 45.1 µs | 2.9 µs |
+| `af_packet` ring, kernel TCP, two threads | 20.5 µs | 36.8 to 45.1 µs | 0.2 µs |
+| `af_packet` ring and `user_tcp`, one thread | 18.4 to 19.5 µs | 36.9 to 49.2 µs | 0.2 µs |
+
+Range over 3 runs; the histogram's buckets are about 1 µs wide at 20 µs. On a veth the frame written to the ring is delivered to the simulator's TCP inside that write, so most of the remaining time is the simulator's side; AF_XDP and DPDK, which this machine cannot run, save more on a real NIC.
+
+## Cold caches
+
+`BM_TickToOrder_Sim` repeats one event on a core that does nothing else, so its code and data stay in L1 and its branches are predicted. A live event finds the core after other work. `BM_TickToOrder_SimCold/<KiB>` writes a buffer of that size and runs 4096 indirect calls through 512 targets before each timed event. Same machine and build as above, CPU 4, two runs.
+
+| Before each event | p50 | p99 | p99.9 |
+|---|---:|---:|---:|
+| nothing (`BM_TickToOrder_Sim`) | 151 ns | 215 to 223 ns | 447 ns |
+| 64 KiB written: L1 cleared, predictors trained elsewhere | 231 to 255 ns | 927 to 959 ns | 2.8 to 2.9 µs |
+| 2 MiB written: L2 cleared | 351 ns | 1.3 µs | 4.0 to 4.6 µs |
+| 256 MiB written: L3 cleared | 4.0 µs | 7.4 to 8.2 µs | 15 to 48 µs |
+
+A tick after the last-level cache was flushed costs 26 times the warm one: the instrument's book, the strategy's state and the engine's code come back from memory. Keeping the engine's core busy with the engine (`spin_mode = "busy"`, an isolated core, no other work on it) is worth more than any saving inside the tick.
+
+## Shaped decoding
+
+The Binance bookTicker comes in one layout. The Spot and USDⓈ-M parsers read a frame in that layout from the positions of its quotes and convert each price in one SSE4.1 register; any other frame goes to simdjson as before. Same machine, `release` build, CPU 4:
+
+| Message | simdjson | Shaped | Benchmark |
+|---|---:|---:|---|
+| Spot bookTicker | 115 ns | 65 ns | `BM_Json_BinanceBookTicker` |
+| USDⓈ-M bookTicker | 133 ns | 92 ns | `BM_Json_BinanceUsdmBookTicker` |
+
+The simdjson column of the Spot row is main's figure for the same benchmark; `BM_Json_Binance*BookTickerGeneral` time the general path in this version (122 and 133 ns). A decoder written for exactly one frame, with no member search and AVX-512, measured 26 ns; the shaped path keeps the checks that let it hand every other frame to simdjson.
+
 ## What each number times
 
 | Number | Starts | Ends |

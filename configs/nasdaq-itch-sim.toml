@@ -28,7 +28,7 @@ supports_replace = true
 # --8<-- [start:venue]
 [venues.itch]
 kind = "nasdaq_itch"
-rx_backend = "kernel"        # kernel | af_xdp (needs capabilities, docs/how-to/operations/multicast-feeds.md)
+rx_backend = "kernel"        # kernel | af_packet | af_xdp | dpdk (docs/how-to/operations/multicast-feeds.md)
 interface = "lo"             # both lines; line_a_interface / line_b_interface override
 line_a = "239.192.0.1:31001"
 line_b = "239.192.0.2:31002"

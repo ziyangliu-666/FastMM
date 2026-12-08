@@ -116,8 +116,15 @@ All notable changes are recorded here (Keep a Changelog format).
 - python: `fastmm.InputWriter` and `fastmm.OutputReader` write and read stream records with the schema's fields.
 - apps: `fastmm-top` shows an instrument held by a stale input as `input_stale`.
 - tools: `journal_dump.py` prints `Input` and `Output` records.
+- venues: `nasdaq_itch` `rx_backend = "af_packet"` reads the ITCH lines from a mapped `AF_PACKET` ring with `CAP_NET_RAW`.
+- venues: `nasdaq_itch` `order_transport = "user_tcp"` sends OUCH over a user-space TCP on the feed's device (AF_PACKET ring, XDP socket or DPDK port).
+- venues: `nasdaq_itch` with `user_tcp` and `[engine] threading = "single"` goes from datagram to order frame on one thread.
+- scripts: `bench-e2e.sh --backend af_packet` and `--order-transport user_tcp`.
+- bench: `BM_TickToOrder_SimCold/<KiB>` times tick to order after the core's caches and branch predictors were cleared.
+- bench: `bench_json` times the USDⓈ-M bookTicker and the general path of both bookTickers.
 
 ### Changed
+- venues: the Binance Spot and USDⓈ-M parsers decode a bookTicker in Binance's own layout without simdjson, 115 to 65 ns and 133 to 92 ns.
 - core: `[[windows]]` and `[engine] base_flows` are engine services (`core/service.hpp`) that reach the engine through `Engine::Kernel`.
 - core: a permit that blocks quoting is reported before the engine's other obstacles, the tightest first: a venue kill before a reconciliation.
 - live: `fastmm-gateway` logs each venue's final line as `fastmm-live` does, books and resyncs included, and skips a `public_only` venue's cancel-all.

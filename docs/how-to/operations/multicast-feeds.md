@@ -8,7 +8,7 @@ A `nasdaq_itch` venue receives TotalView-ITCH 5.0 over MoldUDP64 multicast on tw
 ```toml
 [venues.itch]
 kind = "nasdaq_itch"
-rx_backend = "kernel"        # kernel | af_xdp (needs capabilities, docs/how-to/operations/multicast-feeds.md)
+rx_backend = "kernel"        # kernel | af_packet | af_xdp | dpdk (docs/how-to/operations/multicast-feeds.md)
 interface = "lo"             # both lines; line_a_interface / line_b_interface override
 line_a = "239.192.0.1:31001"
 line_b = "239.192.0.2:31002"
@@ -45,15 +45,26 @@ line_a = "10.0.0.2:31001"   # a local unicast address: bound, not joined
 line_b = "10.0.0.2:31002"
 ```
 
-All three backends take unicast lines and match them by address and port.
+All four backends take unicast lines and match them by address and port.
 
 ## 2. Choose the receive backend
 
 | `rx_backend` | Needs | Receive path |
 |---|---|---|
 | `kernel` | nothing | one UDP socket per line, `recvmmsg`, kernel receive timestamps |
+| `af_packet` | `CAP_NET_RAW`; one interface name for both lines | a mapped `AF_PACKET` ring filled at the device tap, before the kernel's IP and UDP layers; no system call per datagram |
 | `af_xdp` | Linux 5.11; `CAP_NET_ADMIN`, `CAP_NET_RAW`, `CAP_BPF`, `CAP_IPC_LOCK`; an interface name per line | an XDP program redirects the lines' datagrams to AF_XDP sockets; other traffic goes to the kernel |
 | `dpdk` | a `-DFASTMM_WITH_DPDK=ON` build, `spin_mode = "busy"` | `rte_eth_rx_burst` on one DPDK port; the kernel's traffic through an exception tap ([DPDK](#dpdk)) |
+
+### AF_PACKET
+
+The ring holds a copy of every frame the device receives that a socket filter lets through: the lines' UDP datagrams, ARP, and TCP to `user_tcp_ip` when `order_transport = "user_tcp"` uses the same ring. The kernel still receives the frames too, so the multicast groups are joined through ordinary sockets that drop what they read. It works on any interface, a veth included, and needs only `CAP_NET_RAW`:
+
+```bash
+sudo setcap cap_net_raw+ep build/release/bin/fastmm-live
+```
+
+The network thread reads the ring without a system call. Frames the ring had no room for are counted as `ring_dropped` on the feed's line of the status text (`xdp_rx_dropped` in the JSON). With `[engine] threading = "single"` and `order_transport = "user_tcp"` the engine thread reads the datagram, runs the strategy and writes the order's frame back to the ring: [Low-latency TCP](low-latency-tcp.md#4-run-to-completion).
 
 ### AF_XDP
 

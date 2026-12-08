@@ -1,6 +1,6 @@
 # Low-latency TCP
 
-Order entry runs on the kernel TCP stack: the OUCH connection of `nasdaq_itch` and the WebSocket and REST connections of the crypto venues. Every one of them sets `TCP_NODELAY`, and `nasdaq_itch` writes all the orders of one drain of the order ring with a single `write`. Three steps make that path faster without changing FastMM: no interrupt coalescing on the NIC, busy polling in the kernel, and a kernel-bypass stack loaded with `LD_PRELOAD`.
+Order entry runs on the kernel TCP stack by default: the OUCH connection of `nasdaq_itch` and the WebSocket and REST connections of the crypto venues. Every one of them sets `TCP_NODELAY`, and `nasdaq_itch` writes all the orders of one drain of the order ring with a single `write`. Three steps make that path faster without changing FastMM: no interrupt coalescing on the NIC, busy polling in the kernel, and a kernel-bypass stack loaded with `LD_PRELOAD`. The fourth, for `nasdaq_itch`, takes the kernel out of both directions: the feed read from a ring, OUCH sent from a TCP that FastMM runs itself, and one thread doing all of it.
 
 ## 1. Receive interrupts
 
@@ -40,3 +40,34 @@ Both stacks intercept the socket calls through `LD_PRELOAD` and run TCP and UDP 
 - Check that the stack is in use: `onload_stackdump` lists the process's stacks; XLIO prints its banner on start.
 
 `bench_order_tcp` measures the kernel path over a veth pair.
+
+## 4. Run to completion
+
+`nasdaq_itch` can send OUCH over its own TCP (`order_transport = "user_tcp"`, `net::UserTcp`): it builds the segments in user space and writes them as Ethernet frames to the device the feed is read from. With `[engine] threading = "single"` the engine thread then polls the feed, runs the strategy and writes the order's frame, with no ring between threads and no system call on the way:
+
+```toml
+[engine]
+threading = "single"
+spin_mode = "busy"
+
+[venues.itch]
+kind = "nasdaq_itch"
+rx_backend = "af_packet"       # or af_xdp, dpdk
+interface = "eth1"
+order_entry = "sim_ouch"
+ouch_url = "10.0.0.6:18002"
+order_transport = "user_tcp"
+user_tcp_ip = "10.0.0.9"       # an unused address on eth1's subnet
+# user_tcp_gateway = "10.0.0.1"   when the OUCH server is not on-link
+```
+
+| `rx_backend` | Needs | Frames in and out |
+|---|---|---|
+| `af_packet` | `CAP_NET_RAW`, any interface | a mapped `AF_PACKET` ring at the device tap; the kernel sees the frames too, so `user_tcp_ip` must not be one of its addresses (it would answer the server with a reset) |
+| `af_xdp` | the capabilities of [AF_XDP](multicast-feeds.md#af_xdp) | the XDP socket's rings; the program also redirects the connection's TCP, so the host's own address works with a fixed `user_tcp_port` |
+| `dpdk` | a `-DFASTMM_WITH_DPDK=ON` build | the DPDK port; the kernel's traffic through the exception tap |
+
+The connection answers ARP for `user_tcp_ip` and finds the server's MAC address by ARP or, on `af_packet`, from the kernel's neighbour table. It is a client subset of RFC 9293: retransmission with RFC 6298 timers, fast retransmit and Reno congestion control, no window scaling, SACK, IP fragments, VLAN tags or IPv6 (`include/fastmm/net/user_tcp.hpp`). The defaults stay as they were: `rx_backend = "kernel"` and `order_transport = "kernel"`.
+
+Measured over the veth of `scripts/bench-e2e.sh` on one machine: [Benchmarks](../../explanation/benchmarks.md#run-to-completion). AF_XDP in native or zero-copy mode and DPDK need a real NIC to show what they save; on a veth both fall back to copies.
+
