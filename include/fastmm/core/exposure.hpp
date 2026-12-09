@@ -362,22 +362,16 @@ class ExposureLedger {
     return f.value < count_ ? windows_[f.value].trips : 0;
   }
 
-  // qty contracts at k (raw Ratio), in factor units (raw).
+  // qty contracts at k (raw Ratio), in factor units (raw), truncated toward zero. A loading of one
+  // (a linear contract's multiplier on its base asset, a unit factor's own instrument) is the
+  // quantity itself; any other goes out of line, so the order path that inlines this stays small.
   [[nodiscard]] static FASTMM_FORCE_INLINE std::int64_t scaled(std::int64_t k,
                                                                std::int64_t qty) noexcept {
-    // qty * k / scale, truncated toward zero, without the 128-bit division mul_div falls back to
-    // once qty * k passes int64 (a position of 92 contracts at a loading of 1): the whole contracts
-    // and the fraction apart. Exact, as both parts round the same way.
-    if (k == kFixedScale) return qty;
-    const std::int64_t whole = qty / kFixedScale;
-    const std::int64_t frac = qty % kFixedScale;
-    std::int64_t a = 0;
-    std::int64_t b = 0;
-    if (FASTMM_LIKELY(!__builtin_mul_overflow(whole, k, &a) &&
-                      !__builtin_mul_overflow(frac, k, &b)))
-      return a + b / kFixedScale;
-    return detail::mul_div<kFixedScale>(qty, k);
+    if (FASTMM_LIKELY(k == kFixedScale)) return qty;
+    return scaled_any(k, qty);
   }
+  [[nodiscard]] static FASTMM_NOINLINE std::int64_t scaled_any(std::int64_t k,
+                                                               std::int64_t qty) noexcept;
   // `x` (a double per unit, a greek) times `multiplier` as a raw Ratio, clamped.
   [[nodiscard]] static std::int64_t ratio_of(double x, Qty multiplier) noexcept;
 

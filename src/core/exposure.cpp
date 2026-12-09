@@ -406,6 +406,19 @@ void ExposureLedger::recount_unknown(InstrumentId id) noexcept {
   u = static_cast<std::uint8_t>(want ? (u | kCounted) : (u & ~kCounted));
 }
 
+std::int64_t ExposureLedger::scaled_any(std::int64_t k, std::int64_t qty) noexcept {
+  // qty * k / scale without the 128-bit division mul_div falls back to once qty * k passes int64
+  // (a position of 92 contracts at a loading of 1): the whole contracts and the fraction apart.
+  // Exact, as both parts round the same way.
+  const std::int64_t whole = qty / kFixedScale;
+  const std::int64_t frac = qty % kFixedScale;
+  std::int64_t a = 0;
+  std::int64_t b = 0;
+  if (FASTMM_LIKELY(!__builtin_mul_overflow(whole, k, &a) && !__builtin_mul_overflow(frac, k, &b)))
+    return a + b / kFixedScale;
+  return detail::mul_div<kFixedScale>(qty, k);
+}
+
 std::int64_t ExposureLedger::room(InstrumentId id, Side side) const noexcept {
   constexpr std::int64_t kAll = std::numeric_limits<std::int64_t>::max();
   if (id.value >= rows_.size()) return kAll;
