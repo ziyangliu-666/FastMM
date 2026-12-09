@@ -154,7 +154,7 @@ struct Peer {
       t[22] = static_cast<std::uint8_t>(mss >> 8U);
       t[23] = static_cast<std::uint8_t>(mss);
     }
-    std::memcpy(t + thl, data.data(), data.size());
+    if (!data.empty()) std::memcpy(t + thl, data.data(), data.size());
     const std::size_t tl = thl + data.size();
     const std::uint64_t ps = csum_add(0, ipp + 12, 8) + 6U + tl;
     std::uint16_t c = static_cast<std::uint16_t>(~csum_fold(csum_add(ps, t, tl)));

@@ -54,9 +54,11 @@ struct VenueSlot {
   // With hook_ctx: true when the hook would find work (the recheck before the thread blocks).
   using Pending = bool (*)(void* ctx) noexcept;
 
+  // Declared before `venue` so it outlives it: a connector may still hold a descriptor in it when
+  // it is destroyed (the user-space TCP link's packet ring stays registered across reconnects).
+  std::unique_ptr<net::Reactor> reactor;
   std::unique_ptr<venues::Venue> venue;
   PaperVenue* paper = nullptr;  // `venue` when a dry run trades on paper (make_venue_slots)
-  std::unique_ptr<net::Reactor> reactor;
   std::unique_ptr<MsgRing> md_ring;
   std::unique_ptr<MsgRing> order_ring;
   std::unique_ptr<MsgRing> outbound;
