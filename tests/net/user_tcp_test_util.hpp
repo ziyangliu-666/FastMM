@@ -66,7 +66,7 @@ inline TcpFrame parse(std::span<const std::byte> frame) {
   const auto* f = reinterpret_cast<const std::uint8_t*>(frame.data());
   REQUIRE(frame.size() >= 14);
   std::memcpy(r.dst_mac, f, 6);
-  const unsigned type = f[12] << 8U | f[13];
+  const unsigned type = static_cast<unsigned>(f[12] << 8U | f[13]);
   if (type == 0x0806) {
     r.arp = true;
     r.arp_op = static_cast<std::uint16_t>(f[20] << 8U | f[21]);
