@@ -1366,6 +1366,7 @@ void LighterVenue::cancel_all_async() {
   if (info.empty()) return;
   std::weak_ptr<int> alive = alive_;
   // The reply is a transaction hash: the snapshot after it ends the orders.
+  reconcile_.cancel_all_sent();  // first: a reply can come before request() returns
   const bool queued = rest_->request(
       "POST",
       "/api/v1/sendTx",
@@ -1379,7 +1380,7 @@ void LighterVenue::cancel_all_async() {
           FASTMM_LOG_ERROR("{}: cancel-all failed: {}", cfg_.name, r.body.substr(0, 160));
       },
       RestLane::Orders);
-  if (queued) reconcile_.cancel_all_sent();
+  if (!queued) reconcile_.cancel_all_answered();
 }
 
 bool LighterVenue::cancel_all() {

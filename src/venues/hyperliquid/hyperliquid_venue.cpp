@@ -1471,6 +1471,7 @@ void HyperliquidVenue::cancel_all_async() {
   if (rest_ == nullptr || !signer_.usable()) return;
   // Every request of the cancel-all is counted; the snapshot after the last ends the orders.
   for (const std::string& dex : dexes_) {
+    reconcile_.cancel_all_sent();  // first: a reply can come before request() returns
     const bool queued = info(
         info_body("frontendOpenOrders", cfg_.account_address, dex),
         [this](bool ok, std::string_view body) {
@@ -1496,6 +1497,7 @@ void HyperliquidVenue::cancel_all_async() {
             if (n == 0) continue;
             payload.resize(n);
             std::weak_ptr<int> alive = alive_;
+            reconcile_.cancel_all_sent();  // first: a reply can come before request() returns
             const bool sent = rest_->request(
                 "POST",
                 "/exchange",
@@ -1505,11 +1507,11 @@ void HyperliquidVenue::cancel_all_async() {
                   if (!alive.expired()) reconcile_.cancel_all_answered();
                 },
                 RestLane::Orders);
-            if (sent) reconcile_.cancel_all_sent();
+            if (!sent) reconcile_.cancel_all_answered();
           }
         },
         RestLane::Orders);
-    if (queued) reconcile_.cancel_all_sent();
+    if (!queued) reconcile_.cancel_all_answered();
   }
 }
 

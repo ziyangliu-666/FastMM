@@ -156,7 +156,9 @@ class ReconcileDriver {
   // went, the open orders are read again (request()): an order the venue took out then ends in the
   // engine at once, not at the next reconnect, and the engine stops working around it (self-trade
   // checks, quote slots). A connector whose reply names the orders emits their cancel acks itself
-  // as each reply comes; the snapshot is then what covers the orders no reply named.
+  // as each reply comes; the snapshot is then what covers the orders no reply named. Count a
+  // request before handing it over, and answer it at once if it was not queued: a write that fails
+  // at once calls back before request() returns.
   void cancel_all_sent(std::uint32_t n = 1) noexcept { cancel_all_left_ += n; }
   void cancel_all_answered();
   [[nodiscard]] std::uint32_t cancel_all_outstanding() const noexcept { return cancel_all_left_; }

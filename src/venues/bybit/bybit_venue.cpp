@@ -1657,6 +1657,7 @@ void BybitVenue::cancel_all_async() {
     const std::string headers = encoder_->rest_headers(rr, venue_time_ms());
     std::weak_ptr<int> alive = alive_;
     // Then the snapshot after the last reply ends what the cancel took out (ReconcileDriver).
+    reconcile_.cancel_all_sent();  // first: a reply can come before request() returns
     const bool queued = rest_->request(
         "POST",
         rr.target(),
@@ -1681,7 +1682,7 @@ void BybitVenue::cancel_all_async() {
           }
         },
         RestLane::Orders);
-    if (queued) reconcile_.cancel_all_sent();
+    if (!queued) reconcile_.cancel_all_answered();
   }
 }
 

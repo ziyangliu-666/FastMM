@@ -514,3 +514,31 @@ TEST_CASE("reconcile_driver: request_balances runs the leg alone, at most once a
   r.driver.balances_fetched(open_gen, true, 3);
   CHECK(r.balances().size() == before);
 }
+
+TEST_CASE("reconcile_driver: a cancel-all reads the open orders after its last reply") {
+  Rig r;
+  // Two requests out; the snapshot waits for both.
+  r.driver.cancel_all_sent();
+  r.driver.cancel_all_sent();
+  r.driver.cancel_all_answered();
+  CHECK(r.hooks.fetches == 0);
+  r.driver.cancel_all_answered();
+  CHECK(r.hooks.fetches == 1);
+  CHECK(r.driver.cancel_all_outstanding() == 0);
+  r.answer();
+
+  // A request whose reply comes before request() returns (a write that fails at once): the
+  // connector counts it first, so the count is back to zero and the next cancel-all still ends in
+  // a snapshot.
+  r.driver.cancel_all_sent();
+  r.driver.cancel_all_answered();  // the synchronous failure
+  CHECK(r.driver.cancel_all_outstanding() == 0);
+  CHECK(r.hooks.fetches == 2);
+  r.answer();
+  r.driver.cancel_all_sent();
+  r.driver.cancel_all_answered();
+  CHECK(r.hooks.fetches == 3);
+  // An answer nobody counted does not go below zero.
+  r.driver.cancel_all_answered();
+  CHECK(r.driver.cancel_all_outstanding() == 0);
+}

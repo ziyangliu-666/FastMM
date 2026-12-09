@@ -2500,6 +2500,7 @@ void BinanceUsdmVenue::cancel_all_async() {
     const auto target = signed_target(rr);  // made when sent
     std::weak_ptr<int> alive = alive_;
     // The reply names no order ({"code":200,"msg":...}): the snapshot after the last one does.
+    reconcile_.cancel_all_sent();  // first: a reply can come before request() returns
     const bool queued = rest_->request(
         "DELETE",
         target,
@@ -2521,7 +2522,7 @@ void BinanceUsdmVenue::cancel_all_async() {
           }
         },
         RestLane::Orders);
-    if (queued) reconcile_.cancel_all_sent();
+    if (!queued) reconcile_.cancel_all_answered();
   }
 }
 

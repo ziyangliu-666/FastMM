@@ -1611,6 +1611,7 @@ void DeribitVenue::cancel_all_async() {
   for (InstrumentId id : subscribed_) {
     const std::string symbol(symbols_->venue_symbol(id));
     std::weak_ptr<int> alive = alive_;
+    reconcile_.cancel_all_sent();  // first: a reply can come before request() returns
     const bool queued = rest_->request(
         "GET",
         DeribitOrderEncoder::rest_cancel_all_target(symbol),
@@ -1634,9 +1635,8 @@ void DeribitVenue::cancel_all_async() {
           }
         },
         RestLane::Orders);
-    if (queued) {
-      reconcile_.cancel_all_sent();
-    } else {
+    if (!queued) {
+      reconcile_.cancel_all_answered();
       FASTMM_LOG_ERROR("{}: could not queue cancel_all_by_instrument {}", cfg_.name, symbol);
     }
   }
