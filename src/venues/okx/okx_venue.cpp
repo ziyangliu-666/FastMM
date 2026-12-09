@@ -1761,15 +1761,16 @@ void OkxVenue::cancel_pending_async(const std::string& after, std::size_t pages)
   std::weak_ptr<int> alive = alive_;
   const std::uint64_t gen = generation_;
   // Every request of the cancel-all is counted; the snapshot after the last ends the orders.
-  reconcile_.cancel_all_sent();  // first: a reply can come before request() returns
+  // Counted first: a reply can come before request() returns.
+  const CancelAllTicket ticket = reconcile_.cancel_all_sent();
   const bool queued = rest_->request(
       "GET",
       rr.path,
       rest_headers(rr),
       {},
-      [this, alive, gen, pages](const net::HttpResponse& r) {
+      [this, alive, gen, pages, ticket](const net::HttpResponse& r) {
         if (alive.expired()) return;
-        const CancelAllAnswer answer(reconcile_);
+        const CancelAllAnswer answer(reconcile_, ticket);
         if (gen != generation_) return;
         ++stats_.rest_requests;
         std::vector<PendingOrder> rows;
@@ -1785,15 +1786,16 @@ void OkxVenue::cancel_pending_async(const std::string& after, std::size_t pages)
           RestRequest cr;
           if (batch.empty() || !OkxOrderEncoder::encode_rest_cancel_batch(batch, cr)) return;
           batch.clear();
-          reconcile_.cancel_all_sent();  // first: a reply can come before request() returns
+          // Counted first: a reply can come before request() returns.
+          const CancelAllTicket ticket2 = reconcile_.cancel_all_sent();
           const bool sent = rest_->request(
               "POST",
               cr.path,
               rest_headers(cr),
               cr.body,
-              [this, alive](const net::HttpResponse& cr2) {
+              [this, alive, ticket2](const net::HttpResponse& cr2) {
                 if (alive.expired()) return;
-                const CancelAllAnswer answer2(reconcile_);
+                const CancelAllAnswer answer2(reconcile_, ticket2);
                 if (cr2.error == net::NetError::Canceled) return;
                 ++stats_.rest_requests;
                 std::vector<std::string> failed;
@@ -1808,7 +1810,7 @@ void OkxVenue::cancel_pending_async(const std::string& after, std::size_t pages)
                 }
               },
               RestLane::Orders);
-          if (!sent) reconcile_.cancel_all_answered();
+          if (!sent) reconcile_.cancel_all_answered(ticket2);
         };
         for (const PendingOrder& o : rows) {
           if (!subscribed_instrument(o.inst_id).valid()) continue;
@@ -1820,7 +1822,7 @@ void OkxVenue::cancel_pending_async(const std::string& after, std::size_t pages)
           cancel_pending_async(rows.back().ord_id, pages + 1);
       },
       RestLane::Orders);
-  if (!queued) reconcile_.cancel_all_answered();
+  if (!queued) reconcile_.cancel_all_answered(ticket);
 }
 
 bool OkxVenue::cancel_all() {

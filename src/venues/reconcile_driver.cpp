@@ -50,6 +50,7 @@ void ReconcileDriver::close() noexcept {
   retry_want_ = Want::None;
   retry_at_ns_ = 0;
   cancel_all_left_ = 0;
+  ++cancel_all_epoch_;  // a reply to a cancel-all from before is not this cycle's
   orders_.clear();
   positions_.clear();
   ++bal_generation_;
@@ -63,8 +64,8 @@ void ReconcileDriver::request() {
   want(Want::Full);
 }
 
-void ReconcileDriver::cancel_all_answered() {
-  if (cancel_all_left_ == 0) return;
+void ReconcileDriver::cancel_all_answered(CancelAllTicket t) {
+  if (t.epoch != cancel_all_epoch_ || cancel_all_left_ == 0) return;
   if (--cancel_all_left_ == 0) request();
 }
 

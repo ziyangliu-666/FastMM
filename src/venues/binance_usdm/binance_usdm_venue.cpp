@@ -2500,15 +2500,16 @@ void BinanceUsdmVenue::cancel_all_async() {
     const auto target = signed_target(rr);  // made when sent
     std::weak_ptr<int> alive = alive_;
     // The reply names no order ({"code":200,"msg":...}): the snapshot after the last one does.
-    reconcile_.cancel_all_sent();  // first: a reply can come before request() returns
+    // Counted first: a reply can come before request() returns.
+    const CancelAllTicket ticket = reconcile_.cancel_all_sent();
     const bool queued = rest_->request(
         "DELETE",
         target,
         api_headers(),
         {},
-        [this, alive, id](const net::HttpResponse& r) {
+        [this, alive, id, ticket](const net::HttpResponse& r) {
           if (alive.expired()) return;
-          reconcile_.cancel_all_answered();
+          reconcile_.cancel_all_answered(ticket);
           if (r.error == net::NetError::Canceled) return;
           ++stats_.rest_requests;
           note_rate_headers(r);
@@ -2522,7 +2523,7 @@ void BinanceUsdmVenue::cancel_all_async() {
           }
         },
         RestLane::Orders);
-    if (!queued) reconcile_.cancel_all_answered();
+    if (!queued) reconcile_.cancel_all_answered(ticket);
   }
 }
 

@@ -111,18 +111,26 @@ class ReconcileHooks {
 
 class ReconcileDriver;
 
+// What ReconcileDriver::cancel_all_sent() returns and its answer hands back: the driver's
+// open()/close() cycle the request was counted in. An answer from an earlier cycle (a reply that
+// comes after a reconnect) counts for nothing.
+struct CancelAllTicket {
+  std::uint64_t epoch = 0;
+};
+
 // Answers one ReconcileDriver::cancel_all_sent() request when it goes out of scope, so every way
 // out of a reply handler counts it. A handler that sends more requests of the same cancel-all
 // (read the open orders, then cancel them) counts those first, and the snapshot waits for them.
 class CancelAllAnswer {
  public:
-  explicit CancelAllAnswer(ReconcileDriver& d) noexcept : d_(d) {}
+  CancelAllAnswer(ReconcileDriver& d, CancelAllTicket t) noexcept : d_(d), t_(t) {}
   CancelAllAnswer(const CancelAllAnswer&) = delete;
   CancelAllAnswer& operator=(const CancelAllAnswer&) = delete;
   ~CancelAllAnswer();
 
  private:
   ReconcileDriver& d_;
+  CancelAllTicket t_;
 };
 
 class ReconcileDriver {
@@ -158,9 +166,13 @@ class ReconcileDriver {
   // checks, quote slots). A connector whose reply names the orders emits their cancel acks itself
   // as each reply comes; the snapshot is then what covers the orders no reply named. Count a
   // request before handing it over, and answer it at once if it was not queued: a write that fails
-  // at once calls back before request() returns.
-  void cancel_all_sent(std::uint32_t n = 1) noexcept { cancel_all_left_ += n; }
-  void cancel_all_answered();
+  // at once calls back before request() returns. The answer carries the ticket the count returned:
+  // close() starts the count again, and a reply to a request from before it is not counted.
+  [[nodiscard]] CancelAllTicket cancel_all_sent(std::uint32_t n = 1) noexcept {
+    cancel_all_left_ += n;
+    return CancelAllTicket{cancel_all_epoch_};
+  }
+  void cancel_all_answered(CancelAllTicket t);
   [[nodiscard]] std::uint32_t cancel_all_outstanding() const noexcept { return cancel_all_left_; }
   // The replay replay_executions() started or joined is over; `complete` when it covered
   // everything since its start.
@@ -231,7 +243,8 @@ class ReconcileDriver {
   Want running_ = Want::None;     // the one in progress (replay or fetch)
   Want retry_want_ = Want::None;  // what the retry asks for
   std::uint64_t generation_ = 0;
-  std::uint32_t cancel_all_left_ = 0;  // cancel_all_sent() requests not answered yet
+  std::uint32_t cancel_all_left_ = 0;   // cancel_all_sent() requests not answered yet
+  std::uint64_t cancel_all_epoch_ = 0;  // close() moves it on: older tickets are not counted
   std::int64_t fetch_started_ns_ = 0;
   std::int64_t retry_at_ns_ = 0;  // 0: none
   SentWatermark::Mark watermark_{};
@@ -255,7 +268,7 @@ class ReconcileDriver {
 };
 
 inline CancelAllAnswer::~CancelAllAnswer() {
-  d_.cancel_all_answered();
+  d_.cancel_all_answered(t_);
 }
 
 }  // namespace fastmm::venues

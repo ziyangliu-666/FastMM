@@ -1540,15 +1540,16 @@ void GateUsdtVenue::cancel_all_async() {
     const std::string headers = encoder_->rest_headers(rr, venue_time_s());
     std::weak_ptr<int> alive = alive_;
     // Then the snapshot after the last reply ends what the cancel took out (ReconcileDriver).
-    reconcile_.cancel_all_sent();  // first: a reply can come before request() returns
+    // Counted first: a reply can come before request() returns.
+    const CancelAllTicket ticket = reconcile_.cancel_all_sent();
     const bool queued = rest_->request(
         rr.method,
         rr.target(),
         headers,
         {},
-        [this, alive, id](const net::HttpResponse& r) {
+        [this, alive, id, ticket](const net::HttpResponse& r) {
           if (alive.expired()) return;
-          reconcile_.cancel_all_answered();
+          reconcile_.cancel_all_answered(ticket);
           if (r.error == net::NetError::Canceled) return;
           ++stats_.rest_requests;
           note_rate_headers(r);
@@ -1562,7 +1563,7 @@ void GateUsdtVenue::cancel_all_async() {
           }
         },
         RestLane::Orders);
-    if (!queued) reconcile_.cancel_all_answered();
+    if (!queued) reconcile_.cancel_all_answered(ticket);
   }
 }
 

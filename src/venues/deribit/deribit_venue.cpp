@@ -1611,16 +1611,17 @@ void DeribitVenue::cancel_all_async() {
   for (InstrumentId id : subscribed_) {
     const std::string symbol(symbols_->venue_symbol(id));
     std::weak_ptr<int> alive = alive_;
-    reconcile_.cancel_all_sent();  // first: a reply can come before request() returns
+    // Counted first: a reply can come before request() returns.
+    const CancelAllTicket ticket = reconcile_.cancel_all_sent();
     const bool queued = rest_->request(
         "GET",
         DeribitOrderEncoder::rest_cancel_all_target(symbol),
         auth,
         {},
-        [this, alive, symbol](const net::HttpResponse& r) {
+        [this, alive, symbol, ticket](const net::HttpResponse& r) {
           if (alive.expired()) return;
           // The reply is a count: the snapshot after the last one ends the orders.
-          reconcile_.cancel_all_answered();
+          reconcile_.cancel_all_answered(ticket);
           if (r.error == net::NetError::Canceled) return;
           ++stats_.rest_requests;
           RpcEnvelope env;
@@ -1636,7 +1637,7 @@ void DeribitVenue::cancel_all_async() {
         },
         RestLane::Orders);
     if (!queued) {
-      reconcile_.cancel_all_answered();
+      reconcile_.cancel_all_answered(ticket);
       FASTMM_LOG_ERROR("{}: could not queue cancel_all_by_instrument {}", cfg_.name, symbol);
     }
   }

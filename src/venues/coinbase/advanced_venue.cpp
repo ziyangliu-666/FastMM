@@ -1286,15 +1286,16 @@ void CoinbaseAdvancedVenue::cancel_all_async() {
   std::weak_ptr<int> alive = alive_;
   const std::uint64_t gen = generation_;
   // Every request of the cancel-all is counted; the snapshot after the last ends the orders.
-  reconcile_.cancel_all_sent();  // first: a reply can come before request() returns
+  // Counted first: a reply can come before request() returns.
+  const CancelAllTicket ticket = reconcile_.cancel_all_sent();
   const bool queued = rest_->request(
       "GET",
       target,
       rest_headers("GET", target, false),
       {},
-      [this, alive, gen](const net::HttpResponse& r) {
+      [this, alive, gen, ticket](const net::HttpResponse& r) {
         if (alive.expired()) return;
-        const CancelAllAnswer answer(reconcile_);
+        const CancelAllAnswer answer(reconcile_, ticket);
         if (gen != generation_) return;
         ++stats_.rest_requests;
         std::vector<AdvOrderRow> rows;
@@ -1314,15 +1315,16 @@ void CoinbaseAdvancedVenue::cancel_all_async() {
           const std::string body =
               AdvancedOrderEncoder::cancel_body(std::span<const std::string>(ids.data() + i, n));
           const std::string path = AdvancedOrderEncoder::cancel_path();
-          reconcile_.cancel_all_sent();  // first: a reply can come before request() returns
+          // Counted first: a reply can come before request() returns.
+          const CancelAllTicket ticket2 = reconcile_.cancel_all_sent();
           const bool sent = rest_->request(
               "POST",
               path,
               rest_headers("POST", path, true),
               body,
-              [this, alive](const net::HttpResponse& c) {
+              [this, alive, ticket2](const net::HttpResponse& c) {
                 if (alive.expired()) return;
-                const CancelAllAnswer answer2(reconcile_);
+                const CancelAllAnswer answer2(reconcile_, ticket2);
                 if (c.error == net::NetError::Canceled) return;
                 ++stats_.rest_requests;
                 if (!c.ok()) {
@@ -1332,12 +1334,12 @@ void CoinbaseAdvancedVenue::cancel_all_async() {
                 }
               },
               RestLane::Orders);
-          if (!sent) reconcile_.cancel_all_answered();
+          if (!sent) reconcile_.cancel_all_answered(ticket2);
         }
         FASTMM_LOG_INFO("{}: cancel-all: {} open orders", cfg_.name, ids.size());
       },
       RestLane::Orders);
-  if (!queued) reconcile_.cancel_all_answered();
+  if (!queued) reconcile_.cancel_all_answered(ticket);
 }
 
 bool CoinbaseAdvancedVenue::cancel_all() {

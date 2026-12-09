@@ -1366,21 +1366,22 @@ void LighterVenue::cancel_all_async() {
   if (info.empty()) return;
   std::weak_ptr<int> alive = alive_;
   // The reply is a transaction hash: the snapshot after it ends the orders.
-  reconcile_.cancel_all_sent();  // first: a reply can come before request() returns
+  // Counted first: a reply can come before request() returns.
+  const CancelAllTicket ticket = reconcile_.cancel_all_sent();
   const bool queued = rest_->request(
       "POST",
       "/api/v1/sendTx",
       kFormHeaders,
       send_tx_form(kTxCancelAll, info),
-      [this, alive](const net::HttpResponse& r) {
+      [this, alive, ticket](const net::HttpResponse& r) {
         if (alive.expired()) return;
-        reconcile_.cancel_all_answered();
+        reconcile_.cancel_all_answered(ticket);
         TxReply tr;
         if (r.error != net::NetError::None || !decode_send_tx(r.body, tr).empty() || tr.refused)
           FASTMM_LOG_ERROR("{}: cancel-all failed: {}", cfg_.name, r.body.substr(0, 160));
       },
       RestLane::Orders);
-  if (!queued) reconcile_.cancel_all_answered();
+  if (!queued) reconcile_.cancel_all_answered(ticket);
 }
 
 bool LighterVenue::cancel_all() {

@@ -518,11 +518,11 @@ TEST_CASE("reconcile_driver: request_balances runs the leg alone, at most once a
 TEST_CASE("reconcile_driver: a cancel-all reads the open orders after its last reply") {
   Rig r;
   // Two requests out; the snapshot waits for both.
-  r.driver.cancel_all_sent();
-  r.driver.cancel_all_sent();
-  r.driver.cancel_all_answered();
+  const CancelAllTicket a = r.driver.cancel_all_sent();
+  const CancelAllTicket b = r.driver.cancel_all_sent();
+  r.driver.cancel_all_answered(a);
   CHECK(r.hooks.fetches == 0);
-  r.driver.cancel_all_answered();
+  r.driver.cancel_all_answered(b);
   CHECK(r.hooks.fetches == 1);
   CHECK(r.driver.cancel_all_outstanding() == 0);
   r.answer();
@@ -530,15 +530,38 @@ TEST_CASE("reconcile_driver: a cancel-all reads the open orders after its last r
   // A request whose reply comes before request() returns (a write that fails at once): the
   // connector counts it first, so the count is back to zero and the next cancel-all still ends in
   // a snapshot.
-  r.driver.cancel_all_sent();
-  r.driver.cancel_all_answered();  // the synchronous failure
+  const CancelAllTicket c = r.driver.cancel_all_sent();
+  r.driver.cancel_all_answered(c);  // the synchronous failure
   CHECK(r.driver.cancel_all_outstanding() == 0);
   CHECK(r.hooks.fetches == 2);
   r.answer();
-  r.driver.cancel_all_sent();
-  r.driver.cancel_all_answered();
+  const CancelAllTicket d = r.driver.cancel_all_sent();
+  r.driver.cancel_all_answered(d);
   CHECK(r.hooks.fetches == 3);
   // An answer nobody counted does not go below zero.
-  r.driver.cancel_all_answered();
+  r.driver.cancel_all_answered(d);
+  CHECK(r.driver.cancel_all_outstanding() == 0);
+}
+
+TEST_CASE("reconcile_driver: a cancel-all reply from before a reconnect is not counted") {
+  Rig r;
+  // Two requests out when the connection drops; their replies come after the reopen.
+  const CancelAllTicket old1 = r.driver.cancel_all_sent();
+  const CancelAllTicket old2 = r.driver.cancel_all_sent();
+  r.driver.close();
+  CHECK(r.driver.cancel_all_outstanding() == 0);
+  r.driver.open(true);
+  // The new cycle's cancel-all: two requests.
+  const CancelAllTicket n1 = r.driver.cancel_all_sent();
+  const CancelAllTicket n2 = r.driver.cancel_all_sent();
+  r.driver.cancel_all_answered(old1);
+  r.driver.cancel_all_answered(old2);
+  // The late replies neither count down the new requests nor start the snapshot.
+  CHECK(r.driver.cancel_all_outstanding() == 2);
+  CHECK(r.hooks.fetches == 0);
+  r.driver.cancel_all_answered(n1);
+  CHECK(r.hooks.fetches == 0);
+  r.driver.cancel_all_answered(n2);
+  CHECK(r.hooks.fetches == 1);
   CHECK(r.driver.cancel_all_outstanding() == 0);
 }

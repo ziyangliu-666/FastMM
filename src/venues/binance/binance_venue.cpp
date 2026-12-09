@@ -2406,19 +2406,20 @@ void BinanceVenue::cancel_all_async() {
       continue;
     const auto target = signed_target(rr);  // made when sent
     std::weak_ptr<int> alive = alive_;
-    reconcile_.cancel_all_sent();  // first: a reply can come before request() returns
+    // Counted first: a reply can come before request() returns.
+    const CancelAllTicket ticket = reconcile_.cancel_all_sent();
     const bool queued = rest_->request(
         "DELETE",
         target,
         api_headers(),
         {},
-        [this, alive, id](const net::HttpResponse& r) {
+        [this, alive, id, ticket](const net::HttpResponse& r) {
           if (alive.expired()) return;
           if (r.error != net::NetError::Canceled) on_cancel_all_reply(id, r);
-          reconcile_.cancel_all_answered();
+          reconcile_.cancel_all_answered(ticket);
         },
         RestLane::Orders);
-    if (!queued) reconcile_.cancel_all_answered();
+    if (!queued) reconcile_.cancel_all_answered(ticket);
   }
 }
 

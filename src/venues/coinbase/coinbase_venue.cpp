@@ -1157,15 +1157,16 @@ void CoinbaseExchangeVenue::cancel_all_async() {
     const std::string product(symbols_->venue_symbol(id));
     const std::string target = CoinbaseOrderEncoder::cancel_all_path(product);
     // The reply names the venue's order ids; the snapshot after the last one ends the orders.
-    reconcile_.cancel_all_sent();  // first: a reply can come before request() returns
+    // Counted first: a reply can come before request() returns.
+    const CancelAllTicket ticket = reconcile_.cancel_all_sent();
     const bool queued = rest_->request(
         "DELETE",
         target,
         rest_headers("DELETE", target, {}),
         {},
-        [this, alive, product](const net::HttpResponse& r) {
+        [this, alive, product, ticket](const net::HttpResponse& r) {
           if (alive.expired()) return;
-          reconcile_.cancel_all_answered();
+          reconcile_.cancel_all_answered(ticket);
           if (r.error == net::NetError::Canceled) return;
           ++stats_.rest_requests;
           std::vector<std::string> ids;
@@ -1181,7 +1182,7 @@ void CoinbaseExchangeVenue::cancel_all_async() {
           FASTMM_LOG_INFO("{}: cancel-all {}: {} orders", cfg_.name, product, ids.size());
         },
         RestLane::Orders);
-    if (!queued) reconcile_.cancel_all_answered();
+    if (!queued) reconcile_.cancel_all_answered(ticket);
   }
 }
 
