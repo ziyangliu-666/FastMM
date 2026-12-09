@@ -365,7 +365,7 @@ void ExposureLedger::on_mark(InstrumentId id, Price mark) noexcept {
 std::int64_t ExposureLedger::ratio_of(double x, Qty multiplier) noexcept {
   if (!std::isfinite(x)) return 0;
   const double v = x * static_cast<double>(multiplier.raw);  // x * mult * 1e8 / 1e8 * 1e8
-  constexpr auto kMax = static_cast<double>(std::numeric_limits<std::int64_t>::max() / 4);
+  constexpr double kMax = static_cast<double>(std::numeric_limits<std::int64_t>::max()) / 4.0;
   if (v >= kMax) return std::numeric_limits<std::int64_t>::max() / 4;
   if (v <= -kMax) return -(std::numeric_limits<std::int64_t>::max() / 4);
   return static_cast<std::int64_t>(std::llround(v));

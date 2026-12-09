@@ -533,7 +533,7 @@ void UserTcp::on_frame(std::span<const std::byte> f,
   }
   const std::byte* ip = f.data() + kEth;
   const unsigned ver_ihl = std::to_integer<unsigned>(ip[0]);
-  const std::size_t ihl = (ver_ihl & 0x0FU) * 4U;
+  const std::size_t ihl = std::size_t{ver_ihl & 0x0FU} * 4U;
   const std::size_t total = get16(ip + 2);
   if ((ver_ihl >> 4U) != 4 || ihl < kIp || total < ihl + kTcp || kEth + total > f.size()) {
     ++stats_.bad_frames;
@@ -547,7 +547,7 @@ void UserTcp::on_frame(std::span<const std::byte> f,
   }
   const std::byte* t = ip + ihl;
   const std::size_t tcp_len = total - ihl;
-  const std::size_t thl = (std::to_integer<unsigned>(t[12]) >> 4U) * 4U;
+  const std::size_t thl = std::size_t{std::to_integer<unsigned>(t[12]) >> 4U} * 4U;
   if (thl < kTcp || thl > tcp_len) {
     ++stats_.bad_frames;
     return;

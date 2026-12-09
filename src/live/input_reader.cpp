@@ -153,13 +153,14 @@ bool InputReader::poll() noexcept {
       if (s.waiting_head < s.waiting.size() && !s.spec->conflate) continue;
     }
     if (!s.ring) continue;
+    ShmRing& ring = *s.ring;
     // A bounded batch per stream per pass, so one busy stream does not hold up the others.
     for (int n = 0; n < 64; ++n) {
-      const std::byte* p = s.ring->try_peek();
+      const std::byte* p = ring.try_peek();
       if (p == nullptr) break;
       moved = true;
       pushed = take(si, s, *reinterpret_cast<const InputWire*>(p)) || pushed;
-      s.ring->release();
+      ring.release();
     }
   }
   if (pushed && wake_) wake_();

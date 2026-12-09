@@ -2098,7 +2098,8 @@ class Engine {
                      : exposure_.set_loading(inst.id, base, inst.contract_multiplier.raw);
       }
     }
-    for (std::uint16_t f = 0; f < exposure_.size(); ++f) {
+    const auto factors = static_cast<std::uint16_t>(exposure_.size());
+    for (std::uint16_t f = 0; f < factors; ++f) {
       if (exposure_.meta(FactorId{f}).unit == inst.id)
         placed = exposure_.set_loading(inst.id, FactorId{f}, kFixedScale) && placed;
     }
@@ -7160,7 +7161,8 @@ class Engine {
     std::memcpy(live.param_last_source, last_param_.source, sizeof(live.param_last_source));
     sync_open();
     live.factor_count = static_cast<std::uint32_t>(exposure_.size());
-    for (std::uint16_t f = 0; f < exposure_.size(); ++f) {
+    const auto factors = static_cast<std::uint16_t>(exposure_.size());
+    for (std::uint16_t f = 0; f < factors; ++f) {
       const ExposureView v = exposure_.view(FactorId{f}, now_);
       auto& e = live.underlyings[f];
       e.name = FactorName(exposure_.name(FactorId{f}));

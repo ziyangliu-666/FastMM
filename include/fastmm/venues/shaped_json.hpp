@@ -253,7 +253,8 @@ template <class F>
 #endif
 #if defined(__SSE2__)
     for (unsigned half = 0; half < 2; ++half) {
-      const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(s + 16 * half));
+      const __m128i v =
+          _mm_loadu_si128(reinterpret_cast<const __m128i*>(s + std::size_t{16} * half));
       const __m128i d = _mm_sub_epi8(v, _mm_set1_epi8('0'));
       const __m128i is_digit = _mm_cmpeq_epi8(_mm_min_epu8(d, _mm_set1_epi8(9)), d);
       digit |= static_cast<std::uint32_t>(_mm_movemask_epi8(is_digit)) << (16 * half);
