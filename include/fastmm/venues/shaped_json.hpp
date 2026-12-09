@@ -220,13 +220,15 @@ template <class F>
       const std::uint32_t all = (1U << n) - 1U;
       dot = static_cast<std::uint32_t>(_mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_set1_epi8('.')))) &
             all;
-      const auto n_int = static_cast<unsigned>(dot != 0 ? std::countr_zero(dot) : n);
+      const auto n_int =
+          dot != 0 ? static_cast<unsigned>(std::countr_zero(dot)) : static_cast<unsigned>(n);
       const std::size_t n_frac = dot != 0 ? n - n_int - 1 : 0;
       if (((digit | dot) & all) != all || (dot & (dot - 1)) != 0 || n_int == 0 || n_frac > 8)
         return false;
     }
     if (n <= 16 && (dot != 0 ? std::countr_zero(dot) : static_cast<int>(n)) <= 8) {
-      const auto n_int = static_cast<unsigned>(dot != 0 ? std::countr_zero(dot) : n);
+      const auto n_int =
+          dot != 0 ? static_cast<unsigned>(std::countr_zero(dot)) : static_cast<unsigned>(n);
       const __m128i d =
           _mm_sub_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(s)), _mm_set1_epi8('0'));
       __m128i idx =
