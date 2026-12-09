@@ -919,10 +919,18 @@ class Oms {
     return recently_terminal_.at_pos(terminal_pos(id));
   }
 
-  // Adds `r` to the recently terminal orders. The oldest one leaves when they are full, and with it
-  // the last means of telling an execution of that order from a foreign one: an estimate it still
-  // held is reported in `u` rather than dropped without a trace.
-  void remember_terminal(const TerminalRecord& r, const OrderTrail& trail, OmsUpdate& u) noexcept {
+  // Adds the record of `o`, ended in `state` with the estimate `e`, to the recently terminal
+  // orders. The oldest one leaves when they are full, and with it the last means of telling an
+  // execution of that order from a foreign one: an estimate it still held is reported in `u` rather
+  // than dropped without a trace. The record is built in the ring: one built on the stack and
+  // copied there was read back over the narrower stores that had just written it, which the store
+  // buffer cannot forward.
+  void remember_terminal(const Order& o,
+                         OrderState state,
+                         bool by_reconcile,
+                         const Estimate& e,
+                         const OrderTrail& trail,
+                         OmsUpdate& u) noexcept {
     if (recently_terminal_.full()) {
       const TerminalRecord& gone = recently_terminal_.front();
       if (FASTMM_UNLIKELY(gone.estimate.qty.is_positive())) {
@@ -937,9 +945,18 @@ class Oms {
         ids_.erase(gone.cl_ord_id);
     }
     // The id that named the open order names its terminal record from now on.
-    static_cast<void>(ids_.assign(r.cl_ord_id, terminal_ref(recently_terminal_.next_pos())));
+    static_cast<void>(ids_.assign(o.cl_ord_id, terminal_ref(recently_terminal_.next_pos())));
     terminal_trails_[recently_terminal_.next_pos() & (kRecentlyTerminal - 1)] = trail;
-    recently_terminal_.push(r);
+    static_cast<void>(recently_terminal_.emplace(o.cl_ord_id,
+                                                 o.price,
+                                                 o.qty,
+                                                 o.cum_qty,
+                                                 o.instrument,
+                                                 o.venue,
+                                                 state,
+                                                 o.side,
+                                                 by_reconcile,
+                                                 e));
   }
 
   // A fill for an order that already ended: a cancel ack (or a cancel reject for an order the venue
@@ -1012,11 +1029,7 @@ class Oms {
       // ended order, so that they correct the estimate rather than add to it; the new leg starts
       // with none.
       const OrderState end = o.cum_qty >= o.qty ? OrderState::Filled : OrderState::Canceled;
-      remember_terminal(
-          TerminalRecord{
-              o.cl_ord_id, o.price, o.qty, o.cum_qty, o.instrument, o.venue, end, o.side, false, e},
-          trails_[h.idx],
-          u);
+      remember_terminal(o, end, false, e, trails_[h.idx], u);
       e = Estimate{};
     }
     if (rekey) {
@@ -1074,18 +1087,7 @@ class Oms {
       drop_open(o.pending_cl_ord_id);
     // The estimate goes with the order into its terminal record, which its id names from now on:
     // executions of it are told from foreign ones for as long as that record lasts.
-    remember_terminal(TerminalRecord{o.cl_ord_id,
-                                     o.price,
-                                     o.qty,
-                                     o.cum_qty,
-                                     o.instrument,
-                                     o.venue,
-                                     final_state,
-                                     o.side,
-                                     by_reconcile,
-                                     estimates_[h.idx]},
-                      trails_[h.idx],
-                      u);
+    remember_terminal(o, final_state, by_reconcile, estimates_[h.idx], trails_[h.idx], u);
     estimates_[h.idx] = Estimate{};
     u.order = o;
     u.handle = Handle<Order>{};

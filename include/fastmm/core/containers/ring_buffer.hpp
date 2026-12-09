@@ -8,7 +8,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <new>
 #include <type_traits>
+#include <utility>
 
 namespace fastmm {
 
@@ -28,6 +30,14 @@ class RingBuffer {
     if (full()) ++head_;
     buf_[tail_ & (N - 1)] = v;
     ++tail_;
+  }
+  // push() of T{args...}, built where it goes rather than copied there.
+  template <class... A>
+  T& emplace(A&&... args) noexcept {
+    if (full()) ++head_;
+    T* e = ::new (static_cast<void*>(&buf_[tail_ & (N - 1)])) T{std::forward<A>(args)...};
+    ++tail_;
+    return *e;
   }
   bool try_push(const T& v) noexcept {
     if (full()) return false;
