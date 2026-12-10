@@ -41,19 +41,24 @@
 // (max_gross_notional, max_net_notional) size it the same way, through the room the engine gives
 // for one order in the instrument's own currency (RiskHeadroom::exposure_buy_notional).
 //
-// A hedge instrument is usable when its venue's order channel is up, its venue is not killed, its
-// book is valid, not older than Config::stale and not held by the feed-lag gate, and it is not
-// benched. The first usable one takes the hedge; when its balance or margin cannot cover the order
+// A hedge instrument is usable when its venue takes orders (its order and user streams are up and
+// have reconciled since they came back) and is not killed, its book is valid, not older than
+// Config::stale and not held by the feed-lag gate, and it is not benched. The first usable one
+// takes the hedge; when its balance or margin cannot cover the order
 // (StrategyContext::balance_room), the next usable one that can does. When none can, the hedge is
 // held (logged and counted once per episode) until a balance report or a fill changes that.
 //
-// Failures: a hedge that ends with nothing filled, or that the engine refuses, is a failure of its
-// instrument; the next hedge waits Config::retry. max_failures within failure_window bench the
-// instrument for Config::bench while another is not benched; when it is the last one, the executor
-// halts (no more hedges) until restart(). A hedge whose outcome the venue never reported (the
-// ack-timeout cancel, a reconciliation drop with quantity unaccounted for, a generic VenueReject
-// such as a REST timeout) holds every order for Config::uncertain_hold, so a fill still on its way
-// is booked before the positions are trusted again.
+// Refusals that pass by themselves (passes(): a venue not reconciled, a kill switch, the rate
+// limit) say nothing about the instrument: it is left alone for Config::retry while the next usable
+// one takes the hedge, and nothing is counted against it.
+//
+// Failures: a hedge that ends with nothing filled, or that the engine refuses for another reason,
+// is a failure of its instrument; the next hedge waits Config::retry. max_failures within
+// failure_window bench the instrument for Config::bench while another is not benched; when it is
+// the last one, the executor halts (no more hedges) until restart(). A hedge whose outcome the
+// venue never reported (the ack-timeout cancel, a reconciliation drop with quantity unaccounted
+// for, a generic VenueReject such as a REST timeout) holds every order for Config::uncertain_hold,
+// so a fill still on its way is booked before the positions are trusted again.
 //
 // Bands (Config::band, flat): a residual is hedged once it is worth `band` at the hedge
 // instrument's mid, and then until it is worth less than `flat`; inside the band nothing goes out.
@@ -126,7 +131,8 @@ class HedgeExecutor {
     std::uint32_t tag = 0;               // user_tag of hedge orders
     std::uint32_t derisk_tag = 0;        // user_tag of de-risk orders
     Duration retry = milliseconds(200);  // after a hedge that filled nothing
-    int max_failures = 5;                // within failure_window: bench, or halt on the last one
+    int max_failures =
+        5;  // within failure_window: bench, or halt on the last one (<= kMaxFailures)
     Duration failure_window = milliseconds(60000);
     Duration uncertain_hold = milliseconds(5000);
     Duration stale{};                      // a hedge book older than this is unusable; 0: never
@@ -150,7 +156,8 @@ class HedgeExecutor {
 
   struct Stats {
     std::uint64_t hedges_sent = 0;
-    std::uint64_t hedge_failures = 0;  // ended with nothing filled, or refused by the engine
+    std::uint64_t hedge_failures = 0;  // ended with nothing filled, or refused for good
+    std::uint64_t hedge_refusals = 0;  // refused by the engine for a reason that passes by itself
     std::uint64_t uncertain_ends = 0;  // ended without the venue saying how
     std::uint64_t halts = 0;
     std::uint64_t hedges_held = 0;  // episodes of a hedge no balance or margin could cover
@@ -179,7 +186,7 @@ class HedgeExecutor {
   };
 
   // Why a hedge instrument is not usable now.
-  enum class Reason : std::uint8_t { Usable, Down, Killed, NoBook, Stale, Gated, Benched };
+  enum class Reason : std::uint8_t { Usable, Down, Killed, NoBook, Stale, Gated, Benched, Refused };
 
   struct Status {
     State state = State::Idle;
@@ -305,6 +312,8 @@ class HedgeExecutor {
     for (std::size_t i = 0; i < kMaxHedges; ++i) {
       failures_[i] = 0;
       bench_until_[i] = 0;
+      refused_until_[i] = 0;
+      refusal_[i] = RejectReason::None;
     }
   }
 
@@ -433,12 +442,14 @@ class HedgeExecutor {
       state_ = State::Flat;
       split_ = false;
       working_ = false;
+      cross_ = false;
       unblock("flat");
       return;
     }
     if (under_minimum(ctx, residual)) {
       state_ = State::Waiting;
       working_ = false;
+      cross_ = false;
       unblock("the residual is under the hedge minimum");
       return;
     }
@@ -519,8 +530,13 @@ class HedgeExecutor {
       FASTMM_LOG_INFO("{}: the hedge venue's balance covers the hedge again", cfg_.name);
     }
     if (k != active_) switch_to(ctx, k, now);
-    unblock("a hedge instrument takes the residual again");
     const auto sent = ctx.send(req);
+    if (!sent && passes(sent.error())) {
+      refused(ctx, k, sent.error(), now);
+      update(ctx);  // the next usable instrument, or none: each is refused once at one `now`
+      return;
+    }
+    unblock("a hedge instrument takes the residual again");
     if (!sent) {
       FASTMM_LOG_WARN("{}: hedge {} {} @ {} refused: {}",
                       cfg_.name,
@@ -531,6 +547,7 @@ class HedgeExecutor {
       failed(ctx, k, now);
       return;
     }
+    refusal_[k] = RejectReason::None;
     ++stats_.hedges_sent;
     state_ = State::InFlight;
     working_ = true;  // past the band: hedged until flat
@@ -622,6 +639,7 @@ class HedgeExecutor {
     const VenueId v = venue_of_[n_sources_ + i];
     if (h.down != 0) return Reason::Down;
     if (ctx.venue_killed(v)) return Reason::Killed;
+    if (!takes_orders(ctx, v)) return Reason::Down;
     if (now < bench_until_[i]) return Reason::Benched;
     const auto& b = ctx.book(h.id);
     if (!b.is_valid()) return Reason::NoBook;
@@ -631,17 +649,21 @@ class HedgeExecutor {
       if (last > 0 && now - last > cfg_.stale.ns) return Reason::Stale;
     }
     if (ctx.venue_health(v).gated) return Reason::Gated;
+    if (now < refused_until_[i]) return Reason::Refused;
     return Reason::Usable;
   }
 
   // Some hedge instrument can take a hedge now, and hedging is not halted. A quoting strategy pulls
   // its quotes while this is false: a fill could not be hedged, and a de-risk order may be working.
+  // An instrument waiting Config::retry after a refusal still counts, as one waiting after a
+  // failure does: quotes do not come off and go back at every rate limit.
   template <class Ctx>
   [[nodiscard]] bool can_hedge(const Ctx& ctx) const noexcept {
     if (!ready_ || halted_) return false;
     const std::int64_t now = ctx.now().ns;
     for (std::size_t i = 0; i < n_hedges_; ++i) {
-      if (why(ctx, i, now) == Reason::Usable) return true;
+      const Reason r = why(ctx, i, now);
+      if (r == Reason::Usable || r == Reason::Refused) return true;
     }
     return false;
   }
@@ -775,6 +797,23 @@ class HedgeExecutor {
            (o.state == OrderState::Rejected && o.reject_reason == RejectReason::VenueReject);
   }
 
+  // An engine refusal that ends without anything changing about the order or the instrument.
+  [[nodiscard]] static constexpr bool passes(RejectReason r) noexcept {
+    switch (r) {
+      case RejectReason::KillSwitch:
+      case RejectReason::VenueKilled:
+      case RejectReason::StaleMarketData:
+      case RejectReason::RateLimit:
+      case RejectReason::FeedLag:
+      case RejectReason::PricedOut:
+      case RejectReason::NotReconciled:
+      case RejectReason::HomeUnavailable:
+        return true;
+      default:
+        return false;
+    }
+  }
+
   [[nodiscard]] static constexpr std::string_view to_string(Reason r) noexcept {
     switch (r) {
       case Reason::Usable:
@@ -791,6 +830,8 @@ class HedgeExecutor {
         return "held by the feed-lag gate";
       case Reason::Benched:
         return "benched";
+      case Reason::Refused:
+        return "refused for now";
     }
     return "?";
   }
@@ -857,6 +898,8 @@ class HedgeExecutor {
     for (std::size_t i = 0; i < kMaxHedges; ++i) {
       failures_[i] = 0;
       bench_until_[i] = 0;
+      refused_until_[i] = 0;
+      refusal_[i] = RejectReason::None;
     }
     active_ = 0;
     halted_ = false;
@@ -880,6 +923,20 @@ class HedgeExecutor {
     maker_sent_ns_ = 0;
     maker_move_ns_ = 0;
     ticker_ = {};
+  }
+
+  // The engine sends orders to `v` now, or to a member of the pool it is the primary of. A context
+  // without the engine (a test double) has only on_connection to go by.
+  template <class Ctx>
+  [[nodiscard]] static bool takes_orders(const Ctx& ctx, VenueId v) noexcept {
+    if constexpr (requires { ctx.pool(v); }) {
+      for (const VenueId m : ctx.pool(v)) {
+        if (ctx.account_usable(m)) return true;
+      }
+      return false;
+    } else {
+      return true;
+    }
   }
 
   // What [risk] admits on `id` now. A context without the risk engine (a test double) has no
@@ -1004,11 +1061,10 @@ class HedgeExecutor {
                       under_minimum(ctx, residual) || ctx.reconciling() || halted_ ||
                       why(ctx, maker_k_, now) != Reason::Usable;
     bool move = false;
+    bool crosses = false;
     if (!stop && want == o->side) {
       if (cfg_.taker_after.ns > 0 && now - maker_sent_ns_ >= cfg_.taker_after.ns) {
-        move = true;
-        cross_ = true;
-        ++stats_.maker_crossed;
+        crosses = true;
       } else if (now - maker_move_ns_ >= cfg_.repeg.ns) {
         const Price px = touch(ctx, id, want);
         if (px.is_positive() && px != o->price) move = true;
@@ -1018,7 +1074,7 @@ class HedgeExecutor {
           if (inst.notional(o->price, off) > cfg_.resize) move = true;
         }
       }
-      if (!move) {
+      if (!move && !crosses) {
         state_ = State::Resting;
         return true;
       }
@@ -1027,7 +1083,9 @@ class HedgeExecutor {
     if (ctx.cancel(maker_id_)) {
       maker_cancel_ = true;
       maker_move_ns_ = now;
-      if (move && !cross_) ++stats_.maker_moves;
+      cross_ = crosses;
+      if (crosses) ++stats_.maker_crossed;
+      if (move) ++stats_.maker_moves;
     }
     return true;
   }
@@ -1102,11 +1160,29 @@ class HedgeExecutor {
     }
   }
 
+  // Hedge instrument `k` refused an order for a reason that passes: it waits Config::retry. Logged
+  // once per reason until a hedge goes out on it.
+  template <class Ctx>
+  void refused(const Ctx& ctx, std::size_t k, RejectReason r, std::int64_t now) noexcept {
+    ++stats_.hedge_refusals;
+    refused_until_[k] = now + std::max<std::int64_t>(cfg_.retry.ns, 1);
+    if (refusal_[k] == r) return;
+    refusal_[k] = r;
+    const Instrument& inst = ctx.instrument(hedges_[k].id);
+    FASTMM_LOG_WARN("{}: hedges on {}:{} are refused for now: {}; asked again every {} ms",
+                    cfg_.name,
+                    ctx.venue_name(inst.venue),
+                    inst.symbol.view(),
+                    r,
+                    cfg_.retry.millis());
+  }
+
   template <class Ctx>
   void failed(Ctx& ctx, std::size_t k, std::int64_t now) noexcept {
     ++stats_.hedge_failures;
     next_ns_ = now + cfg_.retry.ns;
-    const auto n = static_cast<std::size_t>(cfg_.max_failures);
+    const auto n =
+        static_cast<std::size_t>(std::clamp(cfg_.max_failures, 1, static_cast<int>(kMaxFailures)));
     std::size_t& count = failures_[k];
     fail_ns_[k][count % kMaxFailures] = now;
     ++count;
@@ -1193,7 +1269,7 @@ class HedgeExecutor {
       const Qty pos = factor_units(ctx, s.id, ctx.position(s.id).qty);
       // Only a position on the residual's side is reduced.
       if (pos.is_zero() || pos.is_negative() != residual.is_negative()) continue;
-      if (s.down != 0 || ctx.venue_killed(inst.venue)) continue;
+      if (s.down != 0 || ctx.venue_killed(inst.venue) || !takes_orders(ctx, inst.venue)) continue;
       const auto& b = ctx.book(s.id);
       if (!b.is_valid()) continue;
       Qty base = residual.abs();
@@ -1295,7 +1371,9 @@ class HedgeExecutor {
   std::array<std::size_t, kMaxHedges> failures_{};
   std::array<std::array<std::int64_t, kMaxFailures>, kMaxHedges> fail_ns_{};
   std::array<std::int64_t, kMaxHedges> bench_until_{};
-  std::array<Ticker, kMaxHedges> ticker_{};  // on_book_ticker, per hedge instrument
+  std::array<std::int64_t, kMaxHedges> refused_until_{};
+  std::array<RejectReason, kMaxHedges> refusal_{};  // the last one logged, None once one went out
+  std::array<Ticker, kMaxHedges> ticker_{};         // on_book_ticker, per hedge instrument
   std::size_t active_ = 0;
   Stats stats_{};
   State state_ = State::Idle;

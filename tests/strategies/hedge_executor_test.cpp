@@ -76,6 +76,7 @@ struct Ctx {
   Timestamp t{kT0};
   std::vector<Sent> sent;
   std::array<bool, 3> refuse{};  // per instrument
+  RejectReason refuse_with = RejectReason::MaxPosition;
   std::array<bool, 3> killed{};  // per venue
   std::array<bool, 3> gated{};   // per venue
   bool reconciling_now = false;
@@ -113,7 +114,7 @@ struct Ctx {
   }
   [[nodiscard]] RiskHeadroom risk_headroom(InstrumentId id) const { return risk[id.value]; }
   Result<ClientOrderId, RejectReason> send(const NewOrderRequest& r) {
-    if (refuse[r.instrument.value]) return fail(RejectReason::MaxPosition);
+    if (refuse[r.instrument.value]) return fail(refuse_with);
     // The engine's risk check: an order over what the limits admit is refused whole.
     const RiskHeadroom& h = risk[r.instrument.value];
     const Instrument& inst = table.get(r.instrument);
@@ -417,6 +418,25 @@ TEST_CASE("strategies.hedge_executor: taker_after crosses what a maker hedge lef
   CHECK(c.sent[1].req.qty == qt("1"));
   filled(h, c, 1);
   CHECK(h.state() == HedgeExecutor::State::Flat);
+}
+
+// The order fills before the cancel taker_after sent reaches it: that IOC is not owed any more, and
+// the next residual starts with a maker hedge.
+TEST_CASE("strategies.hedge_executor: a maker hedge filled ahead of its taker_after cancel") {
+  Ctx c;
+  HedgeExecutor::Config cfg = maker_config();
+  cfg.taker_after = milliseconds(1000);
+  HedgeExecutor h = make(c, false, cfg);
+  source_fill(h, c, "0.015");
+  REQUIRE(c.sent.size() == 1);
+  c.advance(milliseconds(1000));
+  h.on_timer(c);
+  REQUIRE(c.cancels.size() == 1);
+  filled(h, c, 0);
+  CHECK(h.state() == HedgeExecutor::State::Flat);
+  source_fill(h, c, "0.015");
+  REQUIRE(c.sent.size() == 2);
+  CHECK(c.sent[1].req.post_only);
 }
 
 TEST_CASE("strategies.hedge_executor: a maker hedge whose residual changes sign is cancelled") {
@@ -1063,6 +1083,62 @@ TEST_CASE("strategies.hedge_executor: halted hedging de-risks, restart brings th
   CHECK_FALSE(h.derisking());
 }
 
+// A venue that has not reconciled, the rate limit, a kill switch: the refusal says nothing about
+// the instrument, so it is no failure. The next instrument takes the hedge at once.
+TEST_CASE("strategies.hedge_executor: a refusal that passes by itself benches and halts nothing") {
+  Ctx c;
+  HedgeExecutor::Config cfg = config();
+  cfg.derisk_after = milliseconds(5000);
+  cfg.derisk_step = qt("0.01");
+  c.refuse[1] = true;
+  c.refuse_with = RejectReason::NotReconciled;
+  SUBCASE("with a fallback") {
+    HedgeExecutor h = make(c, true, cfg);
+    source_fill(h, c, "0.01");
+    REQUIRE(c.sent.size() == 1);
+    CHECK(c.sent[0].req.instrument == kC);
+    CHECK(h.why(c, 0, c.t.ns) == HedgeExecutor::Reason::Refused);
+    filled(h, c, 0);
+    c.refuse[1] = false;
+    c.advance(milliseconds(100));
+    source_fill(h, c, "0.01");
+    REQUIRE(c.sent.size() == 2);
+    CHECK(c.sent[1].req.instrument == kB);
+    CHECK(h.stats().hedge_failures == 0);
+  }
+  SUBCASE("without one: asked again every retry, for as long as it takes") {
+    HedgeExecutor h = make(c, false, cfg);
+    source_fill(h, c, "0.01");
+    for (int i = 0; i < 40; ++i) {
+      c.advance(milliseconds(100));
+      h.on_timer(c);
+      CHECK(h.can_hedge(c));
+    }
+    CHECK(c.sent.empty());
+    CHECK(h.state() == HedgeExecutor::State::Unavailable);
+    CHECK(h.stats().hedge_refusals == 41);
+    CHECK(h.stats().hedge_failures == 0);
+    CHECK_FALSE(h.halted());
+    c.refuse[1] = false;
+    c.advance(milliseconds(100));
+    h.on_timer(c);
+    REQUIRE(c.sent.size() == 1);
+    CHECK(c.sent[0].req.instrument == kB);
+  }
+  SUBCASE("the time refused counts towards derisk_after") {
+    HedgeExecutor h = make(c, false, cfg);
+    source_fill(h, c, "0.01");
+    for (int i = 0; i < 50; ++i) {
+      CHECK(c.sent.empty());
+      c.advance(milliseconds(100));
+      h.on_timer(c);
+    }
+    REQUIRE(c.sent.size() == 1);
+    CHECK(c.sent[0].req.instrument == kSrc);
+    CHECK(c.sent[0].req.reduce_only);
+  }
+}
+
 // ---- xmm with a fallback through the real engine ------------------------------------------------
 
 namespace {
@@ -1180,6 +1256,63 @@ TEST_CASE("strategies.hedge_executor: engine: B killed, the hedge goes to C, the
   control(h, ControlCommand::TripVenueKill, VenueId{2});
   h.advance(Xmm::kTimerPeriod + milliseconds(1));
   CHECK(h.working_orders(a).empty());
+}
+
+// B's order stream drops: the engine refuses every order to B until B has reconciled after it is
+// back, which its Live alone does not say. The hedges go to C meanwhile, or wait with the quotes
+// off when there is no C, and neither ends in a halt.
+TEST_CASE("strategies.hedge_executor: engine: hedges wait for B's order stream to reconcile") {
+  bool fallback = false;
+  SUBCASE("with a fallback") {
+    fallback = true;
+  }
+  SUBCASE("without one") {}
+  ParamMap p{{"quote_qty", "0.02"}, {"basis_halflife_s", "0"}, {"max_unhedged", "0.1"}};
+  if (fallback) p["fallback_instrument"] = "2";
+  StrategyHarness<Xmm> h(p, three_venues());
+  const InstrumentId a{0};
+  h.book(px("99990"), px("100010"), Qty::from_int(1), a);
+  h.book(px("100000.0"), px("100000.2"), Qty::from_int(1), kB);
+  h.book(px("100000.0"), px("100000.2"), Qty::from_int(1), kC);
+  h.advance(milliseconds(1));
+  REQUIRE(h.working_orders(a).size() == 2);
+  rest(h, kB, "100000.0", "10");
+  rest(h, kC, "100000.0", "0.1");
+
+  ConnectionStateMsg down = connection(1, 1, ConnState::Disconnected);
+  h.push(down.hdr);
+  ConnectionStateMsg live = connection(1, 1, ConnState::Live);
+  live.flags = ConnectionStateMsg::kReconcileFollows;
+  h.push(live.hdr);
+  h.advance(milliseconds(1));
+  const HedgeExecutor& hedge = h.strategy().hedger();
+  if (fallback) {
+    REQUIRE(h.fill(Side::Buy, Qty{}, a));
+    h.advance(milliseconds(5));
+    CHECK(h.engine().position(kC).qty == qt("-0.02"));
+    CHECK(h.engine().position(kB).qty.is_zero());
+  } else {
+    CHECK(hedge.why(h.engine().context(), 0, h.now().ns) == HedgeExecutor::Reason::Down);
+    h.advance(milliseconds(5000));
+    CHECK(h.working_orders(a).empty());
+  }
+  CHECK(hedge.stats().hedge_failures == 0);
+  CHECK_FALSE(hedge.halted());
+
+  ReconcileMsg m{};
+  init_header(m, EventType::Reconcile, InstrumentId{}, VenueId{1});
+  m.kind = ReconcileMsg::Kind::Begin;
+  h.push(m.hdr);
+  m.kind = ReconcileMsg::Kind::End;
+  h.push(m.hdr);
+  h.advance(Xmm::kTimerPeriod + milliseconds(1));
+  h.book(px("99990"), px("100010"), Qty::from_int(1), a);
+  h.book(px("100000.0"), px("100000.2"), Qty::from_int(1), kB);
+  h.advance(milliseconds(1));
+  REQUIRE(h.working_orders(a).size() == 2);
+  REQUIRE(h.fill(Side::Buy, Qty{}, a));
+  h.advance(milliseconds(5));
+  CHECK(h.engine().position(kB).qty == qt("-2"));
 }
 
 namespace {

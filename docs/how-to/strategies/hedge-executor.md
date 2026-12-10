@@ -105,7 +105,8 @@ One order is in flight at a time, across all hedge instruments and the de-risk o
 | residual under the lot, `min_qty` or `min_notional` of the first usable instrument | waits for more exposure; does not move it to another venue |
 | residual under the lot or `min_qty` of every hedge instrument | waits, usable or not; does not de-risk it |
 | a venue is reconciling (`ctx.reconciling()`) | sends nothing |
-| order refused, or ends with nothing filled | counts a failure of the instrument; the next order waits `retry` |
+| order refused for a reason that passes by itself: `NotReconciled`, `RateLimit`, `KillSwitch`, `VenueKilled`, `StaleMarketData`, `FeedLag`, `PricedOut`, `HomeUnavailable` | leaves the instrument for `retry` and gives the hedge to the next usable one; not a failure |
+| order refused for another reason, or ends with nothing filled | counts a failure of the instrument; the next order waits `retry` |
 | order ends without the venue saying how | holds all orders for `uncertain_hold`, so a fill still on its way is booked first |
 
 The `ctx.risk_headroom` cut covers `max_order_qty`, `max_order_notional` at the order's price, the side's room under `max_position` and `[risk.underlying]` `max_net`, and what `max_gross_notional` and `max_net_notional` leave on that side. With `max_order_notional = "60"`, a hedge of 0.1 contracts of 0.01 BTC at 83914.2 USDT (83.91 USDT) goes out as 0.07 and then 0.03. De-risk orders are cut the same way.
@@ -149,12 +150,13 @@ The executor skips a hedge instrument, and the next one in the list takes the he
 
 | Condition | `Reason` |
 |---|---|
-| an order channel of its venue is not `Live` | `Down` |
+| its venue takes no orders: an order channel is not `Live`, or its order or user stream came back and has not reconciled yet (`ctx.account_usable`) | `Down` |
 | its venue's kill switch is on (`ctx.venue_killed`) | `Killed` |
 | its book is invalid | `NoBook` |
 | its book is older than `stale` | `Stale` |
 | the feed-lag gate holds its venue (`[risk] max_feed_lag_ms`) | `Gated` |
 | it failed `max_failures` times within `failure_window` | `Benched` for `bench` |
+| the engine refused its last order for a reason that passes | `Refused` for `retry` |
 | its balance or margin cannot cover the hedge (`ctx.balance_room`) | hedge sent to the next usable one |
 
 Hedges return to an earlier instrument as soon as it is usable again. When no usable instrument's balance covers the hedge, the hedge is held (`held()`) until a balance report or a fill changes that. When the last instrument that is not benched fails `max_failures` times, the executor halts until `restart()`.
@@ -179,7 +181,7 @@ The executor sends these orders itself so they share the hedges' sizing, in-flig
 | `name` | `"hedge"` | log prefix |
 | `tag`, `derisk_tag` | 0 | `user_tag` of hedge and de-risk orders, outside the quote manager's range |
 | `retry` | 200 ms | wait after a failure |
-| `max_failures`, `failure_window` | 5, 60 s | failures that bench an instrument, or halt on the last one |
+| `max_failures`, `failure_window` | 5, 60 s | failures (at most 16) that bench an instrument, or halt on the last one |
 | `bench` | 60 s | how long a benched instrument sits out |
 | `uncertain_hold` | 5 s | wait after an unreported outcome |
 | `stale` | 0 (never) | book age that makes a hedge instrument unusable |
@@ -199,7 +201,7 @@ The executor sends these orders itself so they share the hedges' sizing, in-flig
 | Call | Returns |
 |---|---|
 | `status(ctx)` | `State` of the last evaluation, the residual, the active hedge instrument, in-flight, held, halted and de-risking flags, the end of the last retry or uncertain hold |
-| `stats()` | counts of hedges sent, failures, unreported outcomes, halts, held episodes, failovers, benches, de-risk episodes and de-risk orders |
+| `stats()` | counts of hedges sent, failures, refusals that pass, unreported outcomes, halts, held episodes, failovers, benches, de-risk episodes and de-risk orders |
 | `why(ctx, i, now)` | the `Reason` instrument `i` is skipped |
 
 The states are `Flat`, `Waiting`, `Inside` (the band), `Resting` (a maker hedge), `InFlight`, `Reconciling`, `Holding`, `Held`, `Unavailable` and `Halted`. Each transition is logged once: a failover or a return, a bench, a halt, a held hedge and its release, no instrument usable, a de-risk episode's start and end.
