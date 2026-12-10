@@ -788,6 +788,77 @@ TEST_CASE("core.oms: reconcile keeps a cancel or replace in flight pending") {
   CHECK(oms.open_qty(InstrumentId{0}, Side::Sell) == qt(5));
 }
 
+// A replace whose reply went with the connection: nothing else would ever settle it, and the quote
+// manager waits for it for good. A snapshot whose watermark covers the replace says what happened.
+TEST_CASE("core.oms: a snapshot settles a replace whose reply was lost") {
+  Oms oms;
+  const ClientOrderId a = oms.next_cl_ord_id();
+  const Handle<Order> h = *oms.submit(req(Side::Sell, 101, 5), a, {});
+  oms.on_ack(ack(a, "V1"));
+  const ClientOrderId b = oms.next_cl_ord_id();
+  REQUIRE(oms.request_replace(h, b, px(102), qt(4)));
+  ReconcileMsg m{};
+  init_header(m, EventType::Reconcile, InstrumentId{0}, VenueId{0});
+  m.kind = ReconcileMsg::Kind::OpenOrder;
+  m.cl_ord_id = a;
+  m.venue_order_id = "V1";
+  m.price = px(101);
+  m.orig_qty = qt(5);
+  const auto end = [&] {
+    std::size_t ended = 0;
+    oms.reconcile_end([&](const OmsUpdate&) { ++ended; }, VenueId{0});
+    CHECK(ended == 0);
+  };
+  SUBCASE("above the watermark: the reply is still on its way") {
+    oms.reconcile_begin(VenueId{0}, a);
+    CHECK(oms.reconcile_open_order(m).order.state == OrderState::PendingReplace);
+    end();
+    CHECK(oms.on_ack(ack(b)).order.price == px(102));
+  }
+  SUBCASE("it never took effect") {
+    oms.reconcile_begin(VenueId{0}, b);
+    const OmsUpdate u = oms.reconcile_open_order(m);
+    CHECK(u.changed);
+    CHECK(u.prev == OrderState::PendingReplace);
+    CHECK(u.order.state == OrderState::Live);
+    CHECK(u.order.price == px(101));
+    CHECK(oms.open_qty(InstrumentId{0}, Side::Sell) == qt(5));
+    CHECK_FALSE(oms.find(b).valid());
+    end();
+  }
+  SUBCASE("the replacement rests under its own id") {
+    m.cl_ord_id = b;
+    m.venue_order_id = "V2";
+    m.price = px(102);
+    m.orig_qty = qt(4);
+    m.cum_qty = qt(1);
+    oms.reconcile_begin(VenueId{0}, b);
+    const OmsUpdate u = oms.reconcile_open_order(m);
+    CHECK(u.replaced_cl_ord_id == a);
+    CHECK(u.order.cl_ord_id == b);
+    CHECK(u.order.state == OrderState::PartiallyFilled);
+    CHECK(u.order.price == px(102));
+    CHECK(u.missed_qty == qt(1));
+    CHECK(u.order.venue_order_id == "V2");
+    CHECK(oms.open_qty(InstrumentId{0}, Side::Sell) == qt(3));
+    CHECK_FALSE(oms.find(a).valid());
+    end();
+  }
+  SUBCASE("amended in place under the old id") {
+    m.price = px(102);
+    m.orig_qty = qt(4);
+    oms.reconcile_begin(VenueId{0}, b);
+    const OmsUpdate u = oms.reconcile_open_order(m);
+    CHECK(u.order.cl_ord_id == a);
+    CHECK(u.order.state == OrderState::Live);
+    CHECK(u.order.price == px(102));
+    CHECK(oms.open_qty(InstrumentId{0}, Side::Sell) == qt(4));
+    CHECK_FALSE(oms.find(b).valid());
+    end();
+  }
+  CHECK(oms.open_count() == 1);
+}
+
 TEST_CASE("core.oms: reconcile spares orders sent after the request and other venues' orders") {
   Oms oms;
   const ClientOrderId a = oms.next_cl_ord_id();

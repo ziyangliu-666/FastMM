@@ -204,6 +204,7 @@ struct OmsStats {
   // Orders a reconciliation snapshot did not report that still had working quantity: the venue
   // ended them and never said how, so the position may be short by up to that much.
   std::uint64_t reconcile_unresolved = 0;
+  std::uint64_t lost_replaces = 0;  // replaces whose reply never came, settled by a snapshot
   // Orders an earlier session left resting that this one took over (Oms::adopt).
   std::uint64_t adopted = 0;
 };
@@ -644,12 +645,13 @@ class Oms {
     u.prev = o.state;
     o.flags |= Order::kSeenInReconcile | Order::kReconciled;
     if (o.state == OrderState::PendingCancel) o.flags |= Order::kOpenAfterCancel;
+    const bool settled = o.state == OrderState::PendingReplace && settle_lost_replace(m, u, h, o);
     if (!o.venue_order_id.empty() || !m.venue_order_id.empty()) o.venue_order_id = m.venue_order_id;
     absorb_cum(h, o, m.cum_qty, u);
-    // The venue has it, so a new order was accepted. A cancel or replace is left pending: its ack
-    // or reject is still on the way and settles the order (clearing it made that cancel ack look
+    // The venue has it, so a new order was accepted. A cancel or replace whose reply is still on
+    // the way is left pending: the reply settles the order (clearing it made that cancel ack look
     // unsolicited while the quote manager kept the order as a working quote).
-    if (o.state == OrderState::PendingNew) {
+    if (o.state == OrderState::PendingNew || settled) {
       o.state = o.cum_qty.is_zero() ? OrderState::Live : OrderState::PartiallyFilled;
       u.changed = true;
     }
@@ -1056,6 +1058,35 @@ class Oms {
     } else if (old_px == best) {
       recompute_best_own(o.instrument, o.side);
     }
+  }
+  // The snapshot lists an order whose replace was sent below its watermark: the venue answered
+  // everything up to there or never will (the request or its reply went with a connection), so no
+  // ack or reject is coming and the order would stay pending, at a price it may not have. The
+  // snapshot says which it is: under the replacement's id, or amended to its price and quantity,
+  // the replace was made; otherwise it was not. False when it is left pending.
+  bool settle_lost_replace(const ReconcileMsg& m,
+                           OmsUpdate& u,
+                           Handle<Order> h,
+                           Order& o) noexcept {
+    const ReconcileScope& sc = recon_scope_[m.hdr.venue.value];
+    const ClientOrderId next = o.pending_cl_ord_id;
+    if (!sc.bounded || next == o.cl_ord_id || next.value > sc.watermark.value) return false;
+    const ClientOrderId old_id = o.cl_ord_id;
+    if (m.cl_ord_id == next) {
+      apply_replace(u, h, o, /*rekey=*/true, m.venue_order_id != o.venue_order_id);
+      u.replaced_cl_ord_id = old_id;
+    } else if (!m.price.is_positive()) {
+      return false;  // the connector does not say what rests
+    } else if (m.price == o.pending_price && m.orig_qty == o.pending_qty &&
+               (m.price != o.price || m.orig_qty != o.qty)) {
+      apply_replace(u, h, o, /*rekey=*/false, /*new_venue_order=*/false);
+      drop_open(next);  // the venue names the amended order by its old id
+    } else {
+      clear_pending(o);
+    }
+    trails_[h.idx].pending_sent = Timestamp{};
+    ++stats_.lost_replaces;
+    return true;
   }
   // The instrument's open quantity changed: drain_open reports it once.
   FASTMM_FORCE_INLINE void open_changed(InstrumentId id) noexcept {
