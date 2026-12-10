@@ -951,7 +951,7 @@ struct AllHooksParams {
 | `FASTMM_PARAM_BPS(name, ...)` | `Ratio` | `bps` | basis points, exact, up to 4 decimals |
 | `FASTMM_PARAM_MS(name, ...)` | `Duration` | `ms` | whole milliseconds; bounds are `Duration`s |
 
-- Arguments: field name, default, minimum, maximum, description. `FASTMM_PARAMS(Self)` comes first; at most 128 parameters.
+- Arguments: field name, default, minimum, maximum, description. `FASTMM_PARAMS(Self)` comes first; at most 256 parameters.
 - `decimal`, `bps` and `ms` values are parsed as decimal text, never through a double; exponents are accepted ([Fixed point](fixed-point.md#parsing-and-formatting)).
 - Ranges are checked on the typed value: `parameter 'quote_qty': value 1000.5 outside [0, 1000]`.
 - `std::optional<std::string> check_instruments(const InstrumentTable&) const` checks parameters that name instruments. It runs after `configure()`, before the engine is built; an error stops the session. `lead_mm` uses it.

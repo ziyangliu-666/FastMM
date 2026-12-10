@@ -39,7 +39,7 @@ struct Validated {
 };
 class ValidatedStrategy : public StrategyBase<Validated> {};
 
-// kMaxParams (128) parameters p<group>_<k>, then one more.
+// kMaxParams (256) parameters p<group>_<k>, then one more.
 // clang-format off
 #define FASTMM_TEST_P(n) FASTMM_PARAM(int, p##n, 0, 0, 100, "p")
 #define FASTMM_TEST_P8(g) \
@@ -50,16 +50,23 @@ class ValidatedStrategy : public StrategyBase<Validated> {};
   FASTMM_TEST_P8(e) FASTMM_TEST_P8(f) FASTMM_TEST_P8(g) FASTMM_TEST_P8(h) \
   FASTMM_TEST_P8(i) FASTMM_TEST_P8(j) FASTMM_TEST_P8(k) FASTMM_TEST_P8(l) \
   FASTMM_TEST_P8(m) FASTMM_TEST_P8(n) FASTMM_TEST_P8(o) FASTMM_TEST_P8(p)
+#define FASTMM_TEST_P256 \
+  FASTMM_TEST_P128 \
+  FASTMM_TEST_P8(q) FASTMM_TEST_P8(r) FASTMM_TEST_P8(s) FASTMM_TEST_P8(t) \
+  FASTMM_TEST_P8(u) FASTMM_TEST_P8(v) FASTMM_TEST_P8(w) FASTMM_TEST_P8(x) \
+  FASTMM_TEST_P8(y) FASTMM_TEST_P8(z) FASTMM_TEST_P8(A) FASTMM_TEST_P8(B) \
+  FASTMM_TEST_P8(C) FASTMM_TEST_P8(D) FASTMM_TEST_P8(E) FASTMM_TEST_P8(F)
 // clang-format on
 struct AtMax {
   FASTMM_PARAMS(AtMax)
-  FASTMM_TEST_P128
+  FASTMM_TEST_P256
 };
 struct OneOver {
   FASTMM_PARAMS(OneOver)
-  FASTMM_TEST_P128
+  FASTMM_TEST_P256
   FASTMM_TEST_P(extra)
 };
+#undef FASTMM_TEST_P256
 #undef FASTMM_TEST_P128
 #undef FASTMM_TEST_P8
 #undef FASTMM_TEST_P
@@ -120,12 +127,12 @@ TEST_CASE("strategies.params: schema collection, apply, describe") {
 }
 
 TEST_CASE("strategies.params: kMaxParams fit the schema, one more is refused") {
-  static_assert(kMaxParams == 128);
+  static_assert(kMaxParams == 256);
   CHECK(AtMax::schema().size() == kMaxParams);
-  CHECK(AtMax::schema().find("pp_7") != nullptr);
-  // The 129th would otherwise be dropped and stay at its default whatever the configuration says.
+  CHECK(AtMax::schema().find("pF_7") != nullptr);
+  // The 257th would otherwise be dropped and stay at its default whatever the configuration says.
   CHECK_THROWS_WITH_AS(static_cast<void>(OneOver::schema()),
-                       doctest::Contains("at most 128 parameters"),
+                       doctest::Contains("at most 256 parameters"),
                        std::invalid_argument);
 }
 

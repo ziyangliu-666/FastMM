@@ -469,7 +469,7 @@ Defining the class raises `TypeError` when:
 
 - an `@fastmm.every` method has another signature or a hook's name;
 - the class has `@fastmm.every` methods but no hot hooks;
-- it has more than 128 parameters;
+- it has more than 256 parameters;
 - a parameter or `State` field is named `publish` or `inst`.
 
 Hot hooks run on the engine thread. `on_start`, the `@fastmm.every` methods and `on_stop` run on a slow thread: they read the snapshot, recent rows and fills the engine publishes, and send values back with `publish()`.

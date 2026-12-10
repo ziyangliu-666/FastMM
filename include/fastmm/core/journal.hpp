@@ -83,10 +83,11 @@ inline constexpr std::uint8_t kHeaderOwnInFeed = 1U << 2;
 // engine_clock_ns is valid: a part after the first, which begins in the middle of the engine
 // clock's chain of kEngineTime deltas.
 inline constexpr std::uint8_t kHeaderEngineClock = 1U << 3;
-// Parameter table entries (kMaxParams): 32, then 64, 128 since 2026-10. The format is unchanged
-// (the table is variable length); a reader built with 32 refuses a file with more entries, one
-// built with 64 keeps the first 64 and drops updates of the rest (params_dropped).
-inline constexpr std::size_t kJournalMaxParams = 128;
+// Parameter table entries (kMaxParams): 32, then 64, 128 since 2026-10, 256 since 2026-12. The
+// format is unchanged (the table is variable length); a reader built with 32 refuses a file with
+// more entries, one built with 64 or 128 keeps its first entries and drops updates of the rest
+// (params_dropped).
+inline constexpr std::size_t kJournalMaxParams = 256;
 
 class ParamSchema;
 
