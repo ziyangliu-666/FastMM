@@ -935,6 +935,81 @@ TEST_CASE("core.engine: a Live that announces no reconciliation ends the blindne
   CHECK(ctx.send(hedge_order()).has_value());
 }
 
+// An order still in flight when its venue stops cannot be cancelled then; the quote manager looks
+// after its own, nothing else looks after an order the strategy sent.
+TEST_CASE("core.engine: an order in flight when trading stops is cancelled once it is acked") {
+  Fixture f(false);
+  auto& ctx = f.engine->context();
+  f.push_book("100.00", "100.02", 1, true);
+  f.drain();
+  f.ack_all_new();
+  f.drain();
+  const auto acked = [&](ClientOrderId id) {
+    OrderAckMsg a{};
+    init_header(a, EventType::OrderAck, InstrumentId{0}, VenueId{0});
+    a.cl_ord_id = id;
+    a.venue_order_id = "V";
+    f.push(a);
+    f.drain();
+  };
+  const auto stop = [&](ControlCommand cmd, std::uint64_t arg = 0) {
+    ControlMsg c{};
+    init_header(c, EventType::Control, InstrumentId{}, VenueId{0});
+    c.command = cmd;
+    c.arg = arg;
+    f.push(c);
+    f.drain();
+  };
+  NewOrderRequest req = hedge_order();
+  SUBCASE("kill switch") {
+    const auto id = ctx.send(req);
+    REQUIRE(id.has_value());
+    stop(ControlCommand::TripKill);
+    CHECK(f.state(*id) == OrderState::PendingNew);
+    acked(*id);
+    CHECK(f.state(*id) == OrderState::PendingCancel);
+  }
+  SUBCASE("venue kill") {
+    const auto id = ctx.send(req);
+    REQUIRE(id.has_value());
+    stop(ControlCommand::TripVenueKill, static_cast<std::uint64_t>(KillReason::VenueFatal));
+    acked(*id);
+    CHECK(f.state(*id) == OrderState::PendingCancel);
+  }
+  SUBCASE("lease lost") {
+    const auto id = ctx.send(req);
+    REQUIRE(id.has_value());
+    stop(ControlCommand::Lease, 0);
+    acked(*id);
+    CHECK(f.state(*id) == OrderState::PendingCancel);
+  }
+  SUBCASE("a replace in flight, refused after the kill") {
+    const auto id = ctx.send(req);
+    REQUIRE(id.has_value());
+    acked(*id);
+    f.transport.replace = true;
+    REQUIRE(ctx.replace(*id, px("99.40"), qt("0.01")).has_value());
+    REQUIRE(f.state(*id) == OrderState::PendingReplace);
+    stop(ControlCommand::TripKill);
+    OrderRejectMsg rej{};
+    init_header(rej, EventType::OrderReject, InstrumentId{0}, VenueId{0});
+    rej.cl_ord_id = f.engine->oms().get(f.engine->oms().find(*id)).pending_cl_ord_id;
+    rej.reason = RejectReason::VenueReject;
+    f.push(rej);
+    f.drain();
+    CHECK(f.state(*id) == OrderState::PendingCancel);
+  }
+  SUBCASE("an IOC ends by itself: no cancel") {
+    req.tif = TimeInForce::Ioc;
+    const auto id = ctx.send(req);
+    REQUIRE(id.has_value());
+    stop(ControlCommand::TripKill);
+    const std::size_t cancels = f.transport.count(EventType::OutCancel);
+    acked(*id);
+    CHECK(f.transport.count(EventType::OutCancel) == cancels);
+  }
+}
+
 // 12-15: the venue kill's cancels went out on the WS API connection, which the venue closed a few
 // milliseconds later; their answers never came, and 104 orders rested for nine hours.
 TEST_CASE("core.engine: a cancel the reconciliation finds still open is sent again") {

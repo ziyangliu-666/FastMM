@@ -207,7 +207,7 @@ The price collar, the fat-finger check, inverse loadings and the FX rates use th
 
 The kill switch has one global bit and one bit per venue, and any thread can set them. While a bit is set, checks 1 and 2 refuse every new order and replace. The global bit lets through the reduce-only orders of an operator's `flatten`; a venue bit refuses them too.
 
-Tripping the global bit turns quoting off (`on_quoting(false)`), pulls every quote and cancels every working order. Tripping a venue bit does the same for that venue's instruments. `fastmm-top` shows the reason each bit was first set.
+Tripping the global bit turns quoting off (`on_quoting(false)`), pulls every quote and cancels every working order; an order whose new or replace was in flight is cancelled when the venue answers it. Tripping a venue bit does the same for that venue's instruments. `fastmm-top` shows the reason each bit was first set.
 
 | Switch | Trips when |
 |---|---|

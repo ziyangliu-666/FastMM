@@ -3678,6 +3678,9 @@ class Engine {
     if (u.changed) {
       emit_order(u);
       if constexpr (has_hook(Hook::OrderUpdate)) strategy_.on_order_update(ctx_, u);
+      if ((u.prev == OrderState::PendingNew || u.prev == OrderState::PendingReplace) &&
+          u.handle.valid() && FASTMM_UNLIKELY(orders_stopped()))
+        cancel_if_stopped(u.handle);
     }
     flush_out();
   }
@@ -3698,9 +3701,6 @@ class Engine {
       health_.on_ack(u.order.venue, now_ - u.order.created, now_);
     if (u.changed && u.prev == OrderState::PendingReplace && !keep) queue_.remove(u.slot);
     after_oms_update(u, m.hdr);
-    // An order in flight when reduce-only mode came on could not be cancelled then.
-    if (FASTMM_UNLIKELY(permits_.reduce_count() != 0) && u.changed && u.handle.valid())
-      cancel_if_adding(u.handle);
   }
   void on_order_reject(const OrderRejectMsg& m) noexcept {
     own_inbound(m.hdr);
@@ -4901,10 +4901,21 @@ class Engine {
     const std::int64_t q = positions_.get(id).qty.raw;
     return q == 0 || (q > 0) == (side == Side::Buy);
   }
-  FASTMM_NOINLINE void cancel_if_adding(Handle<Order> h) noexcept {
+  // Something may have cancelled the working orders of the session or of a venue: a kill switch, a
+  // lost lease, a hand-over, reduce-only.
+  [[nodiscard]] bool orders_stopped() const noexcept {
+    return permits_.session() != 0 || permits_.reduce_count() != 0 || risk_.kill_flags() != 0;
+  }
+  // An order that was in flight (its new order or its replace) when that happened could not be
+  // cancelled then; it is once the venue has answered. An IOC or FOK ends by itself.
+  FASTMM_NOINLINE void cancel_if_stopped(Handle<Order> h) noexcept {
     if (!oms_.is_live(h)) return;
     const Order& o = oms_.get(h);
-    if (!o.is_working() || !reduce_only(o.instrument) || !adds(o.instrument, o.side)) return;
+    if (!o.is_working()) return;
+    const bool rests = o.tif != TimeInForce::Ioc && o.tif != TimeInForce::Fok;
+    const bool stopped = rests && (risk_.killed() || risk_.venue_killed(o.venue) || lease_lost() ||
+                                   (handed_over_ && (handover_kept_ & venue_mask(o.venue)) == 0));
+    if (!stopped && !(reduce_only(o.instrument) && adds(o.instrument, o.side))) return;
     enter_api();
     static_cast<void>(submit_cancel(h));
     flush_out();
@@ -6971,9 +6982,9 @@ class Engine {
       static_cast<void>(submit_cancel(spare));
       flush_out();
     }
-    // Reduce-only mode (the session's, a venue's, an instrument's) leaves no order resting that
-    // adds to the position, an adopted one included.
-    if (FASTMM_UNLIKELY(permits_.reduce_count() != 0)) cancel_if_adding(u.handle);
+    // What cancelled the session's own orders (a kill switch, reduce-only) leaves no adopted one
+    // resting either.
+    if (FASTMM_UNLIKELY(orders_stopped())) cancel_if_stopped(u.handle);
     return true;
   }
 
