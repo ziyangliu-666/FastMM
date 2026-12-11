@@ -1997,7 +1997,7 @@ class Engine {
       // The max_loss budget's band for this instrument no longer holds once its mid leaves it.
       if (mid.raw <= risk_lo_[id.value] || mid.raw >= risk_hi_[id.value]) risk_band_stale_ = true;
       if (FASTMM_UNLIKELY(fx_on_) && cfg_.fx.prices[id.value] != 0) on_fx_mid(id, mid);
-      if (risk_.on_pnl(net_pnl())) on_kill(KillReason::MaxLoss);
+      check_loss();
     } else {
       if (FASTMM_UNLIKELY(fx_on_) && cfg_.fx.prices[id.value] != 0)
         risk_.on_fx_book(cfg_.fx.prices[id.value] - 1U, false);
@@ -2430,7 +2430,7 @@ class Engine {
     if (FASTMM_UNLIKELY(!instruments_.contains(id))) return;
     if (perp_.on_report(m, now_)) {
       positions_.mark(id, m.mark_price, instruments_.get(id));
-      if (risk_.on_pnl(net_pnl())) on_kill(KillReason::MaxLoss);
+      check_loss();
     }
     if constexpr (has_hook(Hook::PerpState)) strategy_.on_perp_state(ctx_, id, m);
     flush_out();
@@ -3542,7 +3542,7 @@ class Engine {
               FeeAsset::Quote,
               u,
               nullptr);
-    if (risk_.on_pnl(net_pnl())) on_kill(KillReason::MaxLoss);
+    check_loss();
   }
 
   // ---- execution view: own quantity and queue position ------------------------------------------
@@ -3761,7 +3761,11 @@ class Engine {
     const OmsUpdate u = oms_.on_fill(f);
     if (u.action == OmsAction::Duplicate) return;
     ++stats_.fills;
-    if (FASTMM_UNLIKELY((f.flags & OrderFillMsg::kReplayed) != 0)) ++stats_.replayed_fills;
+    const bool replayed = (f.flags & OrderFillMsg::kReplayed) != 0;
+    if (FASTMM_UNLIKELY(replayed)) {
+      ++stats_.replayed_fills;
+      catching_up(f.hdr.venue);
+    }
     // A fill for an order that is no longer open (late fill) or was never ours still changes the
     // position: without an instrument in the OMS snapshot, the fill itself says what was traded.
     const bool from_order = u.order.instrument.valid();
@@ -3769,7 +3773,7 @@ class Engine {
     const Side side = from_order ? u.order.side : f.side;
     const bool known_instrument = instruments_.contains(id);
     if (FASTMM_UNLIKELY(queue_on_) && known_instrument && f.liquidity == Liquidity::Maker &&
-        (f.flags & OrderFillMsg::kReplayed) == 0)
+        !replayed)
       queue_.on_own_fill(id, side, f.qty, f.hdr.exch_ts.valid() ? f.hdr.exch_ts : f.hdr.recv_ts);
     Qty booked = f.qty;
     Notional fee = f.fee;
@@ -3825,7 +3829,7 @@ class Engine {
       const std::int64_t pos_before = positions_.get(id).qty.raw;
       if (booked.is_positive()) {
         positions_.on_fill(id, side, f.price, booked, fee, inst);
-        exposure_position(id, true);
+        exposure_position(id, !replayed);
       }
       if (FASTMM_UNLIKELY(pools_on_) && booked.is_positive())
         note_held(id, from_order ? u.order.venue : f.hdr.venue, side, booked);
@@ -3857,14 +3861,12 @@ class Engine {
                            (u.order.cum_qty - f.qty).raw <= 0,
                            now_.ns);
       }
-      if (risk_.on_pnl(net_pnl())) on_kill(KillReason::MaxLoss);
+      check_loss();
       // The fill-cluster guard counts the maker fills of quotes (orders the QuoteManager placed).
-      if (FASTMM_UNLIKELY(cluster_on_) && f.liquidity == Liquidity::Maker && u.known &&
-          (f.flags & OrderFillMsg::kReplayed) == 0 &&
+      if (FASTMM_UNLIKELY(cluster_on_) && f.liquidity == Liquidity::Maker && u.known && !replayed &&
           QuoteManager::is_quote_tag(u.order.user_tag) && cluster_.on_fill(id, side, now_))
         on_fill_cluster(side);
-      if (FASTMM_UNLIKELY(hazard_on_) && f.liquidity == Liquidity::Maker && u.known &&
-          (f.flags & OrderFillMsg::kReplayed) == 0 &&
+      if (FASTMM_UNLIKELY(hazard_on_) && f.liquidity == Liquidity::Maker && u.known && !replayed &&
           QuoteManager::is_quote_tag(u.order.user_tag) && hazard_.group_of(id) != Hazard::kNoGroup)
         hazard_fill(inst, side, f);
     } else if (stats_.unknown_instrument_fills++ == 0) {
@@ -3873,7 +3875,7 @@ class Engine {
     if (u.action == OmsAction::UnknownFill) {
       // An execution replayed from before this session (a carried-over position, or a trade made
       // outside FastMM) names no order of ours; it is booked, and it is not an error.
-      if ((f.flags & OrderFillMsg::kReplayed) != 0) {
+      if (replayed) {
         ++stats_.replayed_foreign_fills;
         FASTMM_LOG_INFO("execution {} of {} @ {} on no order of this session booked from the venue",
                         f.exec_id,
@@ -3945,16 +3947,17 @@ class Engine {
       return;
     }
     ++funding_->stats.payments;
+    if ((m.flags & FundingMsg::kReplayed) != 0) catching_up(m.hdr.venue);
     positions_.on_funding(id, m.amount);
     emit_funding(m);
-    if (risk_.on_pnl(net_pnl())) on_kill(KillReason::MaxLoss);
+    check_loss();
   }
 
   void on_position_update(const PositionUpdateMsg& m) noexcept {
     if (!instruments_.contains(m.hdr.instrument)) return;
     set_reported_position(m.hdr.instrument, m.hdr.venue, m.qty, m.avg_px);
     emit_position(m.hdr.instrument);
-    if (risk_.on_pnl(net_pnl())) on_kill(KillReason::MaxLoss);
+    check_loss();
   }
 
   // A venue's report of an instrument's position. With a pool each account reports its own, and
@@ -4596,7 +4599,7 @@ class Engine {
       // the state as of now.
       capture_state();
     }
-    if (risk_.on_pnl(net_pnl())) on_kill(KillReason::MaxLoss);
+    check_loss();
     publish_live(latency_pub_.load());
   }
 
@@ -4769,7 +4772,7 @@ class Engine {
         if (instruments_.contains(m.hdr.instrument)) {
           set_reported_position(m.hdr.instrument, m.hdr.venue, m.position_qty, m.avg_px);
           emit_position(m.hdr.instrument);  // a session killed before it trades keeps it too
-          if (risk_.on_pnl(net_pnl())) on_kill(KillReason::MaxLoss);
+          check_loss();
         }
         break;
       case ReconcileMsg::Kind::End: {
@@ -4780,6 +4783,10 @@ class Engine {
         oms_.reconcile_end([&](const OmsUpdate& u) { after_oms_update(u, m.hdr); }, m.hdr.venue);
         reconciling_ &= ~venue_mask(m.hdr.venue);
         sync_reconcile_permit();
+        if ((catching_up_ & venue_mask(m.hdr.venue)) != 0) {
+          catching_up_ &= ~venue_mask(m.hdr.venue);
+          check_loss();
+        }
         if (FASTMM_UNLIKELY(lost.size() != 0)) resend_lost_cancels(m.hdr.venue, lost);
         if (FASTMM_UNLIKELY((relink_begun_ & venue_mask(m.hdr.venue)) != 0)) {
           relink_begun_ &= ~venue_mask(m.hdr.venue);
@@ -5066,6 +5073,26 @@ class Engine {
       ++stats_.flatten_orders;
     }
     return true;
+  }
+
+  // [risk] max_loss against the session's net PnL now. Not while a venue's execution replay is
+  // being booked: its fills are old and marked at today's prices one by one, so between a fill that
+  // opened a position and the one that closed it the PnL is that of a position nobody holds. The
+  // End of the reconciliation the replay runs ahead of judges the whole.
+  FASTMM_FORCE_INLINE void check_loss() noexcept {
+    if (FASTMM_UNLIKELY(catching_up_ != 0) && catch_up_holds()) return;
+    if (risk_.on_pnl(net_pnl())) on_kill(KillReason::MaxLoss);
+  }
+  // Before the venue's first reconciliation no order goes anywhere, so the check waits for it as
+  // long as it takes; later, other venues may be trading and it waits kCatchUpLimit at most.
+  [[nodiscard]] FASTMM_NOINLINE bool catch_up_holds() const noexcept {
+    return (awaiting_ & catching_up_) != 0 || now_ < catch_up_until_;
+  }
+  // The venue replayed a fill or a funding payment from its history.
+  FASTMM_NOINLINE void catching_up(VenueId venue) noexcept {
+    if (venue.value >= kMaxVenues) return;
+    if (catching_up_ == 0) catch_up_until_ = now_ + kCatchUpLimit;
+    catching_up_ |= venue_mask(venue);
   }
 
   // The global flag is already set. KillReason::Requested: the control thread asked for it
@@ -6592,7 +6619,7 @@ class Engine {
     positions_.adjust(id, qty, px, inst);
     exposure_position(id, false);
     emit_position(id);
-    if (risk_.on_pnl(net_pnl())) on_kill(KillReason::MaxLoss);
+    check_loss();
   }
   [[nodiscard]] bool transfer_busy(VenueId primary, std::string_view asset) const noexcept {
     if (primary.value >= kMaxVenues) return false;
@@ -7931,6 +7958,9 @@ class Engine {
   VenueMask awaiting_ = 0;
   // awaiting_ | blind_: the order path's one test.
   VenueMask gate_ = 0;
+  // Bit per venue from its first replayed execution to the End of its reconciliation (check_loss).
+  VenueMask catching_up_ = 0;
+  static constexpr Duration kCatchUpLimit = seconds(10);
   // Bit per venue whose first reconciliation adopts an earlier session's orders (adopt_venues).
   VenueMask adopting_ = 0;
   // ControlCommand::HandOver: the session handed its orders over; the venues whose orders stay.
@@ -8145,6 +8175,7 @@ class Engine {
   VenueMask blind_ = 0;
   VenueMask relinked_ = 0;
   VenueMask relink_begun_ = 0;
+  Timestamp catch_up_until_{};  // check_loss waits no longer than this once orders may go out
 };
 
 }  // namespace fastmm

@@ -1248,6 +1248,67 @@ TEST_CASE("core.engine: max_loss counts the pnl carried over from earlier sessio
   CHECK(run(true) == KillReason::MaxLoss);  // 0.009 was already gone
 }
 
+// A venue's execution replay books old fills one by one at today's marks. A position opened and
+// closed while the session was down shows a loss between the two that nobody has: max_loss judges
+// the replay once the reconciliation it runs ahead of has ended.
+TEST_CASE("core.engine: max_loss judges an execution replay when its reconciliation ends") {
+  bool awaiting = false;
+  SUBCASE("before the first reconciliation") {
+    awaiting = true;
+  }
+  SUBCASE("after a reconnect") {}
+  static bool s_awaiting = false;
+  s_awaiting = awaiting;
+  Fixture f(false, [](EngineConfig& cfg) {
+    cfg.risk.max_loss = Notional::from_decimal("0.05").value();
+    if (s_awaiting) cfg.await_reconcile = 1;
+  });
+  f.push_book("90.00", "90.02", 1, true);
+  f.drain();
+  const auto replay = [&](Side side, const char* p, const char* exec) {
+    OrderFillMsg m{};
+    init_header(m, EventType::OrderFill, InstrumentId{0}, VenueId{0});
+    m.side = side;
+    m.price = px(p);
+    m.qty = qt("0.01");
+    m.exec_id = exec;
+    m.flags = OrderFillMsg::kReplayed;
+    f.push(m);
+    f.drain();
+  };
+  replay(Side::Buy, "100.00", "r1");  // 0.0999 under water at today's mid
+  CHECK_FALSE(f.engine->risk().killed());
+  f.push_book("90.01", "90.03", 2, true);  // nor does a book in between judge it
+  f.drain();
+  CHECK_FALSE(f.engine->risk().killed());
+  SUBCASE("closed by the replay") {
+    replay(Side::Sell, "99.90", "r2");  // 0.001 lost for real
+    f.reconcile(ReconcileMsg::Kind::Begin);
+    f.reconcile(ReconcileMsg::Kind::End);
+    f.drain();
+    CHECK(f.engine->position(InstrumentId{0}).qty.is_zero());
+    CHECK_FALSE(f.engine->risk().killed());
+    // The limit is back: the same loss on a position that is held trips it.
+    f.fill(ClientOrderId{0x77}, Side::Buy, "100.00", "0.01", "live");
+    f.drain();
+    CHECK(f.engine->kill_reason() == KillReason::MaxLoss);
+  }
+  SUBCASE("a loss still there at the end trips") {
+    f.reconcile(ReconcileMsg::Kind::Begin);
+    f.drain();
+    CHECK_FALSE(f.engine->risk().killed());
+    f.reconcile(ReconcileMsg::Kind::End);
+    f.drain();
+    CHECK(f.engine->kill_reason() == KillReason::MaxLoss);
+  }
+  SUBCASE("an End that does not come: judged after 10 s, unless no order can go out") {
+    f.clock.advance(seconds(11));
+    f.push_book("90.00", "90.02", 3, true);
+    f.drain();
+    CHECK(f.engine->risk().killed() == !awaiting);
+  }
+}
+
 // The fills behind a cum_qty the venue reports but never sent used to vanish: the OMS counters
 // moved and the position did not.
 TEST_CASE("core.engine: a reconciliation cum_qty jump is booked as a synthetic fill") {

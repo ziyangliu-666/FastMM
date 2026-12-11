@@ -580,6 +580,28 @@ TEST_CASE("core.engine: a factor limit refuses an order on any instrument that l
   CHECK(d.engine->stats().risk_rejects_by_reason[RejectReason::MaxUnderlyingNet] == 4);
 }
 
+// Old executions a venue replays from its history move the net, not the window: nothing traded now.
+TEST_CASE("core.engine: a factor's window does not count replayed fills") {
+  FactorSpec f;
+  f.window_ms = 1000;
+  f.max_change = "0.005";
+  f.hold_ms = 300;
+  Desk d(f);
+  d.quote_all();
+  OrderFillMsg m{};
+  init_header(m, EventType::OrderFill, InstrumentId{0}, VenueId{0});
+  m.side = Side::Buy;
+  m.price = px("100");
+  m.qty = qt("0.01");
+  m.exec_id = "old";
+  m.flags = OrderFillMsg::kReplayed;
+  d.push(m);
+  d.drain();
+  CHECK(d.idx().net == qt("0.01"));
+  CHECK(d.idx().window_change.is_zero());
+  CHECK(d.idx().held == 0);
+}
+
 TEST_CASE("core.engine: a factor's window holds the adding side of every member, then lets go") {
   FactorSpec f;
   f.window_ms = 1000;
