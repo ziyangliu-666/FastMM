@@ -410,6 +410,29 @@ TEST_CASE("core.engine.hooks: Fill fields for own, base-fee, late, unknown and t
   CHECK(r.engine->stats().unconverted_fees == 1);
 }
 
+// The cancel ack said 0.01 had filled, booked then at the order's price without a fee: the
+// execution that names it tells the strategy its commission, and moves the position by that
+// commission alone.
+TEST_CASE("core.engine.hooks: a fill that names an estimate carries its fee") {
+  Rig<Spy> r;
+  r.book(kId, "100.00", "100.02");
+  auto& ctx = r.ctx();
+  const auto id = ctx.send(NewOrderRequest::limit(kId, Side::Buy, px("99.90"), qt("0.01")));
+  REQUIRE(id);
+  r.ack_all();
+  OrderCancelAckMsg gone{};
+  init_header(gone, EventType::OrderCancelAck, kId, VenueId{0});
+  gone.cl_ord_id = *id;
+  gone.cum_qty = qt("0.01");
+  r.push(gone);
+  REQUIRE(r.engine->position(kId).qty == qt("0.01"));
+  r.fill(kId, *id, Side::Buy, "99.90", "0.01", "0.00001", FeeAsset::Base, "b1");
+  REQUIRE(r.strategy.fills.size() == 1);
+  CHECK(r.strategy.fills[0].qty == qt("0.01"));
+  CHECK(r.strategy.fills[0].fee == Notional::from_decimal("0.000999").value());
+  CHECK(r.strategy.fills[0].position_delta == qt("-0.00001"));
+}
+
 TEST_CASE("core.engine.hooks: ctx.pull_all_quotes records a serialize latency sample") {
   Rig<Spy> r;
   r.strategy.quote_on_book = true;

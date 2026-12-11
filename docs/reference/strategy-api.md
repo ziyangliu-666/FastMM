@@ -839,7 +839,7 @@ static_assert(std::same_as<decltype(Fill::msg), const OrderFillMsg*>);
 |---|---|
 | `instrument`, `side` | the order's, else the fill message's |
 | `price`, `qty` | this execution |
-| `position_delta` | signed change of the position; differs from `qty` when the commission is charged in the base asset |
+| `position_delta` | signed change of the position; differs from `qty` when the commission is charged in the base asset, or when the venue had already reported part of this execution as filled and the engine had booked it |
 | `fee` | fee in the settlement currency as booked |
 | `fee_converted` | false when the commission was in a third asset, such as BNB, and not booked |
 | `liquidity` | `Maker`, `Taker` or `Unknown` |

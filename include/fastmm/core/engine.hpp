@@ -3777,6 +3777,7 @@ class Engine {
       queue_.on_own_fill(id, side, f.qty, f.hdr.exch_ts.valid() ? f.hdr.exch_ts : f.hdr.recv_ts);
     Qty booked = f.qty;
     Notional fee = f.fee;
+    Notional exec_fee{};  // what this execution cost, whichever path books it
     // A parser that leaves fee_asset unset would let a byte of its scratch buffer decide how the
     // fill is booked. An out-of-range value is booked as Quote, the neutral case, and counted.
     FeeAsset fee_asset = f.fee_asset;
@@ -3810,11 +3811,11 @@ class Engine {
       // Quantity a synthetic fill already put in the position is not booked again: this execution
       // names what the estimate could only guess, so it replaces its price and its fee. The rest of
       // the execution is an ordinary fill; the fee belongs to the correction, which adds it whole.
-      const Notional exec_fee = fee;  // what this execution cost, whichever path books it
+      exec_fee = fee;
       Qty named{};
       if (FASTMM_UNLIKELY(!u.corrected_qty.is_zero())) {
         const Qty corrected = u.corrected_qty < booked ? u.corrected_qty : booked;
-        named = corrected;
+        named = u.corrected_qty;
         ++stats_.corrected_fills;
         FASTMM_LOG_INFO("order {}: execution {} of {} at {} replaces the estimate booked at {}",
                         encode_cl_ord_id(f.cl_ord_id),
@@ -3823,15 +3824,20 @@ class Engine {
                         f.price,
                         u.synthetic_px);
         positions_.correct_fill(id, side, u.synthetic_px, f.price, corrected, fee, inst);
-        booked = booked - corrected;
+        // Negative when a buy paid its commission in the base asset: the estimate booked the whole
+        // quantity, and that part of it never arrived. It leaves at the price it was booked at.
+        booked = booked - named;
         fee = Notional{};
       }
       const std::int64_t pos_before = positions_.get(id).qty.raw;
       if (booked.is_positive()) {
         positions_.on_fill(id, side, f.price, booked, fee, inst);
         exposure_position(id, !replayed);
+      } else if (FASTMM_UNLIKELY(booked.is_negative())) {
+        positions_.adjust(id, side == Side::Buy ? booked : -booked, u.synthetic_px, inst);
+        exposure_position(id, false);
       }
-      if (FASTMM_UNLIKELY(pools_on_) && booked.is_positive())
+      if (FASTMM_UNLIKELY(pools_on_) && !booked.is_zero())
         note_held(id, from_order ? u.order.venue : f.hdr.venue, side, booked);
       if (FASTMM_UNLIKELY(balances_live_)) {
         // The same for the assets: the quantity the synthetic fill moved already is only repriced,
@@ -3898,7 +3904,7 @@ class Engine {
         fill.price = f.price;
         fill.qty = f.qty;
         fill.position_delta = side == Side::Buy ? booked : -booked;
-        fill.fee = fee;
+        fill.fee = exec_fee;
         fill.fee_converted = fee_asset != FeeAsset::Other;
         fill.liquidity = f.liquidity;
         fill.known = u.known;

@@ -1010,6 +1010,43 @@ TEST_CASE("core.engine: an order in flight when trading stops is cancelled once 
   }
 }
 
+// A cancel ack that names a fill books its whole quantity at the order's price; the execution then
+// says the commission was paid in the base asset, so part of it never arrived.
+TEST_CASE("core.engine: an execution's base-asset commission comes off the estimate it names") {
+  Fixture f(false);
+  f.push_book("100.00", "100.02", 1, true);
+  f.drain();
+  f.ack_all_new();
+  f.drain();
+  const OutNewOrderMsg bid = f.news().at(0);
+  REQUIRE(bid.side == Side::Buy);
+  OrderCancelAckMsg gone{};
+  init_header(gone, EventType::OrderCancelAck, InstrumentId{0}, VenueId{0});
+  gone.cl_ord_id = bid.cl_ord_id;
+  gone.cum_qty = qt("0.01");
+  f.push(gone);
+  f.drain();
+  const Position& pos = f.engine->position(InstrumentId{0});
+  REQUIRE(pos.qty == qt("0.01"));
+  OrderFillMsg m{};
+  init_header(m, EventType::OrderFill, InstrumentId{0}, VenueId{0});
+  m.cl_ord_id = bid.cl_ord_id;
+  m.side = Side::Buy;
+  m.price = px("99.90");
+  m.qty = qt("0.01");
+  m.cum_qty = qt("0.01");
+  m.exec_id = "b1";
+  m.liquidity = Liquidity::Maker;
+  m.fee = Notional::from_decimal("0.00001").value();
+  m.fee_asset = FeeAsset::Base;
+  f.push(m);
+  f.drain();
+  // As when the execution comes first ("fee in base" above).
+  CHECK(pos.qty == qt("0.00999"));
+  CHECK(pos.fees == Notional::from_decimal("0.000999").value());
+  CHECK(pos.realized.is_zero());
+}
+
 // 12-15: the venue kill's cancels went out on the WS API connection, which the venue closed a few
 // milliseconds later; their answers never came, and 104 orders rested for nine hours.
 TEST_CASE("core.engine: a cancel the reconciliation finds still open is sent again") {
