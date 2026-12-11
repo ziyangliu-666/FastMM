@@ -707,10 +707,17 @@ struct ConnectionStateMsg {
   // reason_code of a Disconnected naming an instrument on channel 0: the venue stopped that
   // instrument's market data because the engine asked it to (ControlCommand::MdDemand).
   static constexpr std::int32_t kMdReleased = 0x4d44;
+  // flags of a Live on channel 1: the venue reconciles its orders and executions now (a Reconcile
+  // Begin ... End follows), so the engine keeps the venue's new orders refused until that End.
+  static constexpr std::uint8_t kReconcileFollows = 1;
   EventHeader hdr;
   ConnState state;
   std::uint8_t channel;  // 0 = market data, 1 = order/user stream
-  std::uint8_t pad0_[2];
+  // Channel 1: which of the venue's private connections this is, when it has more than one (a
+  // user stream and an order connection, say). Channel 1 is live when every link that reported
+  // is: one link coming back does not hide another that is still down.
+  std::uint8_t link;
+  std::uint8_t flags;  // kReconcileFollows
   std::int32_t reason_code;
   std::uint8_t pad_[56];
 };

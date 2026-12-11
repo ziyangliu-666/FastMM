@@ -202,16 +202,21 @@ inline bool emit_instrument_list(EventSink& sink,
   return sink.push(m.hdr);
 }
 
-// channel: 0 = market data, 1 = order/user stream (ConnectionStateMsg contract).
+// channel: 0 = market data, 1 = order/user stream (ConnectionStateMsg contract); link and flags
+// as ConnectionStateMsg::link and ::flags.
 inline void emit_connection_state(EventSink& sink,
                                   VenueId venue,
                                   std::uint8_t channel,
                                   ConnState state,
-                                  std::int32_t reason = 0) noexcept {
+                                  std::int32_t reason = 0,
+                                  std::uint8_t link = 0,
+                                  std::uint8_t flags = 0) noexcept {
   ConnectionStateMsg m{};
   init_header(m, EventType::ConnectionState, InstrumentId::invalid(), venue);
   m.state = state;
   m.channel = channel;
+  m.link = link;
+  m.flags = flags;
   m.reason_code = reason;
   m.hdr.recv_ts = wall_now();
   static_cast<void>(sink.push(m.hdr));

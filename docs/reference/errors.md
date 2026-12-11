@@ -92,7 +92,7 @@ Cancels skip every check, including the kill switch.
 | 34 | `InvalidState` | a cancel or replace for an order that is no longer working |
 | 35 | `DuplicateId` | the client order id is already in use, locally or at the venue |
 | 36 | `TransportFull` | the connector's outbound or REST queue was full; the message was dropped |
-| 37 | `NotReconciled` | never produced by the current code |
+| 37 | `NotReconciled` | the orders and executions are not reconciled: before every venue's first reconciliation, after a hand-over, or to a venue whose order or user stream is down, or back and not reconciled yet |
 | 38 | `InvalidTag` | `ctx.send` used a `user_tag` inside the quote manager's reserved range |
 | 39 | `OrderTableFull` | the connector's table of sent orders was full: 7168 working orders and replaces in flight, over every strategy behind a gateway |
 | 40 | `InvalidAccount` | `NewOrderRequest::account` named a venue outside the instrument's pool (`[venues.<x>] pool_of`) |

@@ -20,6 +20,7 @@ struct Order {
     kSeenInReconcile = 1U << 4,     // scratch flag during a reconcile pass
     kSynthetic = 1U << 5,           // created from reconcile (venue had it, we did not)
     kReplaceOldCanceled = 1U << 6,  // cancel-then-new replace: old leg already cancelled
+    kOpenAfterCancel = 1U << 7,     // scratch: the reconcile pass found it open, its cancel pending
   };
 
   ClientOrderId cl_ord_id;          // 8

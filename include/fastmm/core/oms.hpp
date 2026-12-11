@@ -627,7 +627,8 @@ class Oms {
     sc.bounded = sent_watermark.has_value();
     sc.watermark = sent_watermark.value_or(ClientOrderId{});
     pool_.for_each([&](Handle<Order>, Order& o) {
-      if (in_scope(o, venue)) o.flags &= static_cast<std::uint8_t>(~Order::kSeenInReconcile);
+      if (in_scope(o, venue))
+        o.flags &= static_cast<std::uint8_t>(~(Order::kSeenInReconcile | Order::kOpenAfterCancel));
     });
   }
   // Venue reports an open order. Unknown -> CancelUnknown (engine cancels by venue id).
@@ -642,6 +643,7 @@ class Oms {
     Order& o = pool_.get(h);
     u.prev = o.state;
     o.flags |= Order::kSeenInReconcile | Order::kReconciled;
+    if (o.state == OrderState::PendingCancel) o.flags |= Order::kOpenAfterCancel;
     if (!o.venue_order_id.empty() || !m.venue_order_id.empty()) o.venue_order_id = m.venue_order_id;
     absorb_cum(h, o, m.cum_qty, u);
     // The venue has it, so a new order was accepted. A cancel or replace is left pending: its ack

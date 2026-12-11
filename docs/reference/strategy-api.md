@@ -894,7 +894,7 @@ static_assert(std::same_as<decltype(PerpStateMsg::fields), std::uint8_t>);
 | `TradeMsg` | `aggressor` is the taker's side |
 | `TradeMsg::parties()` | who bought and who sold where the venue publishes it, else null; see below |
 | `OptionTickerMsg` | `mark_price` in the instrument's price unit; `underlying_price` and `index_price` in the underlying's quote currency; IVs annualised decimals (0.312 is 31.2 %); the venue's greeks; NaN for a field not sent |
-| `ConnectionStateMsg` | `state`: `Disconnected`, `Connecting`, `Live`, `Stale`, `Resyncing` or `Dead`; `channel` 0 market data, 1 order and user stream; `reason_code` venue-specific |
+| `ConnectionStateMsg` | `state`: `Disconnected`, `Connecting`, `Live`, `Stale`, `Resyncing` or `Dead`; `channel` 0 market data, 1 order and user stream; `link`, on channel 1, which of the venue's private connections (Binance: 0 the user stream, 1 the order connection); `flags` `kReconcileFollows` on a channel-1 `Live` the venue reconciles after; `reason_code` venue-specific |
 | `OmsUpdate` | `order` (snapshot after the transition), `prev` (the previous state), and the flags `known`, `changed`, `terminal` |
 | `BalanceMsg` | one asset of a venue account as reported, absolute amounts in `asset` at `exch_ts`; see below |
 

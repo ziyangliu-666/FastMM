@@ -354,6 +354,7 @@ class Engine {
     // An earlier session's orders are adopted only before this one has sent anything there.
     adopting_ = awaiting_ & cfg.adopt_venues;
     if (awaiting_ == 0) succession_.store(kSuccessionSettled, std::memory_order_relaxed);
+    gate_ = awaiting_;
     sync_reconcile_permit();
     if (cfg.reduce_only) permits_.set(PermitHolder::ReduceOnly, Permit::ReduceOnly);
     for (std::size_t v = 0; v < kMaxVenues; ++v) {
@@ -1248,7 +1249,7 @@ class Engine {
   // The pool members whose order link is live and whose kill switch is not engaged, as the
   // automatic routing sees them now.
   [[nodiscard]] bool account_usable(VenueId v) const noexcept {
-    return (order_link_down_ & venue_mask(v)) == 0 && !risk_.venue_killed(v);
+    return ((order_link_down_ | blind_) & venue_mask(v)) == 0 && !risk_.venue_killed(v);
   }
 
   // ---- homes (core/pool_homes.hpp) -------------------------------------------------------------
@@ -1524,6 +1525,9 @@ class Engine {
     enter_api();
     const Handle<Order> h = oms_.find(id);
     if (!h.valid()) return fail(RejectReason::UnknownOrder);
+    // A venue whose order or user stream is down, or back and not reconciled yet (on_private_link).
+    if (FASTMM_UNLIKELY((gate_ & venue_mask(oms_.get(h).venue)) != 0))
+      return fail(RejectReason::NotReconciled);
     auto r = submit_replace(h, px, qty);
     flush_out();
     return r;
@@ -4443,6 +4447,7 @@ class Engine {
     handed_over_ = true;
     handover_kept_ = kept;
     awaiting_ = kAllVenues;
+    gate_ = awaiting_ | blind_;
     permits_.set(PermitHolder::HandOver, Permit::Hold);
     sync_reconcile_permit();
     enter_api();
@@ -4602,17 +4607,7 @@ class Engine {
     const VenueId venue = m.hdr.venue;
     const InstrumentId only = m.hdr.instrument;
     const bool one = only.valid();
-    // The venue's order link, for the pool routing: a member whose link is not live gets no new
-    // orders until it is back.
-    if (m.channel == 1 && !one) {
-      if (m.state == ConnState::Live) {
-        const bool was_down = (order_link_down_ & venue_mask(venue)) != 0;
-        order_link_down_ &= ~venue_mask(venue);
-        if (FASTMM_UNLIKELY(homes_on_) && was_down) account_back(venue);
-      } else {
-        order_link_down_ |= venue_mask(venue);
-      }
-    }
+    if (m.channel == 1 && !one) on_private_link(m);
     if (m.state != ConnState::Live) {
       for (const Instrument& inst : instruments_) {
         if (inst.venue != venue || (one && inst.id != only)) continue;
@@ -4628,7 +4623,104 @@ class Engine {
     flush_out();
   }
 
-  void on_reconcile(const ReconcileMsg& m) noexcept {
+  // Channel 1, the venue's order and user streams: what its orders and fills arrive on. While a
+  // link of it is down the venue is blind: a fill there is not seen, so a new order or a replace
+  // to it is refused (NotReconciled) and its quotes are pulled (the Reconcile holder's Pull over
+  // the venue), whatever the strategy asks. The pool routing skips it too (order_link_down_).
+  // Coming back does not end that by itself: what happened meanwhile is known once the venue has
+  // reconciled its executions and orders, so a Live that announces a reconciliation
+  // (ConnectionStateMsg::kReconcileFollows) keeps the venue blind until the End of a
+  // reconciliation begun after it. A Live without it (a connector that does not reconcile on a
+  // reconnect) ends it at once.
+  FASTMM_NOINLINE void on_private_link(const ConnectionStateMsg& m) noexcept {
+    const VenueId venue = m.hdr.venue;
+    if (venue.value >= kMaxVenues) return;
+    const VenueMask bit = venue_mask(venue);
+    std::uint8_t& down = links_down_[venue.value];
+    const auto link = static_cast<std::uint8_t>(1U << (m.link & 7U));
+    if (m.state == ConnState::Live) {
+      down = static_cast<std::uint8_t>(down & ~link);
+    } else {
+      down |= link;
+    }
+    if (down != 0) {
+      order_link_down_ |= bit;
+      relinked_ &= ~bit;
+      relink_begun_ &= ~bit;
+      if ((blind_ & bit) == 0) {
+        blind_ |= bit;
+        gate_ = awaiting_ | blind_;
+        permits_.set(PermitHolder::Reconcile, Permit::Pull, venue);
+        FASTMM_LOG_WARN(
+            "{}: its order or user stream is down: no new order to it until it is back and has "
+            "reconciled",
+            venue_name(venue));
+      }
+      return;
+    }
+    const bool was_down = (order_link_down_ & bit) != 0;
+    order_link_down_ &= ~bit;
+    if (FASTMM_UNLIKELY(homes_on_) && was_down) account_back(venue);
+    if ((blind_ & bit) == 0) return;
+    if ((m.flags & ConnectionStateMsg::kReconcileFollows) != 0) {
+      relinked_ |= bit;  // see_again() at the End of the reconciliation it announced
+      return;
+    }
+    see_again(venue);
+  }
+  // A cancel whose order the snapshot still lists: the cancel may have gone with a connection
+  // that dropped before its answer (or before it reached the venue), and nothing else would send
+  // it again, so the order would rest unwatched. It is sent again; a venue that had cancelled it
+  // meanwhile answers an unknown order, which the order, ended by then, ignores.
+  // Orders whose cancel was pending when the snapshot listed them (Order::kOpenAfterCancel), not
+  // one the reconciliation itself cancels (an adopted order beyond the quote levels).
+  void lost_cancels(VenueId venue, HandleLists::List& out) const noexcept {
+    oms_.for_each_open_order([&](Handle<Order> h, const Order& o) {
+      if (o.venue == venue && o.state == OrderState::PendingCancel &&
+          o.has(Order::kOpenAfterCancel))
+        static_cast<void>(out.push_back(h));
+    });
+  }
+  FASTMM_NOINLINE void resend_lost_cancels(VenueId venue, const HandleLists::List& lost) noexcept {
+    std::size_t n = 0;
+    enter_api();
+    for (const Handle<Order> h : lost) {
+      if (!oms_.is_live(h)) continue;
+      const Order& o = oms_.get(h);
+      if (o.state != OrderState::PendingCancel) continue;
+      ++n;
+      OutCancelMsg c{};
+      init_header(c, EventType::OutCancel, o.instrument, o.venue);
+      c.hdr.recv_ts = now_;
+      c.cl_ord_id = o.cl_ord_id;
+      c.venue_order_id = o.venue_order_id;
+      queue_out(c.hdr);
+      ++stats_.cancels_sent;
+    }
+    if (n == 0) return;
+    FASTMM_LOG_WARN("{}: {} order(s) still open after their cancel: cancelling them again",
+                    venue_name(venue),
+                    n);
+    flush_out();
+  }
+  // submit_new's gate_ test (awaiting_ | blind_, one word for the order path), the rare case:
+  // before every first reconciliation nothing goes; a blind venue takes no order (the account
+  // named, or the instrument's venue outside a pool; a pool's routing skips blind members).
+  FASTMM_NOINLINE bool new_gated(const NewOrderRequest& req) const noexcept {
+    if (awaiting_ != 0) return true;
+    if (req.account.valid()) return (blind_ & venue_mask(req.account)) != 0;
+    return !pools_on_ && (blind_ & venue_mask(instruments_.get(req.instrument).venue)) != 0;
+  }
+  void see_again(VenueId venue) noexcept {
+    blind_ &= ~venue_mask(venue);
+    gate_ = awaiting_ | blind_;
+    permits_.set(PermitHolder::Reconcile, Permit::Quote, venue);
+    FASTMM_LOG_INFO("{}: its order and user streams are back and reconciled: orders to it resume",
+                    venue_name(venue));
+  }
+
+  // Rare (a reconciliation), and kept out of line so the event dispatch around it stays small.
+  FASTMM_NOINLINE void on_reconcile(const ReconcileMsg& m) noexcept {
     own_inbound(m.hdr);
     switch (m.kind) {
       case ReconcileMsg::Kind::Begin: {
@@ -4638,6 +4730,11 @@ class Engine {
         }
         reconciling_ |= venue_mask(m.hdr.venue);
         sync_reconcile_permit();
+        // The reconciliation a blind venue's return announced: its End ends the blindness.
+        if (FASTMM_UNLIKELY((relinked_ & venue_mask(m.hdr.venue)) != 0)) {
+          relinked_ &= ~venue_mask(m.hdr.venue);
+          relink_begun_ |= venue_mask(m.hdr.venue);
+        }
         reconcile_exact_ = (m.flags & ReconcileMsg::kExecutionsExact) != 0;
         if (reconcile_exact_) {
           ++stats_.exact_reconciles;
@@ -4675,12 +4772,19 @@ class Engine {
           if (risk_.on_pnl(net_pnl())) on_kill(KillReason::MaxLoss);
         }
         break;
-      case ReconcileMsg::Kind::End:
+      case ReconcileMsg::Kind::End: {
+        HandleLists::List lost = handle_lists_.take();
+        lost_cancels(m.hdr.venue, lost);
         // Orders the venue no longer has end like any other update, so the quote manager frees
         // their slots too.
         oms_.reconcile_end([&](const OmsUpdate& u) { after_oms_update(u, m.hdr); }, m.hdr.venue);
         reconciling_ &= ~venue_mask(m.hdr.venue);
         sync_reconcile_permit();
+        if (FASTMM_UNLIKELY(lost.size() != 0)) resend_lost_cancels(m.hdr.venue, lost);
+        if (FASTMM_UNLIKELY((relink_begun_ & venue_mask(m.hdr.venue)) != 0)) {
+          relink_begun_ &= ~venue_mask(m.hdr.venue);
+          see_again(m.hdr.venue);
+        }
         if (FASTMM_UNLIKELY(handed_over_)) break;  // nothing is sent again
         if (FASTMM_UNLIKELY((adopting_ & venue_mask(m.hdr.venue)) != 0)) {
           adopting_ &= ~venue_mask(m.hdr.venue);
@@ -4690,6 +4794,7 @@ class Engine {
         }
         if ((awaiting_ & venue_mask(m.hdr.venue)) != 0) {
           awaiting_ &= ~venue_mask(m.hdr.venue);
+          gate_ = awaiting_ | blind_;
           sync_reconcile_permit();
           if (awaiting_ == 0) {
             FASTMM_LOG_INFO(
@@ -4702,6 +4807,7 @@ class Engine {
         if (reconciling()) break;  // another venue's is still in progress
         resume_quotes();
         break;
+      }
     }
   }
 
@@ -5388,6 +5494,19 @@ class Engine {
   // the less aggressive one, so keeping it costs a fill at worst; the order the move would take is
   // left for a level with no order and for moves away from the touch. A venue that publishes no
   // budget (a backtest, a replay) always has room.
+  // A quote's replace the venue cannot take now: the order rests on a gated venue (a blind pool
+  // member; a blind venue's own instruments have their quotes pulled), or its move is not bought.
+  FASTMM_NOINLINE bool replace_stopped(const Order& o, QuoteAction& a) noexcept {
+    if ((gate_ & venue_mask(o.venue)) != 0) {
+      a.refused = RejectReason::NotReconciled;
+      return true;
+    }
+    if (capacity_on_ && !capacity_buys_move(o, a, false)) {
+      a.priced_out = true;
+      return true;
+    }
+    return false;
+  }
   [[nodiscard]] bool holds_move(const Order& o, Price target) const noexcept {
     const std::int64_t reserve = quotes_.params().room_reserve;
     if (reserve < 0) return false;
@@ -5493,10 +5612,7 @@ class Engine {
           a.held = true;
           return false;
         }
-        if (FASTMM_UNLIKELY(capacity_on_) && !capacity_buys_move(o, a, false)) {
-          a.priced_out = true;
-          return false;
-        }
+        if (FASTMM_UNLIKELY(capacity_on_ || gate_ != 0) && replace_stopped(o, a)) return false;
         if (FASTMM_UNLIKELY(
                 !quote_token(o.instrument,
                              o.side,
@@ -5529,7 +5645,7 @@ class Engine {
       if (!instruments_.contains(req.instrument) || not_trading(req.instrument) || !flatten)
         return fail(RejectReason::InstrumentDisabled);
     }
-    if (FASTMM_UNLIKELY(awaiting_ != 0)) return fail(RejectReason::NotReconciled);
+    if (FASTMM_UNLIKELY(gate_ != 0) && new_gated(req)) return fail(RejectReason::NotReconciled);
     const Instrument& inst = instruments_.get(req.instrument);
     const Timestamp now = now_;
     // The account it goes from: the instrument's venue, or one of its pool (an explicit account
@@ -5548,6 +5664,9 @@ class Engine {
       account = rt.account;
       if (!account.valid()) return fail(RejectReason::InvalidAccount);
       if (FASTMM_UNLIKELY(rt.spilled)) ++stats_.home_spills;
+      // A blind account the routing fell back to (account_usable skips them otherwise).
+      if (FASTMM_UNLIKELY((gate_ & venue_mask(account)) != 0))
+        return fail(RejectReason::NotReconciled);
       if (FASTMM_UNLIKELY(rt.assigns))
         static_cast<void>(apply_home(req.instrument, account, rt.source));
       // The account's order window is full up to its connector's cap, or the connector is paused
@@ -7799,13 +7918,15 @@ class Engine {
   // position is the store's plus whatever the execution replay has booked so far, so no order is
   // sent (NotReconciled) and quoting stays off until every one of them has.
   VenueMask awaiting_ = 0;
-  // The reconciliation in progress was preceded by a complete execution replay, so what it reports
-  // is the venue's own and nothing in it has to be estimated (ReconcileMsg::kExecutionsExact).
-  bool reconcile_exact_ = false;
+  // awaiting_ | blind_: the order path's one test.
+  VenueMask gate_ = 0;
   // Bit per venue whose first reconciliation adopts an earlier session's orders (adopt_venues).
   VenueMask adopting_ = 0;
   // ControlCommand::HandOver: the session handed its orders over; the venues whose orders stay.
   bool handed_over_ = false;
+  // The reconciliation in progress was preceded by a complete execution replay, so what it reports
+  // is the venue's own and nothing in it has to be estimated (ReconcileMsg::kExecutionsExact).
+  bool reconcile_exact_ = false;
   VenueMask handover_kept_ = 0;
   bool param_deadline_armed_ = false;  // param_deadline_ applies (max_param_age set, fresh)
   Timestamp param_deadline_{};
@@ -8005,6 +8126,14 @@ class Engine {
   // The cancel loops' lists of orders (mass_cancel, a venue kill, reduce-only, ...).
   HandleLists handle_lists_{oms_.order_slots()};
   QueueTracker queue_{cfg_.queue_conservatism_bps, oms_.order_slots()};
+  // Cold, and last so the members the order path reads keep their places: per venue, a bit per
+  // channel-1 link (ConnectionStateMsg::link) that is down; the venues blind since a channel-1
+  // link went down (on_private_link), and of those the ones back whose announced reconciliation
+  // has not begun, and the ones whose has.
+  std::array<std::uint8_t, kMaxVenues> links_down_{};
+  VenueMask blind_ = 0;
+  VenueMask relinked_ = 0;
+  VenueMask relink_begun_ = 0;
 };
 
 }  // namespace fastmm

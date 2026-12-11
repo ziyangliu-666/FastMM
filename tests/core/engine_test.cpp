@@ -831,6 +831,145 @@ TEST_CASE("core.engine: a reconciliation whose End does not come pulls the held 
   CHECK(f.transport.count(EventType::OutNewOrder) == 4);
 }
 
+namespace {
+void push_link(Fixture& f, ConnState state, std::uint8_t link, std::uint8_t flags = 0) {
+  ConnectionStateMsg cs{};
+  init_header(cs, EventType::ConnectionState, InstrumentId{}, VenueId{0});
+  cs.state = state;
+  cs.channel = 1;
+  cs.link = link;
+  cs.flags = flags;
+  f.push(cs);
+  f.drain();
+}
+NewOrderRequest hedge_order() {
+  NewOrderRequest r{};
+  r.instrument = InstrumentId{0};
+  r.side = Side::Buy;
+  r.price = px("99.50");
+  r.qty = qt("0.01");
+  return r;
+}
+}  // namespace
+
+// 12-15: a USD-M user stream died (its listenKey expired and was never renewed) while the order
+// connection stayed up; the session went on for hours without seeing a fill. A venue whose user or
+// order stream is down takes no new order and keeps no quote, and coming back is not enough: the
+// fills it missed are known once it has reconciled.
+TEST_CASE("core.engine: a venue whose user stream is down takes no order until it reconciled") {
+  Fixture f(false);
+  auto& ctx = f.engine->context();
+  f.push_book("100.00", "100.02", 1, true);
+  f.drain();
+  f.ack_all_new();
+  f.drain();
+  REQUIRE(f.transport.count(EventType::OutNewOrder) == 2);
+  const auto resting = ctx.send(hedge_order());
+  REQUIRE(resting);
+  f.ack_all_new();
+  f.drain();
+  // The user stream (link 0) drops: the quotes are pulled and stay pulled.
+  push_link(f, ConnState::Disconnected, 0);
+  CHECK(f.transport.count(EventType::OutCancel) == 2);
+  f.cancel_ack_all();
+  f.drain();
+  f.push_book("101.00", "101.02", 2, true);
+  f.drain();
+  CHECK(f.transport.count(EventType::OutNewOrder) == 3);
+  CHECK(ctx.send(hedge_order()).error() == RejectReason::NotReconciled);
+  f.transport.replace = true;
+  CHECK(ctx.replace(*resting, px("99.40"), qt("0.01")).error() == RejectReason::NotReconciled);
+  f.transport.replace = false;
+  CHECK_FALSE(ctx.account_usable(VenueId{0}));
+  // The order connection (link 1) reconnecting does not hide the user stream still down.
+  push_link(f, ConnState::Disconnected, 1);
+  push_link(f, ConnState::Live, 1, ConnectionStateMsg::kReconcileFollows);
+  CHECK_FALSE(ctx.account_usable(VenueId{0}));
+  f.push_book("101.10", "101.12", 3, true);
+  f.drain();
+  CHECK(f.transport.count(EventType::OutNewOrder) == 3);
+  // Both back; the reconciliation they announced has not run yet.
+  push_link(f, ConnState::Live, 0, ConnectionStateMsg::kReconcileFollows);
+  CHECK_FALSE(ctx.account_usable(VenueId{0}));
+  CHECK(ctx.send(hedge_order()).error() == RejectReason::NotReconciled);
+  f.push_book("101.20", "101.22", 4, true);
+  f.drain();
+  CHECK(f.transport.count(EventType::OutNewOrder) == 3);
+  // Its End: orders go out again.
+  f.reconcile(ReconcileMsg::Kind::Begin);
+  f.reconcile(ReconcileMsg::Kind::End);
+  f.drain();
+  f.push_book("101.30", "101.32", 5, true);
+  f.drain();
+  CHECK(f.transport.count(EventType::OutNewOrder) == 5);
+  CHECK(ctx.account_usable(VenueId{0}));
+  CHECK(ctx.send(hedge_order()).has_value());
+}
+
+TEST_CASE("core.engine: the End of a reconciliation begun before the return does not end it") {
+  Fixture f(false);
+  auto& ctx = f.engine->context();
+  f.push_book("100.00", "100.02", 1, true);
+  f.drain();
+  push_link(f, ConnState::Disconnected, 0);
+  f.reconcile(ReconcileMsg::Kind::Begin);  // asked for before the stream came back
+  f.drain();
+  push_link(f, ConnState::Live, 0, ConnectionStateMsg::kReconcileFollows);
+  f.reconcile(ReconcileMsg::Kind::End);
+  f.drain();
+  CHECK(ctx.send(hedge_order()).error() == RejectReason::NotReconciled);
+  f.reconcile(ReconcileMsg::Kind::Begin);
+  f.reconcile(ReconcileMsg::Kind::End);
+  f.drain();
+  CHECK(ctx.send(hedge_order()).has_value());
+}
+
+TEST_CASE("core.engine: a Live that announces no reconciliation ends the blindness at once") {
+  Fixture f(false);
+  auto& ctx = f.engine->context();
+  f.push_book("100.00", "100.02", 1, true);
+  f.drain();
+  push_link(f, ConnState::Disconnected, 0);
+  CHECK(ctx.send(hedge_order()).error() == RejectReason::NotReconciled);
+  push_link(f, ConnState::Live, 0);
+  CHECK(ctx.send(hedge_order()).has_value());
+}
+
+// 12-15: the venue kill's cancels went out on the WS API connection, which the venue closed a few
+// milliseconds later; their answers never came, and 104 orders rested for nine hours.
+TEST_CASE("core.engine: a cancel the reconciliation finds still open is sent again") {
+  Fixture f(false);
+  f.push_book("100.00", "100.02", 1, true);
+  f.drain();
+  f.ack_all_new();
+  f.drain();
+  const std::vector<OutNewOrderMsg> placed = f.news();
+  REQUIRE(placed.size() == 2);
+  push_link(f, ConnState::Disconnected, 1);  // the cancels below are lost with it
+  REQUIRE(f.transport.count(EventType::OutCancel) == 2);
+  CHECK(f.state(placed[0].cl_ord_id) == OrderState::PendingCancel);
+  push_link(f, ConnState::Live, 1, ConnectionStateMsg::kReconcileFollows);
+  f.reconcile(ReconcileMsg::Kind::Begin);
+  f.reconcile(ReconcileMsg::Kind::OpenOrder, placed[0].cl_ord_id);
+  f.reconcile(ReconcileMsg::Kind::OpenOrder, placed[1].cl_ord_id);
+  f.reconcile(ReconcileMsg::Kind::End);
+  f.drain();
+  REQUIRE(f.transport.count(EventType::OutCancel) == 4);
+  const bool resent =
+      f.transport.at<OutCancelMsg>(f.transport.out.size() - 2).cl_ord_id == placed[0].cl_ord_id ||
+      f.transport.at<OutCancelMsg>(f.transport.out.size() - 1).cl_ord_id == placed[0].cl_ord_id;
+  CHECK(resent);
+  f.cancel_ack_all();
+  f.drain();
+  CHECK_FALSE(f.engine->oms().find(placed[0].cl_ord_id).valid());
+  CHECK_FALSE(f.engine->oms().find(placed[1].cl_ord_id).valid());
+  // A reconciliation that finds them gone sends nothing more.
+  f.reconcile(ReconcileMsg::Kind::Begin);
+  f.reconcile(ReconcileMsg::Kind::End);
+  f.drain();
+  CHECK(f.transport.count(EventType::OutCancel) == 4);
+}
+
 TEST_CASE("core.engine: orders sent after the open-orders request stay tracked through End") {
   Fixture f(false);
   f.push_book("100.00", "100.02", 1, true);
