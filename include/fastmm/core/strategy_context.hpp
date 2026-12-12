@@ -107,7 +107,7 @@ class StrategyContext {
   [[nodiscard]] const Position& position(InstrumentId id) const noexcept {
     return e_->position(id);
   }
-  // PnL totals over every instrument (a loop over all positions; not for every event).
+  // PnL totals over every instrument, kept as the positions change: a few loads.
   [[nodiscard]] Portfolio portfolio() const noexcept { return e_->positions().portfolio(); }
 
   // ---- quoting: the QuoteManager diffs the desired ladder against working orders --------------
@@ -123,11 +123,11 @@ class StrategyContext {
     e_->pull_quotes(id);
   }
 
-  // ---- what the strategy watches
-  // ----------------------------------------------------------------- The engine calls the
-  // market-data hooks only for what the strategy watches, and needs no more: a multiverse hands an
-  // engine only the messages it needs (backtest/multiverse.hpp). Alone or there, a backtest gives
-  // the same result; declaring less only makes a sweep faster.
+  // ---- what the strategy watches --------------------------------------------------------------
+
+  // The engine calls the market-data hooks only for what the strategy watches, and needs no more:
+  // a multiverse hands an engine only the messages it needs (backtest/multiverse.hpp). Alone or
+  // there, a backtest gives the same result; declaring less only makes a sweep faster.
   //
   // watch(id, false): on_book, on_book_ticker, on_trade and on_option_ticker are not called for
   // `id` until watch(id, true); ctx.book(id) stays current. Every instrument is watched at start.
@@ -486,8 +486,7 @@ class StrategyContext {
     return e_->funding_need(id);
   }
 
-  // ---- perpetuals (core/perp_book.hpp)
-  // -----------------------------------------------------------
+  // ---- perpetuals (core/perp_book.hpp) --------------------------------------------------------
 
   // The venue's mark and index price of a derivative (on_perp_state), with the time each arrived.
   // `stale`: older than [accounting] stale_mark_ms, or never reported; usable() is neither.

@@ -7453,12 +7453,13 @@ class Engine {
     stats_.trades += market_->counts.trades - market_seen_.trades;
     market_seen_ = market_->counts;
   }
-  // ---- our orders in a simulated feed (OwnLevelsMsg)
-  // --------------------------------------------- The book of an instrument whose feed shows our
-  // orders is the market's with our quantity added, during a step (show_own_all) and not between
-  // steps (hide_own_all): the market's book is all the runs of a multiverse share, and each run
-  // sees its own orders in it. Our quantity at or through the market's opposite touch is not shown:
-  // the venue would have matched it, and the fill model waits for a trade.
+  // ---- our orders in a simulated feed (OwnLevelsMsg) -------------------------------------------
+
+  // The book of an instrument whose feed shows our orders is the market's with our quantity added,
+  // during a step (show_own_all) and not between steps (hide_own_all): the market's book is all the
+  // runs of a multiverse share, and each run sees its own orders in it. Our quantity at or through
+  // the market's opposite touch is not shown: the venue would have matched it, and the fill model
+  // waits for a trade.
   [[nodiscard]] bool shows_own(std::uint32_t i) const noexcept {
     return own_shown_ != nullptr &&
            !(own_shown_[i].levels[0].empty() && own_shown_[i].levels[1].empty());
