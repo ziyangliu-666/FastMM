@@ -1882,6 +1882,7 @@ class Engine {
       case EventType::Padding:
       case EventType::EngineTime:
       case EventType::StrategyState:
+        break;  // not consumed by the L2 engine
       case EventType::AccountFlow:
         // The balances follow BalanceMsg; a flow confirms a lane's transfer.
         if (FASTMM_UNLIKELY(lanes_on_)) on_account_flow(msg_cast<AccountFlowMsg>(h));
