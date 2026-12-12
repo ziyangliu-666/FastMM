@@ -94,7 +94,7 @@ A reconciliation asks the venue what the account executed, then what is open, an
 
 | When | What |
 |---|---|
-| a private or order channel reconnects | a reconciliation |
+| a private or order channel reconnects | a reconciliation; no new order to the venue until it ends |
 | the engine sees more than three cancel rejects | `ControlCommand::Reconcile`; the connector calls `request_open_orders()` |
 | the first private connect of a session | a sweep: empty watermark, finds only orders the engine does not know, which the engine cancels |
 

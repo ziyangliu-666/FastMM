@@ -59,6 +59,7 @@
 #include "fastmm/venues/gemini/gemini_private_parser.hpp"
 #include "fastmm/venues/gemini/gemini_rest_decoder.hpp"
 #include "fastmm/venues/order_commands.hpp"
+#include "fastmm/venues/private_link.hpp"
 #include "fastmm/venues/rate_limiter.hpp"
 #include "fastmm/venues/raw_recorder.hpp"
 #include "fastmm/venues/reconcile_driver.hpp"
@@ -273,7 +274,6 @@ class GeminiVenue final : public Venue, private ReconcileHooks {
   bool venue_kill_sent_ = false;
   bool connected_ = false;
   bool rest_hard_stopped_ = false;
-  bool order_was_live_ = false;
   bool refused_account_settings_ = false;
   bool balance_stream_ = false;     // balances@account subscribed on the order connection
   bool no_margin_account_ = false;  // /v1/margin answered AccountNotOfTypeRequired
@@ -285,7 +285,7 @@ class GeminiVenue final : public Venue, private ReconcileHooks {
   ReplayScheduler<TradeRow> exec_replay_;
   ReplayScheduler<FundingRow> funding_replay_;
   ConnState md_state_ = ConnState::Disconnected;
-  ConnState order_state_ = ConnState::Disconnected;
+  PrivateLink order_link_{"order", 0, LinkRole::Sweeps};
   net::TimerId housekeeping_timer_ = net::kInvalidTimer;
   std::uint64_t generation_ = 0;  // replies of requests a disconnect() abandoned are ignored
   std::shared_ptr<int> alive_ = std::make_shared<int>(0);

@@ -463,35 +463,25 @@ void CoinbaseExchangeVenue::on_user_open() {
 }
 
 void CoinbaseExchangeVenue::on_user_state(net::ConnState s) {
-  const ConnState mapped = map_conn_state(s);
   stats_.user = private_channel_state(s);
   stats_.order = stats_.user;
-  if (mapped == user_state_) return;
-  const ConnState prev = user_state_;
-  user_state_ = mapped;
-  if (mapped == ConnState::Live) {
-    if (prev != ConnState::Stale) {
-      emit_connection_state(*order_sink_, id_, 1, ConnState::Live);
-      FASTMM_LOG_INFO("{}: user channel -> Live", cfg_.name);
-    }
-    // The first time: sweep for orders a session that died left resting. After a reconnect:
-    // reconcile (the replay first books what the channel missed). Not on a return from Stale.
-    if (!user_was_live_) {
+  switch (user_link_.on_state(s, cfg_.name, id_, *order_sink_, reconcile_.enabled())) {
+    // The first time: sweep for orders a session that died left resting. Their ids belong to an
+    // earlier epoch, so the engine cancels them.
+    case LinkChange::FirstUp:
       reconcile_.sweep();
-    } else if (prev != ConnState::Stale) {
+      subscribe_balances();
+      break;
+    case LinkChange::BackUp:
       reconcile_.request();
-    }
-    user_was_live_ = true;
-    subscribe_balances();
-    return;
-  }
-  if (mapped == ConnState::Stale) return;
-  if (prev == ConnState::Live || prev == ConnState::Stale) {
-    emit_connection_state(*order_sink_, id_, 1, ConnState::Disconnected);
-    FASTMM_LOG_WARN("{}: user channel lost", cfg_.name);
-    // Without the channel no fill or cancel reaches the engine. disconnect() clears connected_
-    // first: a requested shutdown runs the synchronous cancel_all() instead.
-    if (cfg_.cancel_on_order_channel_loss && !cfg_.dry_run && connected_) cancel_all_async();
+      subscribe_balances();
+      break;
+    case LinkChange::Lost:
+      // disconnect() clears connected_ first: a requested shutdown runs cancel_all() itself.
+      if (cfg_.cancel_on_order_channel_loss && !cfg_.dry_run && connected_) cancel_all_async();
+      break;
+    case LinkChange::None:
+      break;
   }
 }
 
@@ -549,7 +539,7 @@ void CoinbaseExchangeVenue::on_user_text(std::string_view t, std::int64_t ts) {
       return;
     case PrivateControl::Error: {
       FASTMM_LOG_ERROR("{}: user channel refused: {} ({})", cfg_.name, r.msg, r.reason);
-      if (user_state_ != ConnState::Live) {
+      if (!user_link_.up()) {
         // An authentication failure: a clock off by more than 30 s, or keys the venue refuses.
         const std::string_view why = r.reason.empty() ? r.msg : r.reason;
         const VenueAction a = map_error(401, why).action;

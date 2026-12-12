@@ -428,30 +428,23 @@ void CoinbaseAdvancedVenue::on_user_open() {
 }
 
 void CoinbaseAdvancedVenue::on_user_state(net::ConnState s) {
-  const ConnState mapped = map_conn_state(s);
   stats_.user = private_channel_state(s);
   stats_.order = stats_.user;
-  if (mapped == user_state_) return;
-  const ConnState prev = user_state_;
-  user_state_ = mapped;
-  if (mapped == ConnState::Live) {
-    if (prev != ConnState::Stale) {
-      emit_connection_state(*order_sink_, id_, 1, ConnState::Live);
-      FASTMM_LOG_INFO("{}: user channel -> Live", cfg_.name);
-    }
-    if (!user_was_live_) {
+  switch (user_link_.on_state(s, cfg_.name, id_, *order_sink_, reconcile_.enabled())) {
+    // The first time: sweep for orders a session that died left resting. Their ids belong to an
+    // earlier epoch, so the engine cancels them.
+    case LinkChange::FirstUp:
       reconcile_.sweep();
-    } else if (prev != ConnState::Stale) {
+      break;
+    case LinkChange::BackUp:
       reconcile_.request();
-    }
-    user_was_live_ = true;
-    return;
-  }
-  if (mapped == ConnState::Stale) return;
-  if (prev == ConnState::Live || prev == ConnState::Stale) {
-    emit_connection_state(*order_sink_, id_, 1, ConnState::Disconnected);
-    FASTMM_LOG_WARN("{}: user channel lost", cfg_.name);
-    if (cfg_.cancel_on_order_channel_loss && !cfg_.dry_run && connected_) cancel_all_async();
+      break;
+    case LinkChange::Lost:
+      // disconnect() clears connected_ first: a requested shutdown runs cancel_all() itself.
+      if (cfg_.cancel_on_order_channel_loss && !cfg_.dry_run && connected_) cancel_all_async();
+      break;
+    case LinkChange::None:
+      break;
   }
 }
 
@@ -527,7 +520,7 @@ void CoinbaseAdvancedVenue::on_user_text(std::string_view t, std::int64_t ts) {
     case UserControl::Error:
       FASTMM_LOG_ERROR("{}: user channel refused: {}", cfg_.name, r.msg);
       // An authentication failure before the channel is up: keys the venue refuses.
-      if (user_state_ != ConnState::Live) apply_action(VenueAction::Fatal, 401, r.msg);
+      if (!user_link_.up()) apply_action(VenueAction::Fatal, 401, r.msg);
       return;
     default:
       break;

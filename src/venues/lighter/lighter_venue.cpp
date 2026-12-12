@@ -477,27 +477,21 @@ const std::string& LighterVenue::auth() noexcept {
 }
 
 void LighterVenue::on_private_state(net::ConnState s) {
-  const ConnState mapped = map_conn_state(s);
   stats_.user = private_channel_state(s);
-  if (mapped == private_state_) return;
-  const ConnState prev = private_state_;
-  private_state_ = mapped;
-  if (mapped == ConnState::Live) {
-    if (prev != ConnState::Stale) {
-      emit_connection_state(*order_sink_, id_, 1, ConnState::Live);
-      FASTMM_LOG_INFO("{}: private channel -> Live", cfg_.name);
-    }
-    if (private_was_live_ && prev != ConnState::Stale) {
-      reconcile_.request();
-    } else if (!private_was_live_) {
+  switch (private_link_.on_state(s, cfg_.name, id_, *order_sink_, reconcile_.enabled())) {
+    // The first time: sweep for orders a session that died left resting. Their ids belong to an
+    // earlier epoch, so the engine cancels them.
+    case LinkChange::FirstUp:
       reconcile_.sweep();
-    }
-    private_was_live_ = true;
-  } else if ((mapped == ConnState::Disconnected || mapped == ConnState::Connecting) &&
-             (prev == ConnState::Live || prev == ConnState::Stale)) {
-    private_subscribed_ = 0;
-    emit_connection_state(*order_sink_, id_, 1, ConnState::Disconnected);
-    FASTMM_LOG_WARN("{}: private channel lost", cfg_.name);
+      break;
+    case LinkChange::BackUp:
+      reconcile_.request();
+      break;
+    case LinkChange::Lost:
+      private_subscribed_ = 0;
+      break;
+    case LinkChange::None:
+      break;
   }
 }
 
@@ -706,36 +700,39 @@ void LighterVenue::on_private_text(std::string_view t, std::int64_t ts) {
 // ---- trade channel --------------------------------------------------------------------------
 
 void LighterVenue::on_trade_state(net::ConnState s) {
-  const ConnState mapped = map_conn_state(s);
   stats_.order = private_channel_state(s);
-  if (mapped == trade_state_) return;
-  const ConnState prev = trade_state_;
-  trade_state_ = mapped;
-  if (mapped != ConnState::Live && mapped != ConnState::Stale) sent_.connection_lost();
-  if (mapped == ConnState::Live) {
-    const bool reconnected = trade_was_live_ && prev != ConnState::Stale;
-    trade_was_live_ = true;
-    if (prev != ConnState::Stale) FASTMM_LOG_INFO("{}: trade channel -> Live", cfg_.name);
-    drain_outbound();
-    if (reconnected && !cfg_.dry_run) {
+  std::size_t lost = 0;
+  const LinkChange change =
+      trade_link_.on_state(s, cfg_.name, id_, *order_sink_, reconcile_.enabled());
+  // Requests in flight on a connection that is gone are never answered on it: they no longer
+  // hold the snapshot watermark back (the reconnect's snapshot settles them).
+  if (!trade_link_.up()) sent_.connection_lost();
+  switch (change) {
+    case LinkChange::FirstUp:
+      drain_outbound();
+      break;
+    case LinkChange::BackUp:
+      drain_outbound();
       refresh_nonce();
-      request_open_orders();
-    }
-    return;
-  }
-  if (mapped == ConnState::Stale) return;
-  if (prev == ConnState::Live || prev == ConnState::Stale) {
-    // The transactions in flight on it will not be answered there: the reconciliation decides.
-    std::size_t lost = 0;
-    for (Pending& p : pending_) {
-      if (p.id != 0) {
+      reconcile_.request();  // orders were cancelled over REST meanwhile
+      break;
+    case LinkChange::Lost:
+      // The transactions in flight on it will not be answered there: the reconciliation decides.
+      for (Pending& p : pending_) {
+        if (p.id == 0) continue;
         p.id = 0;
         ++lost;
       }
-    }
-    FASTMM_LOG_WARN("{}: trade channel lost ({} transaction(s) unanswered)", cfg_.name, lost);
-    if (lost > 0) reconcile_.request();
-    if (cfg_.cancel_on_order_channel_loss && !cfg_.dry_run && connected_) cancel_all_async();
+      if (lost > 0) {
+        FASTMM_LOG_WARN("{}: {} transaction(s) unanswered on the lost channel", cfg_.name, lost);
+        reconcile_.request();
+      }
+      // disconnect() clears connected_ before closing the channels: a requested shutdown already
+      // runs the synchronous cancel_all(), and an async request would only be aborted.
+      if (cfg_.cancel_on_order_channel_loss && !cfg_.dry_run && connected_) cancel_all_async();
+      break;
+    case LinkChange::None:
+      break;
   }
 }
 

@@ -152,6 +152,8 @@ class ReconcileDriver {
   void open(bool enabled) noexcept;
   // disconnect(): everything in progress is dropped and nothing is asked until open().
   void close() noexcept;
+  // Between open(true) and close(): request() and sweep() do something.
+  [[nodiscard]] bool enabled() const noexcept { return open_; }
 
   // A reconciliation (reconnect, the engine's ControlCommand::Reconcile, an order whose fate is
   // unknown).

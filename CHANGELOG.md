@@ -149,6 +149,8 @@ All notable changes are recorded here (Keep a Changelog format).
 - venues: the orders a cancel-all on order-channel loss takes out end in the engine when its replies are in, not at the reconnect.
 - deploy: the systemd units do not restart `fastmm-live` after exit 9.
 - configs: `deribit-testnet.toml` trades the 24 September 2027 options; its December 2026 ones expire.
+- venues: with a venue's fill stream and order connection both down, the first one back no longer ends the hold on new orders.
+- venues: every connector holds new orders after a private reconnect until it has reconciled, as the Binance ones did.
 
 ## [0.14.0] - 2026-11-19
 

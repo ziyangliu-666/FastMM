@@ -66,6 +66,7 @@
 #include "fastmm/venues/hyperliquid/hl_private_parser.hpp"
 #include "fastmm/venues/hyperliquid/hl_response.hpp"
 #include "fastmm/venues/order_commands.hpp"
+#include "fastmm/venues/private_link.hpp"
 #include "fastmm/venues/rate_limiter.hpp"
 #include "fastmm/venues/raw_recorder.hpp"
 #include "fastmm/venues/reconcile_driver.hpp"
@@ -375,8 +376,6 @@ class HyperliquidVenue final : public Venue, private ReconcileHooks {
   bool fatal_ = false;
   bool venue_kill_sent_ = false;
   bool connected_ = false;
-  bool private_was_live_ = false;
-  bool trade_was_live_ = false;
   bool refused_account_settings_ = false;
   SentWatermark sent_;
   BatchedOrders batch_;
@@ -395,8 +394,8 @@ class HyperliquidVenue final : public Venue, private ReconcileHooks {
   std::int64_t last_latency_log_ns_ = 0;
 
   ConnState md_state_ = ConnState::Disconnected;
-  ConnState private_state_ = ConnState::Disconnected;
-  ConnState trade_state_ = ConnState::Disconnected;
+  PrivateLink private_link_{"private", 0, LinkRole::Sweeps};
+  PrivateLink trade_link_{"trade", 1, LinkRole::Reconciles};
   net::TimerId housekeeping_timer_ = net::kInvalidTimer;
   std::shared_ptr<int> alive_ = std::make_shared<int>(0);
 

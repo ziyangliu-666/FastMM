@@ -61,6 +61,7 @@
 #include "fastmm/venues/execution_audit.hpp"
 #include "fastmm/venues/instrument_rules.hpp"
 #include "fastmm/venues/order_commands.hpp"
+#include "fastmm/venues/private_link.hpp"
 #include "fastmm/venues/rate_limiter.hpp"
 #include "fastmm/venues/raw_recorder.hpp"
 #include "fastmm/venues/reconcile_driver.hpp"
@@ -217,8 +218,6 @@ class BinanceVenue final : public Venue, private ReconcileHooks {
   [[nodiscard]] std::int64_t venue_time_ms() const noexcept;
 
  private:
-  enum class Channel : std::uint8_t { Md = 0, User = 1, Order = 2 };
-
   struct MdHandler {
     BinanceVenue* v;
     void on_state(net::ConnState s) { v->on_md_state(s); }
@@ -266,10 +265,7 @@ class BinanceVenue final : public Venue, private ReconcileHooks {
   void open_user();
   void open_order();
   void open_rest();
-  void emit_connection_state(Channel ch,
-                             ConnState state,
-                             std::int32_t reason = 0,
-                             std::uint8_t flags = 0);
+  void report_md_state(ConnState state);
   // ControlCommand::MdDemand: what of `id`'s market data the engine needs.
   void on_md_demand(InstrumentId id, MdLevel level);
   // fastmm-ctl universe add (ControlCommand::ListInstrument): reads the symbol's rules and hands
@@ -298,7 +294,7 @@ class BinanceVenue final : public Venue, private ReconcileHooks {
   // Sends ControlCommand::TripVenueKill to the engine, once per session.
   void trip_venue_kill(KillReason reason);
   // Re-sends session.logon on `ch` after a transient failure (kLogonRetryNs).
-  void schedule_logon_retry(Channel ch);
+  void schedule_logon_retry(bool order);  // else the user stream's
   void apply_action(VenueAction action,
                     int code,
                     std::string_view msg,
@@ -490,10 +486,8 @@ class BinanceVenue final : public Venue, private ReconcileHooks {
   bool cancel_all_after_ban_ = false;   // cancel_all_async() asked for during a ban
   bool ban_to_end_ = false;             // a ban began; end_ban() has not run since
   ConnState md_state_ = ConnState::Disconnected;
-  ConnState user_state_ = ConnState::Disconnected;
-  ConnState order_state_ = ConnState::Disconnected;
-  bool order_was_live_ = false;
-  bool user_was_live_ = false;
+  PrivateLink user_link_{"user", 0, LinkRole::Reconciles};
+  PrivateLink order_link_{"order", 1, LinkRole::Sweeps};
   SentWatermark sent_;
   std::uint64_t amends_sent_ = 0;
   BatchedOrders batch_;  // orders written into the corked order connection

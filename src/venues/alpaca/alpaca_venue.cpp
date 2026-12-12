@@ -381,32 +381,25 @@ void AlpacaVenue::on_user_open() {
 }
 
 void AlpacaVenue::on_user_state(net::ConnState s) {
-  const ConnState mapped = map_conn_state(s);
+  if (s == net::ConnState::Backoff) ++stats_.reconnects;
   stats_.user = private_channel_state(s);
   stats_.order = stats_.user;
-  if (s == net::ConnState::Backoff) ++stats_.reconnects;
-  if (mapped == user_state_) return;
-  const ConnState prev = user_state_;
-  user_state_ = mapped;
-  if (mapped == ConnState::Live) {
-    if (prev != ConnState::Stale) {
-      emit_connection_state(*order_sink_, id_, 1, ConnState::Live);
-      FASTMM_LOG_INFO("{}: trading stream -> Live", cfg_.name);
-    }
-    if (!user_was_live_) {
+  switch (user_link_.on_state(s, cfg_.name, id_, *order_sink_, reconcile_.enabled())) {
+    // The first time: sweep for orders a session that died left resting. Their ids belong to an
+    // earlier epoch, so the engine cancels them.
+    case LinkChange::FirstUp:
       reconcile_.sweep();
-    } else if (prev != ConnState::Stale) {
+      break;
+    case LinkChange::BackUp:
       exec_replay_.read_all();
       reconcile_.request();
-    }
-    user_was_live_ = true;
-    return;
-  }
-  if (mapped == ConnState::Stale) return;
-  if (prev == ConnState::Live || prev == ConnState::Stale) {
-    emit_connection_state(*order_sink_, id_, 1, ConnState::Disconnected);
-    FASTMM_LOG_WARN("{}: trading stream lost", cfg_.name);
-    if (cfg_.cancel_on_order_channel_loss && connected_) cancel_all_async();
+      break;
+    case LinkChange::Lost:
+      // disconnect() clears connected_ first: a requested shutdown runs cancel_all() itself.
+      if (cfg_.cancel_on_order_channel_loss && connected_) cancel_all_async();
+      break;
+    case LinkChange::None:
+      break;
   }
 }
 

@@ -111,6 +111,13 @@ struct Harness {
   std::atomic<int> open_orders_ok{0};
   std::atomic<int> open_orders_calls{0};
   std::atomic<int> rest_cancels{0};
+  // While set, the account's requests answer HTTP 403 (the IP limit's ban), each one counted.
+  std::atomic<bool> banned{false};
+  std::atomic<int> banned_requests{0};
+  // How far behind the wall clock each POST /v5/order/cancel was stamped on arrival, ms; the first
+  // is answered cancel_delay_ms late, so the next waits for it.
+  std::vector<long long> cancel_stamp_lag_ms;  // server thread only until stop()
+  std::atomic<int> cancel_delay_ms{0};
   std::atomic<int> dcp_ok{0};
   // GET /v5/execution/list: one entry per answered request, in order; the last one repeats. The
   // next `executions_failing` requests are answered with retCode 10006 instead.
@@ -139,6 +146,10 @@ struct Harness {
       return net::HttpServerResponse::json(200, instruments_info);
     });
     srv.route("GET", "/v5/order/realtime", [this](const net::HttpRequest& r) {
+      if (banned.load()) {
+        ++banned_requests;
+        return net::HttpServerResponse::text(403, "access too frequent");
+      }
       if (rest_signed(r, r.query)) ++open_orders_ok;
       srv.record("open_orders", std::string(r.query));
       const std::size_t i = static_cast<std::size_t>(open_orders_calls++);
@@ -146,6 +157,10 @@ struct Harness {
           200, open_orders_pages[std::min(i, open_orders_pages.size() - 1)]);
     });
     srv.route("GET", "/v5/execution/list", [this](const net::HttpRequest& r) {
+      if (banned.load()) {
+        ++banned_requests;
+        return net::HttpServerResponse::text(403, "access too frequent");
+      }
       if (rest_signed(r, r.query)) ++executions_ok;
       srv.record("executions", std::string(r.query));
       ++executions_calls;
@@ -160,6 +175,10 @@ struct Harness {
       return net::HttpServerResponse::json(200, execution_pages[i]);
     });
     srv.route("GET", "/v5/account/wallet-balance", [this](const net::HttpRequest& r) {
+      if (banned.load()) {
+        ++banned_requests;
+        return net::HttpServerResponse::text(403, "access too frequent");
+      }
       if (rest_signed(r, r.query)) ++wallet_ok;
       srv.record("wallet", std::string(r.query));
       if (wallet_failures.load() > 0) {
@@ -168,7 +187,11 @@ struct Harness {
       }
       return net::HttpServerResponse::json(200, wallet_balance);
     });
-    srv.route("POST", "/v5/order/cancel", [this](const net::HttpRequest&) {
+    srv.route("POST", "/v5/order/cancel", [this](const net::HttpRequest& r) {
+      cancel_stamp_lag_ms.push_back(wall_now().ns / 1'000'000 -
+                                    std::stoll(std::string(r.header("X-BAPI-TIMESTAMP"))));
+      if (const int ms = cancel_delay_ms.exchange(0); ms > 0)
+        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
       ++rest_cancels;
       return net::HttpServerResponse::json(
           200,
@@ -186,6 +209,10 @@ struct Harness {
           R"({"retCode":0,"retMsg":"success","result":{},"retExtInfo":{},"time":1789299700000})");
     });
     srv.route("POST", "/v5/order/cancel-all", [this](const net::HttpRequest& r) {
+      if (banned.load()) {
+        ++banned_requests;
+        return net::HttpServerResponse::text(403, "access too frequent");
+      }
       ++cancel_all_calls;
       if (cancel_all_429.load() > 0) {
         --cancel_all_429;
@@ -1263,4 +1290,34 @@ TEST_CASE("bybit.venue: a failed balance fetch does not hold up the reconciliati
     CHECK(l.balances().size() == 2);
   }
   h.srv.stop();
+}
+
+// ---- failures ---------------------------------------------------------------------------------
+
+TEST_CASE("bybit.venue: the private stream and the trade channel are reported as two links") {
+  // Both came as link 0 without kReconcileFollows: with both down, the trade channel's return told
+  // the engine the account was seen again while its fills still had no stream to arrive on.
+  Harness h;
+  Live l(h, h.section(true));
+  REQUIRE(pump_until(l.reactor, [&] { return l.live_channels() >= 2 && l.reconciled(); }));
+  auto last = [&](std::uint8_t link, ConnState state) {
+    l.oc.take(l.orders);
+    const auto* m = l.oc.last_if<ConnectionStateMsg>(
+        EventType::ConnectionState,
+        [&](const ConnectionStateMsg& c) { return c.channel == 1 && c.link == link; });
+    return m != nullptr && m->state == state ? m : nullptr;
+  };
+  CHECK(last(0, ConnState::Live) != nullptr);
+  CHECK(last(1, ConnState::Live) != nullptr);
+  l.oc.all.clear();
+  h.srv.close_sessions("/v5/private");
+  REQUIRE(pump_until(l.reactor, [&] { return last(0, ConnState::Disconnected) != nullptr; }));
+  CHECK(last(1, ConnState::Disconnected) == nullptr);
+  REQUIRE(pump_until(l.reactor, [&] { return last(0, ConnState::Live) != nullptr; }));
+  CHECK((last(0, ConnState::Live)->flags & ConnectionStateMsg::kReconcileFollows) != 0);
+  h.srv.close_sessions("/v5/trade");
+  REQUIRE(pump_until(l.reactor, [&] { return last(1, ConnState::Disconnected) != nullptr; }));
+  CHECK(last(0, ConnState::Live) != nullptr);
+  REQUIRE(pump_until(l.reactor, [&] { return last(1, ConnState::Live) != nullptr; }));
+  CHECK((last(1, ConnState::Live)->flags & ConnectionStateMsg::kReconcileFollows) != 0);
 }

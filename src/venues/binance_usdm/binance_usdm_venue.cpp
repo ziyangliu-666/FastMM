@@ -817,11 +817,11 @@ void BinanceUsdmVenue::on_md_state(net::ConnState s) {
   md_state_ = mapped;
   switch (mapped) {
     case ConnState::Live:
-      report_channel_state(Channel::Md, ConnState::Live);
+      report_md_state(ConnState::Live);
       break;
     case ConnState::Stale:
       // The engine clears the books on any non-Live state: resync once data flows again.
-      report_channel_state(Channel::Md, ConnState::Stale);
+      report_md_state(ConnState::Stale);
       for (InstrumentId id : subscribed_) {
         if (UsdmDepthSync* sync = md_feed_->sync(id)) sync->resync(SyncReason::Explicit, now_ns());
       }
@@ -830,14 +830,14 @@ void BinanceUsdmVenue::on_md_state(net::ConnState s) {
       md_subs_.on_close();
       if (prev != ConnState::Connecting) {
         md_feed_->on_disconnected();
-        report_channel_state(Channel::Md, ConnState::Disconnected);
+        report_md_state(ConnState::Disconnected);
       }
       break;
     case ConnState::Connecting:
       md_subs_.on_close();
       if (prev == ConnState::Live || prev == ConnState::Stale) {
         md_feed_->on_disconnected();
-        report_channel_state(Channel::Md, ConnState::Disconnected);
+        report_md_state(ConnState::Disconnected);
       }
       break;
     default:
@@ -1146,31 +1146,26 @@ void BinanceUsdmVenue::request_snapshot(InstrumentId id) {
 // ---- user data channel --------------------------------------------------------------------
 
 void BinanceUsdmVenue::on_user_state(net::ConnState s) {
-  const ConnState mapped = map_conn_state(s);
   stats_.user = private_channel_state(s);
-  if (mapped == user_state_) return;
-  const ConnState prev = user_state_;
-  user_state_ = mapped;
-  if (mapped == ConnState::Live || mapped == ConnState::Stale) {
+  const LinkChange change =
+      user_link_.on_state(s, cfg_.name, id_, *order_sink_, reconcile_.enabled());
+  if (user_link_.up()) {
     user_down_since_ns_ = 0;
   } else if (user_down_since_ns_ == 0) {
     user_down_since_ns_ = now_ns();
   }
-  if (mapped == ConnState::Live) {
-    if (prev == ConnState::Stale) return;  // a quiet stream coming back is not news
-    // Either way a reconciliation follows: the engine holds the venue's orders until its End.
-    report_channel_state(Channel::User, ConnState::Live, 0, ConnectionStateMsg::kReconcileFollows);
-    // Open orders and positions may have changed while the stream was down. On the first connect,
-    // the start-up sweep: orders a session that died left resting, which the engine cancels, and
-    // nothing about this session's own (one sent before the stream was up may be in flight).
-    if (user_was_live_) {
-      reconcile_.request();
-    } else {
+  switch (change) {
+    // The first time: sweep for orders a session that died left resting. Their ids belong to an
+    // earlier epoch, so the engine cancels them.
+    case LinkChange::FirstUp:
       reconcile_.sweep();
-    }
-    user_was_live_ = true;
-  } else if (mapped == ConnState::Disconnected && prev != ConnState::Connecting) {
-    report_channel_state(Channel::User, ConnState::Disconnected);
+      break;
+    case LinkChange::BackUp:
+      reconcile_.request();
+      break;
+    case LinkChange::Lost:
+    case LinkChange::None:
+      break;
   }
 }
 
@@ -1322,34 +1317,28 @@ void BinanceUsdmVenue::check_positions(std::int64_t now) {
 // ---- order channel --------------------------------------------------------------------------
 
 void BinanceUsdmVenue::on_order_state(net::ConnState s) {
-  const ConnState mapped = map_conn_state(s);
   stats_.order = private_channel_state(s);
-  if (mapped == order_state_) return;
-  const ConnState prev = order_state_;
-  order_state_ = mapped;
+  const LinkChange change =
+      order_link_.on_state(s, cfg_.name, id_, *order_sink_, reconcile_.enabled());
   // Requests in flight on a connection that is gone are never answered on it: they no longer
   // hold the snapshot watermark back (the reconnect's snapshot settles them).
-  if (mapped != ConnState::Live && mapped != ConnState::Stale) sent_.connection_lost();
-  if (mapped == ConnState::Live) {
-    const bool reconnected = order_was_live_ && prev != ConnState::Stale;
-    order_was_live_ = true;
-    const bool reconciles = reconnected && !cfg_.dry_run;
-    if (prev != ConnState::Stale)
-      report_channel_state(Channel::Order,
-                           ConnState::Live,
-                           0,
-                           reconciles ? ConnectionStateMsg::kReconcileFollows : 0);
-    drain_outbound();
-    if (reconciles) request_open_orders();
-    return;
-  }
-  if (mapped == ConnState::Stale) return;  // quiet order channels are normal
-  if (prev == ConnState::Live || prev == ConnState::Stale) {
-    session_logged_on_ = false;
-    encoder_->set_session_authenticated(false);
-    report_channel_state(Channel::Order, ConnState::Disconnected);
-    // disconnect() clears connected_ first: a requested shutdown runs the blocking cancel_all().
-    if (cfg_.cancel_on_order_channel_loss && !cfg_.dry_run && connected_) cancel_all_async();
+  if (!order_link_.up()) sent_.connection_lost();
+  switch (change) {
+    case LinkChange::FirstUp:
+      drain_outbound();
+      break;
+    case LinkChange::BackUp:
+      drain_outbound();
+      reconcile_.request();  // orders were cancelled over REST meanwhile
+      break;
+    case LinkChange::Lost:
+      session_logged_on_ = false;
+      encoder_->set_session_authenticated(false);
+      // disconnect() clears connected_ first: a requested shutdown runs the blocking cancel_all().
+      if (cfg_.cancel_on_order_channel_loss && !cfg_.dry_run && connected_) cancel_all_async();
+      break;
+    case LinkChange::None:
+      break;
   }
 }
 
@@ -1903,22 +1892,9 @@ bool BinanceUsdmVenue::rest_limited(const net::HttpResponse& r) {
 
 // ---- events to the engine -----------------------------------------------------------------
 
-void BinanceUsdmVenue::report_channel_state(Channel ch,
-                                            ConnState state,
-                                            std::int32_t reason,
-                                            std::uint8_t flags) {
-  if (order_sink_ == nullptr) return;
-  // Market-data state travels with the market data (ordering against deltas matters). The user
-  // stream and the order connection are two links of channel 1 (ConnectionStateMsg::link).
-  EventSink& sink = ch == Channel::Md ? *md_sink_ : *order_sink_;
-  const std::uint8_t link = ch == Channel::Order ? 1 : 0;
-  venues::emit_connection_state(sink, id_, ch == Channel::Md ? 0 : 1, state, reason, link, flags);
-  FASTMM_LOG_INFO("{}: {} channel -> {}",
-                  cfg_.name,
-                  ch == Channel::Md     ? "md"
-                  : ch == Channel::User ? "user"
-                                        : "order",
-                  state);
+void BinanceUsdmVenue::report_md_state(ConnState state) {
+  emit_connection_state(*md_sink_, id_, 0, state);
+  FASTMM_LOG_INFO("{}: md channel -> {}", cfg_.name, state);
 }
 
 // ---- reconciliation -------------------------------------------------------------------------

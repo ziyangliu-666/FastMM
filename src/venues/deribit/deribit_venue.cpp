@@ -711,55 +711,44 @@ void DeribitVenue::send_private(std::string_view frame, std::string_view what) {
 
 void DeribitVenue::on_private_state(net::ConnState s) {
   if (s == net::ConnState::Authenticating) send_auth(kIdAuth);
-  const ConnState mapped = map_conn_state(s);
   stats_.user = private_channel_state(s);
   stats_.order = stats_.user;
-  if (mapped == private_state_) return;
-  const ConnState prev = private_state_;
-  private_state_ = mapped;
+  const LinkChange change =
+      private_link_.on_state(s, cfg_.name, id_, *order_sink_, reconcile_.enabled());
   // Requests in flight on a connection that is gone are never answered on it: they no longer
   // hold the snapshot watermark back (the reconnect's snapshot settles them).
-  if (mapped != ConnState::Live && mapped != ConnState::Stale) sent_.connection_lost();
-  if (mapped == ConnState::Live) {
-    const bool reconnected = private_was_live_ && prev != ConnState::Stale;
-    const bool first_connect = !private_was_live_;
-    private_was_live_ = true;
-    // Stale is not reported for this channel, so neither is the return from it.
-    if (prev != ConnState::Stale) {
-      emit_connection_state(*order_sink_, id_, 1, ConnState::Live);
-      FASTMM_LOG_INFO("{}: private channel -> Live", cfg_.name);
-    }
-    drain_outbound();
-    // 6.7: reconcile after a reconnect (orders may have been cancelled meanwhile). On the first
-    // connect, sweep for orders a session that died left resting (cancel-on-disconnect only
-    // covers a connection that closed): the engine does not know their ids and cancels them.
-    if (reconnected) {
-      reconcile_.request();
-    } else if (first_connect) {
+  if (!private_link_.up()) sent_.connection_lost();
+  switch (change) {
+    // The first time: sweep for orders a session that died left resting. Their ids belong to an
+    // earlier epoch, so the engine cancels them.
+    case LinkChange::FirstUp:
+      drain_outbound();
       reconcile_.sweep();
-    }
-    return;
-  }
-  if (mapped == ConnState::Stale) return;
-  if (prev == ConnState::Live || prev == ConnState::Stale) {
-    emit_connection_state(*order_sink_, id_, 1, ConnState::Disconnected);
-    FASTMM_LOG_WARN("{}: private channel lost", cfg_.name);
-    access_token_.clear();
-    user_channels_ok_ = false;
-    auth_in_flight_ = false;
-    refresh_at_ns_ = 0;
-    // A replay cut off here is asked for again by the reconnect's reconciliation, or the timer;
-    // the snapshot (or the replay before it) is asked again by the driver.
-    exec_replay_.abort();
-    snapshot_pending_ = 0;
-    reconcile_.transport_lost();
-    // The balance fetch sent on the lost connection is never answered: the driver asks again.
-    if (balance_pending_) {
-      balance_pending_ = false;
-      reconcile_.balances_fetched(balance_generation_, false, 0);
-    }
-    // disconnect() clears connected_ before closing: a requested shutdown runs cancel_all().
-    if (cfg_.cancel_on_order_channel_loss && !cfg_.dry_run && connected_) cancel_all_async();
+      break;
+    case LinkChange::BackUp:
+      drain_outbound();
+      reconcile_.request();
+      break;
+    case LinkChange::Lost:
+      access_token_.clear();
+      user_channels_ok_ = false;
+      auth_in_flight_ = false;
+      refresh_at_ns_ = 0;
+      // A replay cut off here is asked for again by the reconnect's reconciliation, or the timer;
+      // the snapshot (or the replay before it) is asked again by the driver.
+      exec_replay_.abort();
+      snapshot_pending_ = 0;
+      reconcile_.transport_lost();
+      // The balance fetch sent on the lost connection is never answered: the driver asks again.
+      if (balance_pending_) {
+        balance_pending_ = false;
+        reconcile_.balances_fetched(balance_generation_, false, 0);
+      }
+      // disconnect() clears connected_ first: a requested shutdown runs cancel_all() itself.
+      if (cfg_.cancel_on_order_channel_loss && !cfg_.dry_run && connected_) cancel_all_async();
+      break;
+    case LinkChange::None:
+      break;
   }
 }
 

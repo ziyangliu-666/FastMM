@@ -94,6 +94,7 @@
 #include "fastmm/venues/okx/okx_private_parser.hpp"
 #include "fastmm/venues/okx/okx_rest_decoder.hpp"
 #include "fastmm/venues/order_commands.hpp"
+#include "fastmm/venues/private_link.hpp"
 #include "fastmm/venues/rate_limiter.hpp"
 #include "fastmm/venues/raw_recorder.hpp"
 #include "fastmm/venues/reconcile_driver.hpp"
@@ -343,8 +344,6 @@ class OkxVenue final : public Venue, private ReconcileHooks {
   bool venue_kill_sent_ = false;
   bool connected_ = false;
   bool rest_hard_stopped_ = false;
-  bool private_was_live_ = false;
-  bool trade_was_live_ = false;
   bool refused_account_settings_ = false;
   OkxAccountMode acct_mode_ = OkxAccountMode::Unknown;  // acctLv of account/config
   SentWatermark sent_;
@@ -370,8 +369,8 @@ class OkxVenue final : public Venue, private ReconcileHooks {
   ReplayScheduler<FillRecord> exec_replay_;
   ReplayScheduler<BillRecord> funding_replay_;
   ConnState md_state_ = ConnState::Disconnected;
-  ConnState private_state_ = ConnState::Disconnected;
-  ConnState trade_state_ = ConnState::Disconnected;
+  PrivateLink private_link_{"private", 0, LinkRole::Sweeps};
+  PrivateLink trade_link_{"trade", 1, LinkRole::Reconciles};
   net::TimerId housekeeping_timer_ = net::kInvalidTimer;
   std::uint64_t generation_ = 0;  // replies of requests a disconnect() abandoned are ignored
   std::shared_ptr<int> alive_ = std::make_shared<int>(0);

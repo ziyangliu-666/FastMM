@@ -591,40 +591,33 @@ void GeminiVenue::on_order_open() {
 }
 
 void GeminiVenue::on_order_state(net::ConnState s) {
-  const ConnState mapped = map_conn_state(s);
   stats_.user = private_channel_state(s);
   stats_.order = stats_.user;
-  if (mapped == order_state_) return;
-  const ConnState prev = order_state_;
-  order_state_ = mapped;
+  const LinkChange change =
+      order_link_.on_state(s, cfg_.name, id_, *order_sink_, reconcile_.enabled());
   // Requests in flight on a connection that is gone are never answered on it: they no longer
   // hold the snapshot watermark back (the reconnect's snapshot settles them).
-  if (mapped != ConnState::Live && mapped != ConnState::Stale) sent_.connection_lost();
-  if (mapped == ConnState::Live) {
-    if (prev != ConnState::Stale) {
-      emit_connection_state(*order_sink_, id_, 1, ConnState::Live);
-      FASTMM_LOG_INFO("{}: order channel -> Live", cfg_.name);
-    }
-    // Reconcile after a reconnect, not when a quiet channel returns from Stale. On the first
-    // connect, sweep for orders a session that died left resting.
-    if (order_was_live_ && prev != ConnState::Stale) {
-      reconcile_.request();
-    } else if (!order_was_live_) {
+  if (!order_link_.up()) sent_.connection_lost();
+  switch (change) {
+    // The first time: sweep for orders a session that died left resting. Their ids belong to an
+    // earlier epoch, so the engine cancels them.
+    case LinkChange::FirstUp:
       reconcile_.sweep();
-    }
-    order_was_live_ = true;
-    drain_outbound();
-    return;
-  }
-  if (mapped == ConnState::Stale) return;
-  if (prev == ConnState::Live || prev == ConnState::Stale) {
-    emit_connection_state(*order_sink_, id_, 1, ConnState::Disconnected);
-    FASTMM_LOG_WARN("{}: order channel lost", cfg_.name);
-    balance_stream_ = false;
-    // A replay or snapshot over REST is not affected. cancelOnDisconnect has the venue cancel the
-    // orders placed on the connection; the session cancel also takes those it could not see go.
-    // disconnect() clears connected_ first: a requested shutdown runs cancel_all() itself.
-    if (cfg_.cancel_on_order_channel_loss && !cfg_.dry_run && connected_) cancel_session_async();
+      drain_outbound();
+      break;
+    case LinkChange::BackUp:
+      reconcile_.request();
+      drain_outbound();
+      break;
+    case LinkChange::Lost:
+      balance_stream_ = false;
+      // A replay or snapshot over REST is not affected. cancelOnDisconnect has the venue cancel the
+      // orders placed on the connection; the session cancel also takes those it could not see go.
+      // disconnect() clears connected_ first: a requested shutdown runs cancel_all() itself.
+      if (cfg_.cancel_on_order_channel_loss && !cfg_.dry_run && connected_) cancel_session_async();
+      break;
+    case LinkChange::None:
+      break;
   }
 }
 

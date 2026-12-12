@@ -770,12 +770,12 @@ void BinanceVenue::on_md_state(net::ConnState s) {
     case ConnState::Live:
       // Books are restarted from on_md_open(); after a Stale episode the engine cleared its
       // books, so every syncer is already resyncing (see the Stale case).
-      emit_connection_state(Channel::Md, ConnState::Live);
+      report_md_state(ConnState::Live);
       break;
     case ConnState::Stale:
       // The engine clears the books on any non-Live state (channel 0): make the syncers
       // agree by forcing a fresh snapshot once data flows again.
-      emit_connection_state(Channel::Md, ConnState::Stale);
+      report_md_state(ConnState::Stale);
       for (InstrumentId id : subscribed_) {
         if (BinanceDepthSync* sync = md_feed_->sync(id))
           sync->resync(SyncReason::Explicit, now_ns());
@@ -785,14 +785,14 @@ void BinanceVenue::on_md_state(net::ConnState s) {
       md_subs_.on_close();
       if (prev != ConnState::Connecting) {
         md_feed_->on_disconnected();
-        emit_connection_state(Channel::Md, ConnState::Disconnected);
+        report_md_state(ConnState::Disconnected);
       }
       break;
     case ConnState::Connecting:
       md_subs_.on_close();
       if (prev == ConnState::Live || prev == ConnState::Stale) {
         md_feed_->on_disconnected();
-        emit_connection_state(Channel::Md, ConnState::Disconnected);
+        report_md_state(ConnState::Disconnected);
       }
       break;
     default:
@@ -1106,31 +1106,19 @@ void BinanceVenue::request_snapshot(InstrumentId id) {
 // ---- user data channel --------------------------------------------------------------------
 
 void BinanceVenue::on_user_state(net::ConnState s) {
-  const ConnState mapped = map_conn_state(s);
   stats_.user = private_channel_state(s);
-  if (mapped == user_state_) return;
-  const ConnState prev = user_state_;
-  user_state_ = mapped;
-  if (mapped == ConnState::Live) {
-    // A quiet stream goes Stale without an event, so coming back from Stale is not news either.
-    // 6.7: after a user-stream reconnect the OMS view may be stale. The old condition relied on
-    // stats_.reconnects, which only market-data backoffs increment, and fired on every
-    // Stale -> Live flip of a quiet stream.
-    // What the stream missed meanwhile names no instrument: the replay reads them all.
-    const bool reconciles = user_was_live_ && prev != ConnState::Stale;
-    if (prev != ConnState::Stale)
-      emit_connection_state(Channel::User,
-                            ConnState::Live,
-                            0,
-                            reconciles ? ConnectionStateMsg::kReconcileFollows : 0);
-    if (reconciles) {
+  switch (user_link_.on_state(s, cfg_.name, id_, *order_sink_, reconcile_.enabled())) {
+    case LinkChange::BackUp:
+      // What the stream missed meanwhile names no instrument: the replay reads them all.
       exec_replay_.read_all();
       request_open_orders();
-    }
-    user_was_live_ = true;
-  } else if (mapped == ConnState::Disconnected && prev != ConnState::Connecting) {
-    user_subscribed_ = false;
-    emit_connection_state(Channel::User, ConnState::Disconnected);
+      break;
+    case LinkChange::Lost:
+      user_subscribed_ = false;
+      break;
+    case LinkChange::FirstUp:
+    case LinkChange::None:
+      break;
   }
 }
 
@@ -1195,57 +1183,41 @@ void BinanceVenue::on_user_text(std::string_view t, std::int64_t ts) {
 // ---- order channel --------------------------------------------------------------------------
 
 void BinanceVenue::on_order_state(net::ConnState s) {
-  const ConnState mapped = map_conn_state(s);
   stats_.order = private_channel_state(s);
-  if (mapped == order_state_) return;
-  const ConnState prev = order_state_;
-  order_state_ = mapped;
+  const LinkChange change =
+      order_link_.on_state(s, cfg_.name, id_, *order_sink_, reconcile_.enabled());
   // Requests in flight on a connection that is gone are never answered on it: they no longer
   // hold the snapshot watermark back (the reconnect's snapshot settles them).
-  if (mapped != ConnState::Live && mapped != ConnState::Stale) sent_.connection_lost();
-  if (mapped == ConnState::Live) {
-    // 6.7: after the order channel comes back the OMS view may be stale (orders were cancelled
-    // over REST while it was down). Not when a quiet channel merely returns from Stale, which
-    // would query open orders on every idle period.
-    const bool reconnected = order_was_live_ && prev != ConnState::Stale;
-    // On the first connect, sweep for orders nobody owns: a session that died without cancelling
-    // left its orders resting and nothing else would ever go looking for them. Their client order
-    // ids belong to an earlier session epoch, so the engine does not recognise them and cancels
-    // them (ReconcileDriver::sweep).
-    const bool first_connect = !order_was_live_;
-    order_was_live_ = true;
-    // Stale is not reported for a quiet order channel, so neither is the return from it.
-    if (prev != ConnState::Stale)
-      emit_connection_state(Channel::Order,
-                            ConnState::Live,
-                            0,
-                            reconnected ? ConnectionStateMsg::kReconcileFollows : 0);
-    drain_outbound();  // anything queued while the channel was down
-    if (reconnected) {
-      exec_replay_.read_all();  // the replies lost with the connection name no instrument
-      reconcile_.request();
-      request_order_limits();  // the account's limits may have changed while it was down
-    } else if (first_connect) {
+  if (!order_link_.up()) sent_.connection_lost();
+  switch (change) {
+    // The first time: sweep for orders a session that died left resting. Their ids belong to an
+    // earlier epoch, so the engine cancels them.
+    case LinkChange::FirstUp:
+      drain_outbound();
       reconcile_.sweep();
-    }
-    return;
-  }
-  if (mapped == ConnState::Stale) return;  // quiet order channels are normal
-  if (prev == ConnState::Live || prev == ConnState::Stale) {
-    session_logged_on_ = false;
-    encoder_->set_session_authenticated(false);
-    emit_connection_state(Channel::Order, ConnState::Disconnected);
-    // An openOrders.status on the closed connection gets no reply.
-    if (oo_ws_generation_ != 0 && reconcile_.current(oo_ws_generation_))
-      reconcile_.transport_lost();
-    oo_ws_generation_ = 0;
-    // Nor does an account.status: asked again after the driver's retry delay.
-    if (bal_ws_generation_ != 0) reconcile_.balances_fetched(bal_ws_generation_, false, 0);
-    bal_ws_generation_ = 0;
-    // 6.7 "order channel down": cancel everything through REST immediately.
-    // disconnect() clears connected_ before closing the channels: a requested shutdown already
-    // runs the synchronous cancel_all(), and an async request would only be aborted.
-    if (cfg_.cancel_on_order_channel_loss && !cfg_.dry_run && connected_) cancel_all_async();
+      break;
+    case LinkChange::BackUp:
+      drain_outbound();
+      exec_replay_.read_all();  // the replies lost with the connection name no instrument
+      reconcile_.request();     // orders were cancelled over REST meanwhile
+      request_order_limits();   // the account's limits may have changed while it was down
+      break;
+    case LinkChange::Lost:
+      session_logged_on_ = false;
+      encoder_->set_session_authenticated(false);
+      // An openOrders.status on the closed connection gets no reply.
+      if (oo_ws_generation_ != 0 && reconcile_.current(oo_ws_generation_))
+        reconcile_.transport_lost();
+      oo_ws_generation_ = 0;
+      // Nor does an account.status: asked again after the driver's retry delay.
+      if (bal_ws_generation_ != 0) reconcile_.balances_fetched(bal_ws_generation_, false, 0);
+      bal_ws_generation_ = 0;
+      // disconnect() clears connected_ before closing the channels: a requested shutdown already
+      // runs the synchronous cancel_all(), and an async request would only be aborted.
+      if (cfg_.cancel_on_order_channel_loss && !cfg_.dry_run && connected_) cancel_all_async();
+      break;
+    case LinkChange::None:
+      break;
   }
 }
 
@@ -1292,7 +1264,7 @@ void BinanceVenue::handle_ws_api_response(const WsApiResponse& r, std::string_vi
       // Transient (timestamp, rate limit, server busy): log on again once the action had
       // time to work (clock resync, cooldown). Bad key / signature / permission is Fatal.
       if (action != VenueAction::Fatal && action != VenueAction::HardStop)
-        schedule_logon_retry(r.id == "logon-o" ? Channel::Order : Channel::User);
+        schedule_logon_retry(r.id == "logon-o");
       return;
     }
     if (r.id == "logon-o") {
@@ -1365,12 +1337,11 @@ void BinanceVenue::handle_ws_api_response(const WsApiResponse& r, std::string_vi
     FASTMM_LOG_WARN("{}: WS API error for id '{}': {} {}", cfg_.name, r.id, r.code, r.msg);
 }
 
-void BinanceVenue::schedule_logon_retry(Channel ch) {
+void BinanceVenue::schedule_logon_retry(bool order) {
   if (reactor_ == nullptr) return;
   std::weak_ptr<int> alive = alive_;
-  reactor_->add_timer_after(kLogonRetryNs, [this, alive, ch] {
+  reactor_->add_timer_after(kLogonRetryNs, [this, alive, order] {
     if (alive.expired() || !connected_ || fatal_) return;
-    const bool order = ch == Channel::Order;
     if (order && session_logged_on_) return;
     const std::size_t n =
         encoder_->encode_ws_logon(order ? "logon-o" : "logon-u", venue_time_ms(), request_buf_);
@@ -1866,24 +1837,9 @@ void BinanceVenue::end_ban() {
   request_open_orders();
 }
 
-void BinanceVenue::emit_connection_state(Channel ch,
-                                         ConnState state,
-                                         std::int32_t reason,
-                                         std::uint8_t flags) {
-  if (order_sink_ == nullptr) return;
-  // Market-data state travels with the market data (ordering vs deltas matters); order and
-  // user channel states travel with the order events, as two links of channel 1
-  // (ConnectionStateMsg::link).
-  const bool md = ch == Channel::Md;
-  const std::uint8_t link = ch == Channel::Order ? 1 : 0;
-  venues::emit_connection_state(
-      md ? *md_sink_ : *order_sink_, id_, md ? 0 : 1, state, reason, link, flags);
-  FASTMM_LOG_INFO("{}: {} channel -> {}",
-                  cfg_.name,
-                  ch == Channel::Md     ? "md"
-                  : ch == Channel::User ? "user"
-                                        : "order",
-                  state);
+void BinanceVenue::report_md_state(ConnState state) {
+  emit_connection_state(*md_sink_, id_, 0, state);
+  FASTMM_LOG_INFO("{}: md channel -> {}", cfg_.name, state);
 }
 
 void BinanceVenue::note_refusal(RejectReason reason, int code) noexcept {

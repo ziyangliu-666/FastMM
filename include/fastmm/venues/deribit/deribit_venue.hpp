@@ -48,6 +48,7 @@
 #include "fastmm/venues/deribit/deribit_private_parser.hpp"
 #include "fastmm/venues/discovery.hpp"
 #include "fastmm/venues/order_commands.hpp"
+#include "fastmm/venues/private_link.hpp"
 #include "fastmm/venues/raw_recorder.hpp"
 #include "fastmm/venues/reconcile_driver.hpp"
 #include "fastmm/venues/replay_scheduler.hpp"
@@ -308,9 +309,8 @@ class DeribitVenue final : public Venue, private ReconcileHooks {
   bool fatal_ = false;
   bool venue_kill_sent_ = false;  // TripVenueKill emitted
   bool connected_ = false;
-  bool private_was_live_ = false;
   ConnState md_state_ = ConnState::Disconnected;
-  ConnState private_state_ = ConnState::Disconnected;
+  PrivateLink private_link_{"private", 0, LinkRole::Sweeps};
   net::TimerId housekeeping_timer_ = net::kInvalidTimer;
   std::shared_ptr<int> alive_ = std::make_shared<int>(0);
 

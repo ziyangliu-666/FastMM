@@ -42,6 +42,7 @@
 #include "fastmm/venues/coinbase/coinbase_rest_decoder.hpp"
 #include "fastmm/venues/connection_slot.hpp"
 #include "fastmm/venues/order_commands.hpp"
+#include "fastmm/venues/private_link.hpp"
 #include "fastmm/venues/rate_limiter.hpp"
 #include "fastmm/venues/raw_recorder.hpp"
 #include "fastmm/venues/reconcile_driver.hpp"
@@ -248,7 +249,6 @@ class CoinbaseExchangeVenue final : public Venue, private ReconcileHooks {
   bool venue_kill_sent_ = false;
   bool connected_ = false;
   bool rest_hard_stopped_ = false;
-  bool user_was_live_ = false;
   SentWatermark sent_;
 
   ReconcileDriver reconcile_{*this, sent_};
@@ -260,7 +260,7 @@ class CoinbaseExchangeVenue final : public Venue, private ReconcileHooks {
 
   ReplayScheduler<FillRow> exec_replay_;
   ConnState md_state_ = ConnState::Disconnected;
-  ConnState user_state_ = ConnState::Disconnected;
+  PrivateLink user_link_{"user", 0, LinkRole::Sweeps};
   net::TimerId housekeeping_timer_ = net::kInvalidTimer;
   std::uint64_t generation_ = 0;  // replies of requests a disconnect() abandoned are ignored
   std::shared_ptr<int> alive_ = std::make_shared<int>(0);

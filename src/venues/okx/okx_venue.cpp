@@ -694,31 +694,19 @@ void OkxVenue::request_resubscribe(InstrumentId id) {
 
 void OkxVenue::on_private_state(net::ConnState s) {
   if (s == net::ConnState::Authenticating) send_login(private_conn_);
-  const ConnState mapped = map_conn_state(s);
   stats_.user = private_channel_state(s);
-  if (mapped == private_state_) return;
-  const ConnState prev = private_state_;
-  private_state_ = mapped;
-  if (mapped == ConnState::Live) {
-    // A return from Stale (a quiet channel, back on the next pong) is not a transition.
-    if (prev != ConnState::Stale) {
-      emit_connection_state(*order_sink_, id_, 1, ConnState::Live);
-      FASTMM_LOG_INFO("{}: private channel -> Live", cfg_.name);
-    }
-    // Reconcile after a reconnect, not when a quiet channel returns from Stale. On the first
-    // connect, sweep for orders a session that died left resting: their ids belong to an earlier
-    // epoch, so the engine cancels them. The replay before the snapshot also books what happened
-    // while nothing ran.
-    if (private_was_live_ && prev != ConnState::Stale) {
-      reconcile_.request();
-    } else if (!private_was_live_) {
+  switch (private_link_.on_state(s, cfg_.name, id_, *order_sink_, reconcile_.enabled())) {
+    // The first time: sweep for orders a session that died left resting. Their ids belong to an
+    // earlier epoch, so the engine cancels them.
+    case LinkChange::FirstUp:
       reconcile_.sweep();
-    }
-    private_was_live_ = true;
-  } else if ((mapped == ConnState::Disconnected || mapped == ConnState::Connecting) &&
-             (prev == ConnState::Live || prev == ConnState::Stale)) {
-    emit_connection_state(*order_sink_, id_, 1, ConnState::Disconnected);
-    FASTMM_LOG_WARN("{}: private channel lost", cfg_.name);
+      break;
+    case LinkChange::BackUp:
+      reconcile_.request();
+      break;
+    case LinkChange::Lost:
+    case LinkChange::None:
+      break;
   }
 }
 
@@ -874,36 +862,27 @@ void OkxVenue::on_private_text(std::string_view t, std::int64_t ts) {
 
 void OkxVenue::on_trade_state(net::ConnState s) {
   if (s == net::ConnState::Authenticating) send_login(trade_conn_);
-  const ConnState mapped = map_conn_state(s);
   stats_.order = private_channel_state(s);
-  if (mapped == trade_state_) return;
-  const ConnState prev = trade_state_;
-  trade_state_ = mapped;
+  const LinkChange change =
+      trade_link_.on_state(s, cfg_.name, id_, *order_sink_, reconcile_.enabled());
   // Requests in flight on a connection that is gone are never answered on it: they no longer
   // hold the snapshot watermark back (the reconnect's snapshot settles them).
-  if (mapped != ConnState::Live && mapped != ConnState::Stale) sent_.connection_lost();
-  if (mapped == ConnState::Live) {
-    // Orders were cancelled over REST while the trade channel was down; reconcile on a real
-    // reconnect (not the first connect, not a return from Stale).
-    const bool reconnected = trade_was_live_ && prev != ConnState::Stale;
-    trade_was_live_ = true;
-    // A quiet channel goes Stale after stale_ms and back on the pong of the next ping (every
-    // ping_interval_ms): not a transition, so neither reported nor logged.
-    if (prev != ConnState::Stale) {
-      emit_connection_state(*order_sink_, id_, 1, ConnState::Live);
-      FASTMM_LOG_INFO("{}: trade channel -> Live", cfg_.name);
-    }
-    drain_outbound();
-    if (reconnected && !cfg_.dry_run) request_open_orders();
-    return;
-  }
-  if (mapped == ConnState::Stale) return;
-  if (prev == ConnState::Live || prev == ConnState::Stale) {
-    emit_connection_state(*order_sink_, id_, 1, ConnState::Disconnected);
-    FASTMM_LOG_WARN("{}: trade channel lost", cfg_.name);
-    // disconnect() clears connected_ before closing the channels: a requested shutdown already
-    // runs the synchronous cancel_all().
-    if (cfg_.cancel_on_order_channel_loss && !cfg_.dry_run && connected_) cancel_all_async();
+  if (!trade_link_.up()) sent_.connection_lost();
+  switch (change) {
+    case LinkChange::FirstUp:
+      drain_outbound();
+      break;
+    case LinkChange::BackUp:
+      drain_outbound();
+      reconcile_.request();  // orders were cancelled over REST meanwhile
+      break;
+    case LinkChange::Lost:
+      // disconnect() clears connected_ before closing the channels: a requested shutdown already
+      // runs the synchronous cancel_all(), and an async request would only be aborted.
+      if (cfg_.cancel_on_order_channel_loss && !cfg_.dry_run && connected_) cancel_all_async();
+      break;
+    case LinkChange::None:
+      break;
   }
 }
 
@@ -925,7 +904,7 @@ void OkxVenue::on_trade_text(std::string_view t, std::int64_t ts) {
   }
   if (!r.event.empty()) {
     FASTMM_LOG_ERROR("{}: trade connection {}: {} {}", cfg_.name, r.event, r.code, r.msg);
-    if (trade_state_ != ConnState::Live) {
+    if (!trade_link_.up()) {
       const VenueAction a = map_error(r.code, r.msg).action;
       apply_action(a == VenueAction::None ? VenueAction::Fatal : a, r.code, r.msg);
     }

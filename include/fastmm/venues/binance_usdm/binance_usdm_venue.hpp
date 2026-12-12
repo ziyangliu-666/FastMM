@@ -97,6 +97,7 @@
 #include "fastmm/venues/discovery.hpp"
 #include "fastmm/venues/execution_audit.hpp"
 #include "fastmm/venues/order_commands.hpp"
+#include "fastmm/venues/private_link.hpp"
 #include "fastmm/venues/rate_limiter.hpp"
 #include "fastmm/venues/raw_recorder.hpp"
 #include "fastmm/venues/reconcile_driver.hpp"
@@ -251,7 +252,7 @@ class BinanceUsdmVenue final : public Venue, private ReconcileHooks {
   [[nodiscard]] std::int64_t venue_time_ms() const noexcept;
 
  private:
-  enum class Channel : std::uint8_t { Md = 0, Trades = 1, User = 2, Order = 3 };
+  enum class Channel : std::uint8_t { Md, Trades };
 
   struct MdHandler {
     BinanceUsdmVenue* v;
@@ -313,10 +314,7 @@ class BinanceUsdmVenue final : public Venue, private ReconcileHooks {
   void open_user();
   void open_order();
   void open_rest();
-  void report_channel_state(Channel ch,
-                            ConnState state,
-                            std::int32_t reason = 0,
-                            std::uint8_t flags = 0);
+  void report_md_state(ConnState state);
   void on_trades_open();
   // ControlCommand::MdDemand: what of `id`'s market data the engine needs.
   void on_md_demand(InstrumentId id, MdLevel level);
@@ -535,10 +533,8 @@ class BinanceUsdmVenue final : public Venue, private ReconcileHooks {
   bool refused_account_settings_ = false;  // hedge mode, or a setting one_way_mode/leverage failed
   ConnState md_state_ = ConnState::Disconnected;
   ConnState trades_state_ = ConnState::Disconnected;
-  ConnState user_state_ = ConnState::Disconnected;
-  ConnState order_state_ = ConnState::Disconnected;
-  bool order_was_live_ = false;
-  bool user_was_live_ = false;
+  PrivateLink user_link_{"user", 0, LinkRole::Sweeps};
+  PrivateLink order_link_{"order", 1, LinkRole::Reconciles};
   SentWatermark sent_;
   BatchedOrders batch_;  // orders written into the corked order connection
   ReconcileDriver reconcile_{*this, sent_};
