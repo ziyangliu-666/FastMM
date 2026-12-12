@@ -39,7 +39,7 @@ With [`[[universe]]`](../configuration.md#universe) rules naming the venue, the 
 | streams | `wss://demo-fstream.binance.com` |
 | WebSocket API | `wss://testnet.binancefuture.com/ws-fapi/v1` |
 
-The listenKey comes from `POST /fapi/v1/listenKey` and is kept alive with `PUT` every 30 minutes; it is valid for 60. On `listenKeyExpired` or a failed keepalive the connector gets a new key, reopens the user connection and reconciles.
+The listenKey comes from `POST /fapi/v1/listenKey` and is kept alive with `PUT` every 30 minutes; it is valid for 60. On `listenKeyExpired`, a failed keepalive, or a user stream down for 30 s, the connector gets a new key, reopens the user connection and reconciles. During an IP ban the request waits for the ban's end. While the user stream or the order connection is down, and until the reconciliation after its return has ended, the engine sends the venue no new order.
 
 ## Keys
 

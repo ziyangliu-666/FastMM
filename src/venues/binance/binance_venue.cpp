@@ -30,6 +30,9 @@ constexpr std::int64_t kListenKeyKeepaliveNs = 30LL * 60 * 1'000'000'000;  // ev
 constexpr std::int64_t kClockResyncNs = 30LL * 60 * 1'000'000'000;
 constexpr std::int64_t kHousekeepingNs = 1'000'000'000;
 constexpr std::int64_t kDefaultCooldownNs = 10'000'000'000;
+// An IP ban that names no end: Binance's shortest ("from 2 minutes to 3 days"); the next 418 after
+// it extends it.
+constexpr std::int64_t kDefaultBanNs = 120'000'000'000;
 constexpr std::int64_t kLogonRetryNs = 2'000'000'000;
 // rest-api.md "Account trade list": limit max 1000, and "the time between startTime and endTime
 // can't be longer than 24 hours". The history itself is not limited.
@@ -299,7 +302,7 @@ Result<void, std::string> BinanceVenue::load_reference_data(InstrumentTable& ins
 bool BinanceVenue::refresh_rules() {
   constexpr std::uint32_t kExchangeInfoWeight = 20;
   const std::int64_t now = now_ns();
-  if (rest_ == nullptr || rest_hard_stopped_ || rules_.in_flight()) return false;
+  if (rest_ == nullptr || rest_banned() || rules_.in_flight()) return false;
   const InstrumentId probed = rules_probe_.empty() ? InstrumentId{} : rules_probe_.back();
   std::string target;
   if (probed.valid()) {
@@ -832,7 +835,7 @@ void BinanceVenue::on_list_request(const ControlInstrumentMsg& m) {
   constexpr std::uint32_t kExchangeInfoWeight = 20;
   if (pool_member()) return;
   const std::string_view sym = m.symbol.view();
-  if (rest_ == nullptr || rest_hard_stopped_) {
+  if (rest_ == nullptr || rest_banned()) {
     FASTMM_LOG_WARN("{}: cannot list {}: no REST connection", cfg_.name, sym);
     return;
   }
@@ -910,7 +913,7 @@ void BinanceVenue::set_universe(std::vector<UniverseRule> rules) {
 // rate limiter's bulk share, on the REST connection; the primary of a pool reads for it.
 void BinanceVenue::discover() {
   constexpr std::uint32_t kExchangeInfoWeight = 20;
-  if (pool_member() || rest_ == nullptr || rest_hard_stopped_ || order_sink_ == nullptr) return;
+  if (pool_member() || rest_ == nullptr || rest_banned() || order_sink_ == nullptr) return;
   const std::int64_t now = now_ns();
   if (!rate_.can_send(kExchangeInfoWeight, now, false, RateLimiter::kBulkShare)) return;
   discovery_.started(now);
@@ -1057,7 +1060,7 @@ void BinanceVenue::note_md_status(ParseStatus st, std::int64_t ts) {
 }
 
 void BinanceVenue::request_snapshot(InstrumentId id) {
-  if (rest_ == nullptr || !connected_ || rest_hard_stopped_) {
+  if (rest_ == nullptr || !connected_ || rest_banned()) {
     md_feed_->on_snapshot_failed(id, now_ns());
     return;
   }
@@ -1110,12 +1113,17 @@ void BinanceVenue::on_user_state(net::ConnState s) {
   user_state_ = mapped;
   if (mapped == ConnState::Live) {
     // A quiet stream goes Stale without an event, so coming back from Stale is not news either.
-    if (prev != ConnState::Stale) emit_connection_state(Channel::User, ConnState::Live);
     // 6.7: after a user-stream reconnect the OMS view may be stale. The old condition relied on
     // stats_.reconnects, which only market-data backoffs increment, and fired on every
     // Stale -> Live flip of a quiet stream.
     // What the stream missed meanwhile names no instrument: the replay reads them all.
-    if (user_was_live_ && prev != ConnState::Stale) {
+    const bool reconciles = user_was_live_ && prev != ConnState::Stale;
+    if (prev != ConnState::Stale)
+      emit_connection_state(Channel::User,
+                            ConnState::Live,
+                            0,
+                            reconciles ? ConnectionStateMsg::kReconcileFollows : 0);
+    if (reconciles) {
       exec_replay_.read_all();
       request_open_orders();
     }
@@ -1207,7 +1215,11 @@ void BinanceVenue::on_order_state(net::ConnState s) {
     const bool first_connect = !order_was_live_;
     order_was_live_ = true;
     // Stale is not reported for a quiet order channel, so neither is the return from it.
-    if (prev != ConnState::Stale) emit_connection_state(Channel::Order, ConnState::Live);
+    if (prev != ConnState::Stale)
+      emit_connection_state(Channel::Order,
+                            ConnState::Live,
+                            0,
+                            reconnected ? ConnectionStateMsg::kReconcileFollows : 0);
     drain_outbound();  // anything queued while the channel was down
     if (reconnected) {
       exec_replay_.read_all();  // the replies lost with the connection name no instrument
@@ -1637,12 +1649,19 @@ void BinanceVenue::refuse_untracked(const OrderCommand& cmd) {
 void BinanceVenue::send_command_rest(const OrderCommand& cmd,
                                      const OrderShadow* shadow,
                                      bool amend_in_place) {
-  if (rest_ == nullptr || (rest_hard_stopped_ && cmd.kind != OrderCommandKind::Cancel)) {
+  // Banned, a cancel is not sent either: it would be answered 418 and lengthen the ban. Nor is it
+  // refused, which would only have it sent again at once: the order stays pending cancel, and
+  // the reconciliation at the ban's end finds it open, and the engine cancels it again.
+  if (cmd.kind == OrderCommandKind::Cancel && rest_ != nullptr && rest_banned()) {
+    ++stats_.order_send_failures;
+    return;
+  }
+  if (rest_ == nullptr || rest_banned()) {
+    const std::string_view why = rest_ == nullptr ? "no order channel" : "REST banned";
     if (cmd.kind == OrderCommandKind::Cancel) {
-      emit_cancel_reject(
-          cmd.instrument, cmd.cl_ord_id, RejectReason::VenueReject, 0, "no order channel");
+      emit_cancel_reject(cmd.instrument, cmd.cl_ord_id, RejectReason::VenueReject, 0, why);
     } else {
-      emit_reject(cmd.instrument, cmd.cl_ord_id, RejectReason::VenueReject, 0, "no order channel");
+      emit_reject(cmd.instrument, cmd.cl_ord_id, RejectReason::VenueReject, 0, why);
       shadows_.erase(cmd.cl_ord_id);
     }
     ++stats_.order_send_failures;
@@ -1763,6 +1782,11 @@ void BinanceVenue::apply_action(VenueAction action,
       rate_.cooldown(1'000'000'000, now_ns());
       break;
     case VenueAction::RateLimit: {
+      // -1003 can be the ban itself ("... banned until <ms>"), whatever the status said.
+      if (banned_until_ms(msg) > 0) {
+        ban_rest(msg, retry_after_ms);
+        break;
+      }
       std::int64_t wait = kDefaultCooldownNs;
       if (retry_after_ms >
           1'000'000'000'000LL) {  // absolute epoch ms (WS API error.data.retryAfter)
@@ -1790,10 +1814,7 @@ void BinanceVenue::apply_action(VenueAction action,
                        msg);
       break;
     case VenueAction::HardStop:
-      rate_.hard_stop();
-      rest_hard_stopped_ = true;
-      FASTMM_LOG_ERROR("{}: HTTP 418 IP ban: REST stopped until restart", cfg_.name);
-      trip_venue_kill(KillReason::VenueHardStop);
+      ban_rest(msg, retry_after_ms);
       break;
     case VenueAction::Fatal:
       fatal_ = true;
@@ -1805,12 +1826,58 @@ void BinanceVenue::apply_action(VenueAction action,
 
 // ---- events to the engine -----------------------------------------------------------------
 
-void BinanceVenue::emit_connection_state(Channel ch, ConnState state, std::int32_t reason) {
+// HTTP 418, or -1003 naming a ban: the IP is banned until the time the message names (or
+// Retry-After says; kDefaultBanNs without either). Nothing goes out over REST until then, cancels
+// included: each request would be answered 418 and lengthen the ban. Then everything that waited
+// picks up from the housekeeping timer: the reconciliation, a cancel-all that was asked for. The
+// first ban asks the engine to kill the venue, as before; the connector itself keeps working, so
+// the venue's orders and fills are known again once the ban is over.
+void BinanceVenue::ban_rest(std::string_view msg, std::int64_t retry_after_ms) {
+  const std::int64_t now = now_ns();
+  std::int64_t wait = kDefaultBanNs;
+  if (const std::int64_t until = banned_until_ms(msg); until > 0) {
+    wait = std::max<std::int64_t>(0, until - venue_time_ms()) * kNsPerMs + 1'000'000'000;
+  } else if (retry_after_ms > 1'000'000'000'000LL) {  // absolute epoch ms
+    wait = std::max<std::int64_t>(0, retry_after_ms - venue_time_ms()) * kNsPerMs + 1'000'000'000;
+  } else if (retry_after_ms > 0) {
+    wait = retry_after_ms * kNsPerMs;
+  }
+  rate_.cooldown(wait, now);
+  ban_to_end_ = true;
+  if (now + wait > rest_ban_until_ns_) {
+    const bool began = !rest_banned();
+    rest_ban_until_ns_ = now + wait;
+    if (began)
+      FASTMM_LOG_ERROR("{}: HTTP 418 IP ban: no REST request for {} s, until it ends ({})",
+                       cfg_.name,
+                       wait / 1'000'000'000,
+                       msg.substr(0, 160));
+  }
+  trip_venue_kill(KillReason::VenueHardStop);
+}
+
+// The ban is over: what waited for it. The reconciliation finds the orders whose cancels were
+// held (the engine cancels them again) and the fills the user stream may have missed.
+void BinanceVenue::end_ban() {
+  ban_to_end_ = false;
+  FASTMM_LOG_WARN("{}: the IP ban is over; reconciling", cfg_.name);
+  if (cancel_all_after_ban_) cancel_all_async();
+  exec_replay_.read_all();
+  request_open_orders();
+}
+
+void BinanceVenue::emit_connection_state(Channel ch,
+                                         ConnState state,
+                                         std::int32_t reason,
+                                         std::uint8_t flags) {
   if (order_sink_ == nullptr) return;
   // Market-data state travels with the market data (ordering vs deltas matters); order and
-  // user channel states travel with the order events.
+  // user channel states travel with the order events, as two links of channel 1
+  // (ConnectionStateMsg::link).
   const bool md = ch == Channel::Md;
-  venues::emit_connection_state(md ? *md_sink_ : *order_sink_, id_, md ? 0 : 1, state, reason);
+  const std::uint8_t link = ch == Channel::Order ? 1 : 0;
+  venues::emit_connection_state(
+      md ? *md_sink_ : *order_sink_, id_, md ? 0 : 1, state, reason, link, flags);
   FASTMM_LOG_INFO("{}: {} channel -> {}",
                   cfg_.name,
                   ch == Channel::Md     ? "md"
@@ -1940,7 +2007,7 @@ bool BinanceVenue::fetch_snapshot(std::uint64_t generation) {
       return true;
     }
   }
-  if (rest_ == nullptr || rest_hard_stopped_) return false;
+  if (rest_ == nullptr || rest_banned()) return false;
   RestRequest rr;
   if (!encoder_->encode_rest_open_orders({}, venue_time_ms(), rr)) return false;
   const auto target = signed_target(rr);  // made when sent
@@ -1977,7 +2044,7 @@ bool BinanceVenue::fetch_balances(std::uint64_t generation) {
       return true;
     }
   }
-  if (rest_ == nullptr || rest_hard_stopped_) return false;
+  if (rest_ == nullptr || rest_banned()) return false;
   RestRequest rr;
   if (!encoder_->encode_rest_account(venue_time_ms(), rr)) return false;
   const auto target = signed_target(rr);  // made when sent
@@ -2052,8 +2119,8 @@ bool BinanceVenue::request_executions(std::int64_t since_venue_ms) {
 }
 
 bool BinanceVenue::exec_ready() const noexcept {
-  return !cfg_.dry_run && connected_ && signer_.usable() && rest_ != nullptr &&
-         !rest_hard_stopped_ && !subscribed_.empty();
+  return !cfg_.dry_run && connected_ && signer_.usable() && rest_ != nullptr && !rest_banned() &&
+         !subscribed_.empty();
 }
 
 void BinanceVenue::replay_query_failed(std::string_view what,
@@ -2083,7 +2150,7 @@ void BinanceVenue::replay_query_failed(std::string_view what,
 }
 
 bool BinanceVenue::query_executions(const ReplayQuery& q, bool audit) {
-  if (rest_ == nullptr || rest_hard_stopped_ || q.stream >= subscribed_.size()) return false;
+  if (rest_ == nullptr || rest_banned() || q.stream >= subscribed_.size()) return false;
   const std::string_view symbol =
       symbols_ == nullptr ? std::string_view{} : symbols_->venue_symbol(subscribed_[q.stream]);
   RestRequest rr;
@@ -2190,7 +2257,7 @@ bool BinanceVenue::audit_row(std::size_t stream, const MyTradeRow& t, AuditFill&
 // and with it the session (epoch) and strategy it belongs to. The execution replay bounds and
 // retries these (ReplayScheduler); the rate limiter's headroom comes first.
 bool BinanceVenue::lookup_order(const ReplayLookup& l) {
-  if (rest_ == nullptr || rest_hard_stopped_ || l.stream >= subscribed_.size()) return false;
+  if (rest_ == nullptr || rest_banned() || l.stream >= subscribed_.size()) return false;
   const std::string_view symbol =
       symbols_ == nullptr ? std::string_view{} : symbols_->venue_symbol(subscribed_[l.stream]);
   const auto parsed = parse_int64(l.order_id);
@@ -2235,7 +2302,7 @@ bool BinanceVenue::lookup_order(const ReplayLookup& l) {
 }
 
 void BinanceVenue::request_server_time() {
-  if (rest_ == nullptr || time_request_pending_ || rest_hard_stopped_) return;
+  if (rest_ == nullptr || time_request_pending_ || rest_banned()) return;
   time_request_pending_ = true;
   time_request_sent_ns_ = now_ns();
   std::weak_ptr<int> alive = alive_;
@@ -2270,7 +2337,7 @@ void BinanceVenue::request_server_time() {
 }
 
 void BinanceVenue::request_order_limits() {
-  if (rest_ == nullptr || rest_hard_stopped_ || order_limits_pending_ || !signer_.usable()) return;
+  if (rest_ == nullptr || rest_banned() || order_limits_pending_ || !signer_.usable()) return;
   RestRequest rr;
   if (!encoder_->encode_rest_order_rate_limits(venue_time_ms(), rr)) return;
   const auto target = signed_target(rr);  // made when sent
@@ -2343,7 +2410,7 @@ void BinanceVenue::request_listen_key() {
   // listenKey streams on 2025-04-07 and removed POST/PUT/DELETE /api/v3/userDataStream (and
   // userDataStream.start/ping/stop) from 2026-02-20 (spot API changelog); the testnet answers
   // 410 Gone (observed 2026-09-13), in which case we switch to userDataStream.subscribe.
-  if (rest_ == nullptr || !signer_.usable()) return;
+  if (rest_ == nullptr || !signer_.usable() || rest_banned()) return;
   std::weak_ptr<int> alive = alive_;
   rest_->request("POST",
                  "/api/v3/userDataStream",
@@ -2376,7 +2443,7 @@ void BinanceVenue::request_listen_key() {
 }
 
 void BinanceVenue::keepalive_listen_key() {
-  if (rest_ == nullptr || listen_key_.empty()) return;
+  if (rest_ == nullptr || listen_key_.empty() || rest_banned()) return;
   const std::string target = "/api/v3/userDataStream?listenKey=" + listen_key_;
   std::weak_ptr<int> alive = alive_;
   rest_->request("PUT", target, api_headers(), {}, [this, alive](const net::HttpResponse& r) {
@@ -2397,8 +2464,13 @@ void BinanceVenue::keepalive_listen_key() {
 }
 
 void BinanceVenue::cancel_all_async() {
-  // No rest_hard_stopped_ check: cancelling is what a hard stop asks for.
   if (rest_ == nullptr || !signer_.usable()) return;
+  // Banned, it would be answered 418 and lengthen the ban: it goes once the ban is over.
+  if (rest_banned()) {
+    cancel_all_after_ban_ = true;
+    return;
+  }
+  cancel_all_after_ban_ = false;
   for (InstrumentId id : subscribed_) {
     if (!rules_.trading(id)) continue;  // refused while the symbol does not trade
     RestRequest rr;
@@ -2516,6 +2588,7 @@ void BinanceVenue::on_timer(std::int64_t now) {
   // After a -1121, the one-symbol reads go on as the rate limiter allows.
   if (!rules_probe_.empty() || rules_.due(now)) static_cast<void>(refresh_rules());
   if (!pool_member() && discovery_.read_due(now)) discover();
+  if (ban_to_end_ && !rest_banned()) end_ban();
   reconcile_.on_timer(now);
   // The execution replay: a retry 5 s after an incomplete one (the next reconnect may be hours
   // away), and one a minute while all is well, which keeps the watermark within what the OMS can

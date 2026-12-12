@@ -118,5 +118,20 @@ std::string decode_server_time(std::string_view json, std::int64_t& server_time_
 // True when the body is a {"code":..,"msg":..} error envelope.
 bool decode_rest_error(std::string_view json, int& code, std::string& msg);
 std::string decode_listen_key(std::string_view json, std::string& listen_key);
+// The end of an IP ban, epoch ms, from a -1003 message or a 418 body ("Way too many requests;
+// IP(1.2.3.4) banned until 1797330123456. Please use the websocket ..."); 0 when it names none.
+[[nodiscard]] constexpr std::int64_t banned_until_ms(std::string_view text) noexcept {
+  constexpr std::string_view kTag = "banned until ";
+  const std::size_t at = text.find(kTag);
+  if (at == std::string_view::npos) return 0;
+  std::int64_t ms = 0;
+  std::size_t digits = 0;
+  for (std::size_t i = at + kTag.size(); i < text.size() && text[i] >= '0' && text[i] <= '9';
+       ++i, ++digits) {
+    if (digits == 15) return 0;  // not an epoch ms
+    ms = ms * 10 + (text[i] - '0');
+  }
+  return digits >= 12 ? ms : 0;
+}
 
 }  // namespace fastmm::venues::binance

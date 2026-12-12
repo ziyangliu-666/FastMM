@@ -97,7 +97,7 @@ If the session is still running (`fastmm-ctl kill`, or `[engine] on_kill = "stay
 | `JournalOverflow` | the journal ring filled; the session is no longer replayable | raise `[engine] journal_ring_bytes`; check disk throughput and whether `fm-journal` is starved |
 | `AllVenuesKilled` | every venue with instruments was killed | read each venue's reason |
 | `VenueFatal` | bad key, signature or permission on one venue | the key usually cannot cancel either: cancel on the venue's website, fix the key, restart |
-| `VenueHardStop` | a Binance HTTP 418 IP ban; REST stops until restart and the cancel-all fails | cancel on the website, stop, wait out the ban, lower the request rate |
+| `VenueHardStop` | a Binance HTTP 418 IP ban; REST waits for the ban's end, then the connector renews its user stream, reconciles and cancels what is left | check `fastmm-ctl status` after the ban's end, or cancel on the website; find what spent the IP's weight (other processes on the host count) |
 | `DeadMansSwitchLost` | the venue refused the dead man's switch refresh for a whole window | check the order channel and REST ([A lapsed switch is a kill](running-in-production.md#a-lapsed-switch-is-a-kill)) |
 | `OrderRingOverflow` | the engine did not drain a venue's order events; exit 5 | raise `[engine] order_ring_bytes`; check the engine thread is pinned |
 | `OrderIdsExhausted` | the 32-bit client order id sequence ran out | restart |

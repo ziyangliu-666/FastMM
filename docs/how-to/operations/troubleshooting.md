@@ -94,7 +94,7 @@ Messages are quoted as the code writes them: `<...>` stands for a value, and `<v
 |---|---|---|
 | `<venue>: rate limited (<code> <msg>); cooling down <n> ms` (Binance, Bybit), `<venue>: rate limited (<code> <msg>)` (Deribit) | The venue signalled a rate limit; the connector sends nothing for the cooldown | Lower `[risk] orders_per_sec`, raise `[engine] min_requote_ticks` and `min_requote_interval_ms` |
 | `<venue>: HTTP 403 (IP rate limit): REST paused for 10 minutes` (Bybit) | Bybit's per-IP limit | Wait, then reduce the request rate |
-| `<venue>: HTTP 418 IP ban: REST stopped until restart` (Binance) | Binance banned the IP after ignored 429 responses; no REST request is sent until restart, the venue's kill switch trips (`VenueHardStop`) and its cancel-all fails | Cancel orders on the website, stop, wait for the ban to expire, lower the request rate |
+| `<venue>: HTTP 418 IP ban: no REST request for <n> s, until it ends (<msg>)` (Binance) | Binance banned the IP after ignored 429 responses; the venue's kill switch trips (`VenueHardStop`) and no REST request goes out until the ban's end; then the user stream, the reconciliation and the cancels resume | Lower the request rate; every process on the host shares the IP's limit |
 | `<venue>: REST hard stop (<code> <msg>)` (Bybit) | Bybit returned an error that stops REST | As for the IP ban |
 
 ## Orders and reconciliation

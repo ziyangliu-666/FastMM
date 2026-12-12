@@ -2505,3 +2505,40 @@ TEST_CASE("binance.venue: rules_refresh_s") {
   extra["rules_refresh_s"] = "5";
   CHECK_THROWS_AS(static_cast<void>(make_binance_config(v, true)), std::invalid_argument);
 }
+
+TEST_CASE("binance.venue: an IP ban holds REST until its end, then the venue reconciles") {
+  // A 418 stopped REST until a restart: nothing reconciled the account again, and the venue's
+  // cancel-all could not go. Now nothing goes out until the end the venue names, then the
+  // executions and open orders are read again.
+  Harness h;
+  const long long now = wall_now().ns / 1'000'000;
+  const long long until = now + 1500;
+  {
+    const std::lock_guard lock(h.trades_mu);
+    h.trades_replies = {
+        {418,
+         R"({"code":-1003,"msg":"Way too many requests; IP(127.0.0.1) banned until )" +
+             std::to_string(until) + R"(. Please use the websocket for live updates."})"}};
+  }
+  {
+    Resumed r(h, now - 60'000, {});
+    const auto* kill = r.oc.first_if<ControlMsg>(EventType::Control, [](const ControlMsg& m) {
+      return m.command == ControlCommand::TripVenueKill;
+    });
+    REQUIRE(kill != nullptr);
+    CHECK(static_cast<KillReason>(kill->arg) == KillReason::VenueHardStop);
+    CHECK(h.srv.frames("myTrades").size() == 1);
+    // Once the ban is over: the trades are read again and the open orders reconciled.
+    REQUIRE(pump_until(
+        r.reactor,
+        [&] {
+          r.oc.take(r.orders);
+          return r.oc.count(EventType::Reconcile) >= 4;
+        },
+        10000));
+    CHECK(wall_now().ns / 1'000'000 >= until);
+    CHECK(h.srv.frames("myTrades").size() >= 2);
+    CHECK_FALSE(r.venue->fatal());
+  }
+  h.srv.stop();
+}

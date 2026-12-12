@@ -137,7 +137,24 @@ struct Harness {
   std::atomic<int> income_queries{0};       // counted once the answer is fixed
   std::atomic<int> income_failures{0};      // the next N income queries answer 503
   std::atomic<int> listen_key_failures{0};  // the next N listenKey requests answer 503
-  std::string open_orders = "[]";           // GET /fapi/v1/openOrders answer (trades_mu)
+  // Until this wall-clock ms the account's REST requests answer 418 naming the ban's end, and
+  // each one is counted.
+  std::atomic<std::int64_t> banned_until_ms{0};
+  std::atomic<int> banned_requests{0};
+  bool banned() {
+    const std::int64_t until = banned_until_ms.load();
+    if (wall_now().ns / 1'000'000 >= until) return false;
+    ++banned_requests;
+    return true;
+  }
+  net::HttpServerResponse ban_reply() const {
+    return net::HttpServerResponse::json(
+        418,
+        R"({"code":-1003,"msg":"Way too many requests; IP(127.0.0.1) banned until )" +
+            std::to_string(banned_until_ms.load()) +
+            R"(. Please use the websocket for live updates to avoid bans."})");
+  }
+  std::string open_orders = "[]";  // GET /fapi/v1/openOrders answer (trades_mu)
   void set_open_orders(std::string body) {
     const std::lock_guard<std::mutex> lock(trades_mu);
     open_orders = std::move(body);
@@ -246,6 +263,7 @@ struct Harness {
     });
     srv.route("GET", "/fapi/v3/account", [this](const net::HttpRequest& r) {
       if (r.header("X-MBX-APIKEY") != kKey || !signed_ok(r.query)) ++unsigned_requests;
+      if (banned()) return ban_reply();
       ++account_requests;
       if (account_fails.load())
         return net::HttpServerResponse::json(500, R"({"code":-1001,"msg":"Internal error."})");
@@ -255,12 +273,14 @@ struct Harness {
     srv.route("GET", "/fapi/v1/openOrders", [this](const net::HttpRequest& r) {
       if (r.header("X-MBX-APIKEY") != kKey || !signed_ok(r.query)) ++unsigned_requests;
       srv.record("/fapi/v1/openOrders", std::string(r.query));
+      if (banned()) return ban_reply();
       const std::lock_guard<std::mutex> lock(trades_mu);
       return net::HttpServerResponse::json(200, open_orders);
     });
     srv.route("GET", "/fapi/v1/userTrades", [this](const net::HttpRequest& r) {
       if (r.header("X-MBX-APIKEY") != kKey || !signed_ok(r.query)) ++unsigned_requests;
       srv.record("userTrades", std::string(r.query));
+      if (banned()) return ban_reply();
       ++user_trades_queries;
       if (user_trades_failures.load() > 0) {
         --user_trades_failures;
@@ -289,6 +309,7 @@ struct Harness {
     srv.route("GET", "/fapi/v1/income", [this](const net::HttpRequest& r) {
       if (r.header("X-MBX-APIKEY") != kKey || !signed_ok(r.query)) ++unsigned_requests;
       srv.record("income", std::string(r.query));
+      if (banned()) return ban_reply();
       if (income_failures.load() > 0) {
         --income_failures;
         ++income_queries;
@@ -304,12 +325,14 @@ struct Harness {
     });
     srv.route("GET", "/fapi/v3/positionRisk", [this](const net::HttpRequest& r) {
       if (r.header("X-MBX-APIKEY") != kKey || !signed_ok(r.query)) ++unsigned_requests;
+      if (banned()) return ban_reply();
       ++reconcile_requests;
       const std::lock_guard<std::mutex> lock(trades_mu);
       return net::HttpServerResponse::json(200, position_risk);
     });
     srv.route("POST", "/fapi/v1/listenKey", [this](const net::HttpRequest& r) {
       if (r.header("X-MBX-APIKEY") != kKey) ++unsigned_requests;
+      if (banned()) return ban_reply();
       ++listen_keys;
       if (listen_key_failures.load() > 0) {
         --listen_key_failures;
@@ -333,6 +356,7 @@ struct Harness {
       return net::HttpServerResponse::json(200, R"({"symbol":"BTCUSDT","countdownTime":"3000"})");
     });
     srv.route("DELETE", "/fapi/v1/allOpenOrders", [this](const net::HttpRequest& r) {
+      if (banned()) return ban_reply();
       ++cancel_all_requests;
       if (cancel_all_limited.load() > 0) {
         --cancel_all_limited;
@@ -2200,4 +2224,85 @@ TEST_CASE("binance_usdm.venue: [[universe]] hands the engine the perpetuals the 
   venue.disconnect();
   reactor.run_once(0);
   h.srv.stop();
+}
+
+// ---- IP ban (HTTP 418) ------------------------------------------------------------------------
+namespace {
+const ConnectionStateMsg* last_user_state(const Collected& c) {
+  const ConnectionStateMsg* out = nullptr;
+  for (const auto& m : c.all) {
+    if (RecordingSink::type_of(m) != EventType::ConnectionState) continue;
+    const auto& s = RecordingSink::as<ConnectionStateMsg>(m);
+    if (s.channel == 1 && s.link == 0) out = &s;
+  }
+  return out;
+}
+}  // namespace
+
+TEST_CASE("binance_usdm.venue: after an IP ban the user stream and the reconciliation come back") {
+  // 12-15: a 418 stopped REST "until restart". The listenKey was not kept alive, its stream ended
+  // an hour later (listenKeyExpired) and was never opened again: the session saw no fill for eight
+  // hours, and nothing reconciled the orders whose cancels the venue never answered.
+  DmsFixture f(0);
+  REQUIRE(f.pump([&] { return live_states(f.oc) >= 2 && reconcile_ends(f.oc) == 1; }));
+  f.h.banned_until_ms.store(wall_now().ns / 1'000'000 + 4000);
+  f.venue->request_open_orders();
+  REQUIRE(f.pump([&] {
+    return f.oc.first_if<ControlMsg>(EventType::Control, [](const ControlMsg& m) {
+      return m.command == ControlCommand::TripVenueKill;
+    }) != nullptr;
+  }));
+  CHECK(f.venue->rate_limiter().in_cooldown(net::Reactor::now_ns()));
+  // The key expires during the ban: the stream goes down and no REST request goes out.
+  f.h.srv.send_to(kPrivatePath, fastmm::test::fixture("binance_usdm/listen_key_expired.json"));
+  REQUIRE(f.pump([&] {
+    const ConnectionStateMsg* u = last_user_state(f.oc);
+    return u != nullptr && u->state == ConnState::Disconnected;
+  }));
+  const int answered = f.h.banned_requests.load();
+  idle(f.reactor, 2000);
+  CHECK(f.h.banned_requests.load() == answered);
+  CHECK(f.h.listen_keys.load() == 1);
+  // Once the ban is over: a new key, the stream, and the reconciliation it announced.
+  REQUIRE(f.pump(
+      [&] {
+        return f.h.listen_keys.load() == 2 && f.h.srv.open_count(kPrivatePath) == 2 &&
+               reconcile_ends(f.oc) >= 2;
+      },
+      15000));
+  const ConnectionStateMsg* u = last_user_state(f.oc);
+  REQUIRE(u != nullptr);
+  CHECK(u->state == ConnState::Live);
+  CHECK((u->flags & ConnectionStateMsg::kReconcileFollows) != 0);
+  CHECK(f.h.banned_requests.load() == answered);
+}
+
+TEST_CASE("binance_usdm.venue: the order-channel cancel-all asked for during a ban goes after it") {
+  // Sent while banned it is answered 418 and lengthens the ban; not sent at all, the orders the
+  // connector could no longer manage rest on.
+  DmsFixture f(0);
+  REQUIRE(f.pump([&] { return live_states(f.oc) >= 2 && reconcile_ends(f.oc) == 1; }));
+  f.h.banned_until_ms.store(wall_now().ns / 1'000'000 + 3000);
+  f.venue->request_open_orders();
+  REQUIRE(f.pump([&] { return f.h.banned_requests.load() >= 1; }));
+  REQUIRE(f.pump([&] { return f.venue->rate_limiter().in_cooldown(net::Reactor::now_ns()); }));
+  idle(f.reactor, 300);  // the requests already on the wire are answered
+  const int answered = f.h.banned_requests.load();
+  f.h.srv.close_sessions("/ws-fapi/v1");  // cancel_on_order_channel_loss
+  idle(f.reactor, 1000);
+  CHECK(f.h.cancel_all_requests.load() == 0);
+  CHECK(f.h.banned_requests.load() == answered);
+  REQUIRE(f.pump([&] { return f.h.cancel_all_ok.load() >= 1; }, 10000));
+}
+
+TEST_CASE("binance.ban: the end of an IP ban from Binance's message") {
+  using venues::binance::banned_until_ms;
+  CHECK(
+      banned_until_ms(
+          R"({"code":-1003,"msg":"Way too many requests; IP(52.199.206.131) banned until 1797330123456. Please use the websocket for live updates to avoid bans."})") ==
+      1797330123456);
+  CHECK(banned_until_ms("Too many requests; current limit is 2400 request weight per 1 MINUTE.") ==
+        0);
+  CHECK(banned_until_ms("banned until soon") == 0);
+  CHECK(banned_until_ms("banned until 12") == 0);
 }

@@ -151,10 +151,10 @@ The engine publishes decode, book apply, strategy, serialize (T3 to T4), send (T
 | Market-data disconnect | EPOLLRDHUP, a read of 0 bytes, a TLS error | quotes pulled, reconnect with backoff, fresh snapshot |
 | Sequence gap | the book sync state machine | quotes pulled, re-snapshot (rate limited) |
 | Stale feed | no traffic for the connector's `stale_ms` | quotes pulled; `dead_ms` without traffic forces a reconnect ([Venue connectors](../reference/venues.md#configuration-keys)) |
-| Order channel loss | the connection state machine | cancel-all over REST (`cancel_on_order_channel_loss`); after reconnect, replay executions, then reconcile open orders |
+| Order channel or user stream loss | the connection state machine | the venue's quotes pulled and its new orders refused (`NotReconciled`) until it is back and has reconciled; cancel-all over REST (`cancel_on_order_channel_loss`); after reconnect, replay executions, then reconcile open orders, and send again a cancel the snapshot still finds open |
 | Kill switch | `max_loss`, a full ring, every venue killed, a strategy error, client order ids used up, a signal, `--duration`, a journal write failure | stop quoting and cancel working orders; at shutdown each venue cancels all over REST, 5 s timeout ([Risk model](risk-model.md#the-kill-switch), [Kill switch and shutdown](../how-to/operations/kill-switch-and-shutdown.md)) |
 | Venue unusable | a fatal error such as a bad key or signature, Binance HTTP 418, a dead man's switch not refreshed, a multicast feed that cannot rebuild | that venue's kill switch; every venue killed is a global kill |
-| Rate limit | response headers and error codes | cool down until the limit resets; after HTTP 418 REST stays stopped until restart |
+| Rate limit | response headers and error codes | cool down until the limit resets; after a Binance HTTP 418, no REST request until the ban's end, then the listenKey, the reconciliation and a pending cancel-all resume |
 | Clock skew | timestamp rejection codes | re-measure the offset from the venue's time endpoint |
 | Engine thread stuck | its heartbeat has not moved for `[engine] stall_ms` | cancel-all on every venue from the main thread, exit code 5 ([Engine stall](../how-to/operations/kill-switch-and-shutdown.md#engine-stall)) |
 | Ring overflow | a push fails | market data: drop the delta and resync; order events: kill switch |

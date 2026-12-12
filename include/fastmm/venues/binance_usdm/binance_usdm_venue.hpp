@@ -313,7 +313,10 @@ class BinanceUsdmVenue final : public Venue, private ReconcileHooks {
   void open_user();
   void open_order();
   void open_rest();
-  void report_channel_state(Channel ch, ConnState state, std::int32_t reason = 0);
+  void report_channel_state(Channel ch,
+                            ConnState state,
+                            std::int32_t reason = 0,
+                            std::uint8_t flags = 0);
   void on_trades_open();
   // ControlCommand::MdDemand: what of `id`'s market data the engine needs.
   void on_md_demand(InstrumentId id, MdLevel level);
@@ -352,6 +355,11 @@ class BinanceUsdmVenue final : public Venue, private ReconcileHooks {
   void request_listen_key();
   void keepalive_listen_key();
   void cancel_all_async();
+  void ban_rest(std::string_view msg, std::int64_t retry_after_ms);
+  bool rest_limited(const net::HttpResponse& r);
+  void end_ban();
+  // An IP ban (ban_rest) is on: no REST request goes out.
+  [[nodiscard]] bool rest_banned() const noexcept { return now_ns() < rest_ban_until_ns_; }
   // Arms or refreshes countdownCancelAll on every subscribed symbol: one CountdownDriver round.
   // stop_countdown_blocking() stops it.
   void send_countdown_cancel_all(std::int64_t countdown_ms);
@@ -510,7 +518,10 @@ class BinanceUsdmVenue final : public Venue, private ReconcileHooks {
   bool session_logged_on_ = false;
   bool venue_kill_sent_ = false;
   bool connected_ = false;
-  bool rest_hard_stopped_ = false;
+  std::int64_t rest_ban_until_ns_ = 0;   // reactor clock; ban_rest
+  bool cancel_all_after_ban_ = false;    // cancel_all_async() asked for during a ban
+  bool ban_to_end_ = false;              // a ban began; end_ban() has not run since
+  std::int64_t user_down_since_ns_ = 0;  // the user stream is not live since then (0: it is)
   // Multi-Assets Mode: the margin is the account's, in USD (the kAccount balance row).
   bool multi_assets_ = false;
   bool refused_account_settings_ = false;  // hedge mode, or a setting one_way_mode/leverage failed
