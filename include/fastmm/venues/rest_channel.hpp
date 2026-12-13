@@ -37,6 +37,7 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -81,6 +82,17 @@ template <class Cfg>
   if constexpr (requires { cfg.select_endpoint; }) rc.select_endpoint = cfg.select_endpoint;
   return rc;
 }
+
+// The headers of a signed request, made when it is written (RestChannel::sign_with). `target` is as
+// given to request(), without the base prefix.
+using RestSigner = std::function<std::string(
+    std::string_view method, std::string_view target, std::string_view body)>;
+
+// In place of a request's headers: the channel's signer makes them.
+struct Signed {
+  explicit constexpr Signed(int) noexcept {}  // no default constructor: `{}` stays "no headers"
+};
+inline constexpr Signed kSigned{0};
 
 enum class RestLane : std::uint8_t { Control = 0, Orders = 1 };
 
@@ -144,6 +156,23 @@ class RestChannel {
     return enqueue(lane, method, extra_headers, body, std::move(p), std::move(cb));
   }
 
+  // The same with a fixed target and signed headers. Signatures carry a timestamp the venue checks
+  // against its clock (Bybit 5 s, OKX 30 s), and a lane sends one request at a time: a cancel
+  // behind enough others would be out of date if it were signed when queued.
+  bool request(std::string_view method,
+               std::string_view target,
+               Signed,
+               std::string_view body,
+               Callback cb,
+               RestLane lane = RestLane::Control) {
+    if (!signer_) return false;
+    Pending p;
+    p.target = prefix_ + std::string(target);
+    p.sign = true;
+    return enqueue(lane, method, {}, body, std::move(p), std::move(cb));
+  }
+  void sign_with(RestSigner signer) { signer_ = std::move(signer); }
+
   // Closes both connections; every request waiting or in flight gets NetError::Canceled. The
   // channel stays usable: the next request connects again. Not from inside one of its callbacks.
   void reset() noexcept {
@@ -187,6 +216,7 @@ class RestChannel {
     net::HttpTargetMaker make_target;
     std::string headers;
     std::string body;
+    bool sign = false;  // signer_ makes the headers
     Callback cb;
   };
 
@@ -271,6 +301,8 @@ class RestChannel {
     if (!l.plain && !l.tls && !open(lane)) return;
     Pending p = std::move(l.waiting.front());
     l.waiting.pop_front();
+    if (p.sign)
+      p.headers = signer_(p.method, std::string_view(p.target).substr(prefix_.size()), p.body);
     l.busy = true;  // before the hand-over: a request the client refuses calls back at once
     auto cb = [this, lane, alive = std::weak_ptr<int>(alive_), user = std::move(p.cb)](
                   const net::HttpResponse& r) {
@@ -451,6 +483,7 @@ class RestChannel {
   std::uint16_t port_ = 0;
   bool use_tls_ = false;
   std::string prefix_;
+  RestSigner signer_;
   std::shared_ptr<const net::TlsContext> tls_ctx_;
   std::array<Lane, kLanes> lanes_;
   net::AsyncResolver resolver_;

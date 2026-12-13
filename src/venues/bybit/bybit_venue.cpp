@@ -478,6 +478,12 @@ void BybitVenue::disconnect() {
 
 void BybitVenue::open_rest() {
   rest_ = std::make_unique<RestChannel>(*reactor_, rest_channel_config(cfg_, subscribed_.size()));
+  rest_->sign_with([this](std::string_view method, std::string_view target, std::string_view body) {
+    const std::size_t q = target.find('?');
+    const std::string_view query = q == std::string_view::npos ? "" : target.substr(q + 1);
+    return signer_.rest_headers(
+        venue_time_ms(), cfg_.recv_window_ms, method == "GET" ? query : body, method == "POST");
+  });
 }
 
 void BybitVenue::open_md() {
@@ -628,10 +634,9 @@ void BybitVenue::set_dcp() {
   RestRequest rr;
   if (!encoder_->encode_rest_set_dcp(dcp_product(cfg_.category), cfg_.dead_mans_switch_s, rr))
     return;
-  const std::string headers = encoder_->rest_headers(rr, venue_time_ms());
   std::weak_ptr<int> alive = alive_;
   static_cast<void>(rest_->request(
-      "POST", rr.target(), headers, rr.body, [this, alive](const net::HttpResponse& r) {
+      "POST", rr.target(), kSigned, rr.body, [this, alive](const net::HttpResponse& r) {
         if (alive.expired() || r.error == net::NetError::Canceled) return;
         ++stats_.rest_requests;
         note_rate_headers(r);
@@ -1064,7 +1069,6 @@ void BybitVenue::send_command_rest(const OrderCommand& cmd, const OrderShadow* s
     ++stats_.order_send_failures;
     return;
   }
-  const std::string headers = encoder_->rest_headers(rr, venue_time_ms());
   const Cycles after_encode = rdtscp();
   OrderCommand copy = cmd;
   copy.venue_order_id = nullptr;
@@ -1073,7 +1077,7 @@ void BybitVenue::send_command_rest(const OrderCommand& cmd, const OrderShadow* s
   const bool queued = rest_->request(
       rr.method,
       rr.target(),
-      headers,
+      kSigned,
       rr.body,
       [this, alive, copy](const net::HttpResponse& r) {
         if (alive.expired()) return;
@@ -1253,10 +1257,9 @@ bool BybitVenue::request_open_orders_page(std::uint64_t generation, const std::s
   if (!encoder_->encode_rest_open_orders(
           {}, linear ? std::string_view(settle_coins_[reconcile_coin_]) : "", cursor, rr))
     return false;
-  const std::string headers = encoder_->rest_headers(rr, venue_time_ms());
   std::weak_ptr<int> alive = alive_;
   return rest_->request(
-      "GET", rr.target(), headers, {}, [this, alive, generation](const net::HttpResponse& r) {
+      "GET", rr.target(), kSigned, {}, [this, alive, generation](const net::HttpResponse& r) {
         if (alive.expired() || !reconcile_.current(generation)) return;
         ++stats_.rest_requests;
         note_rate_headers(r);
@@ -1330,10 +1333,9 @@ bool BybitVenue::request_positions_page(std::uint64_t generation, const std::str
   if (!BybitOrderEncoder::encode_rest_positions(
           cfg_.category, {}, settle_coins_[reconcile_coin_], cursor, rr))
     return false;
-  const std::string headers = encoder_->rest_headers(rr, venue_time_ms());
   std::weak_ptr<int> alive = alive_;
   return rest_->request(
-      "GET", rr.target(), headers, {}, [this, alive, generation](const net::HttpResponse& r) {
+      "GET", rr.target(), kSigned, {}, [this, alive, generation](const net::HttpResponse& r) {
         if (alive.expired() || !reconcile_.current(generation)) return;
         ++stats_.rest_requests;
         note_rate_headers(r);
@@ -1410,10 +1412,9 @@ bool BybitVenue::fetch_balances(std::uint64_t generation) {
   if (!connected_ || rest_ == nullptr || rest_banned()) return false;
   RestRequest rr;
   BybitOrderEncoder::encode_rest_wallet_balance(rr);
-  const std::string headers = encoder_->rest_headers(rr, venue_time_ms());
   std::weak_ptr<int> alive = alive_;
   const bool queued = rest_->request(
-      "GET", rr.target(), headers, {}, [this, alive, generation](const net::HttpResponse& r) {
+      "GET", rr.target(), kSigned, {}, [this, alive, generation](const net::HttpResponse& r) {
         if (alive.expired() || !reconcile_.balances_current(generation)) return;
         ++stats_.rest_requests;
         note_rate_headers(r);
@@ -1481,10 +1482,9 @@ bool BybitVenue::query_executions(const ReplayQuery& q) {
   if (rest_ == nullptr || rest_banned() ||
       !encoder_->encode_rest_executions(q.start_ms, q.end_ms, kExecPageLimit, q.page, rr))
     return false;
-  const std::string headers = encoder_->rest_headers(rr, venue_time_ms());
   std::weak_ptr<int> alive = alive_;
   const bool queued =
-      rest_->request("GET", rr.target(), headers, {}, [this, alive, q](const net::HttpResponse& r) {
+      rest_->request("GET", rr.target(), kSigned, {}, [this, alive, q](const net::HttpResponse& r) {
         if (alive.expired() || !exec_replay_.expects(q)) return;
         ++stats_.rest_requests;
         note_rate_headers(r);
@@ -1649,7 +1649,6 @@ void BybitVenue::cancel_all_async() {
   for (InstrumentId id : subscribed_) {
     RestRequest rr;
     if (!encoder_->encode_rest_cancel_all(symbols_->venue_symbol(id), rr)) continue;
-    const std::string headers = encoder_->rest_headers(rr, venue_time_ms());
     std::weak_ptr<int> alive = alive_;
     // Then the snapshot after the last reply ends what the cancel took out (ReconcileDriver).
     // Counted first: a reply can come before request() returns.
@@ -1657,7 +1656,7 @@ void BybitVenue::cancel_all_async() {
     const bool queued = rest_->request(
         "POST",
         rr.target(),
-        headers,
+        kSigned,
         rr.body,
         [this, alive, id, ticket](const net::HttpResponse& r) {
           if (alive.expired()) return;

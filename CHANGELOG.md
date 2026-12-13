@@ -155,6 +155,7 @@ All notable changes are recorded here (Keep a Changelog format).
 - venues: a Bybit HTTP 403 IP ban holds every REST request until its end, then the venue reconciles; snapshots and cancels went out into it.
 - venues: REST resumes by itself after OKX or Gemini refused the IP, not at a restart.
 - venues: an IP ban answered to one account of a pool holds the others' REST requests too.
+- venues: Bybit, OKX, Gate and Coinbase REST requests are signed when sent, so a cancel that waited in the queue is not out of date.
 
 ## [0.14.0] - 2026-11-19
 

@@ -1346,3 +1346,29 @@ TEST_CASE("bybit.venue: HTTP 403 holds REST until the ban ends, then the venue r
   REQUIRE(pump_until(
       l.reactor, [&] { return l.reconciled() && h.cancel_all_calls.load() >= 1; }, 10'000));
 }
+
+TEST_CASE("bybit.venue: a REST request that waited is stamped when it is sent") {
+  // The Orders lane sends one request at a time. Stamped when queued, a cancel behind enough others
+  // arrives outside recv_window and is refused (10002) just when cancels matter.
+  Harness h;
+  h.cancel_delay_ms.store(400);
+  {
+    VenueSection s = h.section(true);
+    s.extra["order_api"] = "rest";
+    Live l(h, s);
+    REQUIRE(pump_until(l.reactor, [&] { return l.reconciled(); }));
+    for (const char* cl : {"fm000100000002", "fm000100000003"}) {
+      OutCancelMsg c{};
+      init_header(c, EventType::OutCancel, kBtc, kVenue);
+      c.cl_ord_id = decode_cl_ord_id(cl).value();
+      c.venue_order_id.assign("2012345678901234567");
+      REQUIRE(l.outbound.try_push(&c, c.hdr.len));
+    }
+    l.venue->on_wake();
+    REQUIRE(pump_until(l.reactor, [&] { return h.rest_cancels.load() == 2; }));
+  }
+  h.srv.stop();
+  REQUIRE(h.cancel_stamp_lag_ms.size() == 2);
+  // The fake's server time is not the wall clock: the first request's lag is the offset.
+  CHECK(h.cancel_stamp_lag_ms[1] - h.cancel_stamp_lag_ms[0] < 200);
+}

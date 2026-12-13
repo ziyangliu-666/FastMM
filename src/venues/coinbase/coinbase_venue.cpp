@@ -342,6 +342,9 @@ void CoinbaseExchangeVenue::disconnect() {
 
 void CoinbaseExchangeVenue::open_rest() {
   rest_ = std::make_unique<RestChannel>(*reactor_, rest_channel_config(cfg_, subscribed_.size()));
+  rest_->sign_with([this](std::string_view method, std::string_view target, std::string_view body) {
+    return rest_headers(method, target, body);
+  });
 }
 
 void CoinbaseExchangeVenue::open_md() {
@@ -640,7 +643,6 @@ void CoinbaseExchangeVenue::send_command(const OrderCommand& cmd) {
   } else if (!encoder_->encode_cancel(cmd, rq)) {
     return refuse(cmd, RejectReason::UnknownOrder, "cancel could not be encoded");
   }
-  const std::string headers = rest_headers(rq.method, rq.target(), rq.payload());
   const Cycles after_encode = rdtscp();
   std::weak_ptr<int> alive = alive_;
   const std::uint64_t gen = generation_;
@@ -648,7 +650,7 @@ void CoinbaseExchangeVenue::send_command(const OrderCommand& cmd) {
   const bool queued = rest_->request(
       rq.method,
       rq.target(),
-      headers,
+      kSigned,
       rq.payload(),
       [this, alive, gen, cl, is_cancel](const net::HttpResponse& r) {
         if (alive.expired() || gen != generation_) return;
@@ -825,11 +827,7 @@ bool CoinbaseExchangeVenue::request_open_orders_page(std::uint64_t generation,
   const std::string target = CoinbaseOrderEncoder::open_orders_path(after);
   std::weak_ptr<int> alive = alive_;
   return rest_->request(
-      "GET",
-      target,
-      rest_headers("GET", target, {}),
-      {},
-      [this, alive, generation](const net::HttpResponse& r) {
+      "GET", target, kSigned, {}, [this, alive, generation](const net::HttpResponse& r) {
         if (alive.expired() || !reconcile_.current(generation)) return;
         ++stats_.rest_requests;
         std::vector<OrderRow> rows;
@@ -907,41 +905,36 @@ bool CoinbaseExchangeVenue::fetch_balances(std::uint64_t generation) {
   if (!connected_ || rest_ == nullptr) return false;
   const std::string target = "/accounts";
   std::weak_ptr<int> alive = alive_;
-  return rest_->request("GET",
-                        target,
-                        rest_headers("GET", target, {}),
-                        {},
-                        [this, alive, generation](const net::HttpResponse& r) {
-                          if (alive.expired() || !reconcile_.balances_current(generation)) return;
-                          ++stats_.rest_requests;
-                          std::vector<AccountRow> rows;
-                          const std::string err = r.ok() ? decode_accounts(r.body, rows)
-                                                         : fmt::format("status={} err={} {}",
-                                                                       r.status,
-                                                                       net::to_string(r.error),
-                                                                       error_message(r.body));
-                          if (!err.empty()) {
-                            ++stats_.rest_errors;
-                            FASTMM_LOG_WARN("{}: GET /accounts failed ({})", cfg_.name, err);
-                            if (r.error == net::NetError::None) {
-                              const std::string msg = error_message(r.body);
-                              const VenueAction a = map_error(r.status, msg).action;
-                              if (a != VenueAction::Reconcile) apply_action(a, r.status, msg);
-                            }
-                            reconcile_.balances_fetched(generation, false, 0);
-                            return;
-                          }
-                          balance_accounts_.clear();
-                          for (const AccountRow& a : rows) {
-                            if (reconcile_.assets().tracks(a.currency))
-                              balance_accounts_.push_back(a.id);
-                            reconcile_.add_balance(a.currency,
-                                                   BalanceFields::spot(a.available, a.hold));
-                          }
-                          // The reply carries no time: the venue's clock as it arrived.
-                          reconcile_.balances_fetched(generation, true, venue_time_ms());
-                          subscribe_balances();
-                        });
+  return rest_->request(
+      "GET", target, kSigned, {}, [this, alive, generation](const net::HttpResponse& r) {
+        if (alive.expired() || !reconcile_.balances_current(generation)) return;
+        ++stats_.rest_requests;
+        std::vector<AccountRow> rows;
+        const std::string err = r.ok() ? decode_accounts(r.body, rows)
+                                       : fmt::format("status={} err={} {}",
+                                                     r.status,
+                                                     net::to_string(r.error),
+                                                     error_message(r.body));
+        if (!err.empty()) {
+          ++stats_.rest_errors;
+          FASTMM_LOG_WARN("{}: GET /accounts failed ({})", cfg_.name, err);
+          if (r.error == net::NetError::None) {
+            const std::string msg = error_message(r.body);
+            const VenueAction a = map_error(r.status, msg).action;
+            if (a != VenueAction::Reconcile) apply_action(a, r.status, msg);
+          }
+          reconcile_.balances_fetched(generation, false, 0);
+          return;
+        }
+        balance_accounts_.clear();
+        for (const AccountRow& a : rows) {
+          if (reconcile_.assets().tracks(a.currency)) balance_accounts_.push_back(a.id);
+          reconcile_.add_balance(a.currency, BalanceFields::spot(a.available, a.hold));
+        }
+        // The reply carries no time: the venue's clock as it arrived.
+        reconcile_.balances_fetched(generation, true, venue_time_ms());
+        subscribe_balances();
+      });
 }
 
 void CoinbaseExchangeVenue::subscribe_balances() {
@@ -990,12 +983,8 @@ bool CoinbaseExchangeVenue::query_fills(const ReplayQuery& q) {
   const std::string target = CoinbaseOrderEncoder::fills_path(
       symbols_->venue_symbol(subscribed_[q.stream]), q.start_ms, q.end_ms, q.page, kFillsPageRows);
   std::weak_ptr<int> alive = alive_;
-  const bool queued = rest_->request(
-      "GET",
-      target,
-      rest_headers("GET", target, {}),
-      {},
-      [this, alive, q](const net::HttpResponse& r) {
+  const bool queued =
+      rest_->request("GET", target, kSigned, {}, [this, alive, q](const net::HttpResponse& r) {
         if (alive.expired() || !exec_replay_.expects(q)) return;
         ++stats_.rest_requests;
         std::vector<FillRow> rows;
@@ -1075,33 +1064,28 @@ bool CoinbaseExchangeVenue::lookup_order(const ReplayLookup& l) {
   if (!order_key(l.order_id)) return false;
   const std::string target = CoinbaseOrderEncoder::order_path(l.order_id);
   std::weak_ptr<int> alive = alive_;
-  return rest_->request(
-      "GET",
-      target,
-      rest_headers("GET", target, {}),
-      {},
-      [this, alive, l](const net::HttpResponse& r) {
-        if (alive.expired() || !connected_) return;
-        ++stats_.rest_requests;
-        OrderRow o;
-        if (!r.ok() || !decode_order(r.body, o).empty() || o.id != l.order_id) {
-          ++stats_.rest_errors;
-          FASTMM_LOG_WARN("{}: GET /orders/{} failed: status={} {}; its fill names no order yet",
-                          cfg_.name,
-                          l.order_id,
-                          r.status,
-                          error_message(r.body));
-          exec_replay_.looked_up(l, LookupResult::Failed);
-          return;
-        }
-        const auto cl = decode_client_oid(o.client_oid);
-        if (!cl) {
-          exec_replay_.looked_up(l, LookupResult::NotOurs);
-          return;
-        }
-        remember_order(o.id, *cl);
-        exec_replay_.looked_up(l, LookupResult::Named);
-      });
+  return rest_->request("GET", target, kSigned, {}, [this, alive, l](const net::HttpResponse& r) {
+    if (alive.expired() || !connected_) return;
+    ++stats_.rest_requests;
+    OrderRow o;
+    if (!r.ok() || !decode_order(r.body, o).empty() || o.id != l.order_id) {
+      ++stats_.rest_errors;
+      FASTMM_LOG_WARN("{}: GET /orders/{} failed: status={} {}; its fill names no order yet",
+                      cfg_.name,
+                      l.order_id,
+                      r.status,
+                      error_message(r.body));
+      exec_replay_.looked_up(l, LookupResult::Failed);
+      return;
+    }
+    const auto cl = decode_client_oid(o.client_oid);
+    if (!cl) {
+      exec_replay_.looked_up(l, LookupResult::NotOurs);
+      return;
+    }
+    remember_order(o.id, *cl);
+    exec_replay_.looked_up(l, LookupResult::Named);
+  });
 }
 
 // ---- control requests -----------------------------------------------------------------------
@@ -1146,7 +1130,7 @@ void CoinbaseExchangeVenue::cancel_all_async() {
     const bool queued = rest_->request(
         "DELETE",
         target,
-        rest_headers("DELETE", target, {}),
+        kSigned,
         {},
         [this, alive, product, ticket](const net::HttpResponse& r) {
           if (alive.expired()) return;

@@ -318,6 +318,9 @@ void CoinbaseAdvancedVenue::disconnect() {
 
 void CoinbaseAdvancedVenue::open_rest() {
   rest_ = std::make_unique<RestChannel>(*reactor_, rest_channel_config(cfg_, subscribed_.size()));
+  rest_->sign_with([this](std::string_view method, std::string_view target, std::string_view) {
+    return rest_headers(method, target, method == "POST");
+  });
 }
 
 void CoinbaseAdvancedVenue::open_md() {
@@ -576,11 +579,7 @@ void CoinbaseAdvancedVenue::fetch_fills(ClientOrderId id) {
   std::weak_ptr<int> alive = alive_;
   const std::uint64_t gen = generation_;
   const bool queued = rest_->request(
-      "GET",
-      target,
-      rest_headers("GET", target, false),
-      {},
-      [this, alive, gen, id](const net::HttpResponse& r) {
+      "GET", target, kSigned, {}, [this, alive, gen, id](const net::HttpResponse& r) {
         if (alive.expired() || gen != generation_) return;
         ++stats_.rest_requests;
         Shadow* sh = shadows_.find(id);
@@ -756,7 +755,6 @@ void CoinbaseAdvancedVenue::send_command(const OrderCommand& cmd) {
     shadow_overflow_.refused(cfg_.name, shadows_.size());
     return refuse(cmd, RejectReason::OrderTableFull, "order table full");
   }
-  const std::string headers = rest_headers("POST", rq.target(), true);
   const Cycles after_encode = rdtscp();
   std::weak_ptr<int> alive = alive_;
   const std::uint64_t gen = generation_;
@@ -764,7 +762,7 @@ void CoinbaseAdvancedVenue::send_command(const OrderCommand& cmd) {
   const bool queued = rest_->request(
       "POST",
       rq.target(),
-      headers,
+      kSigned,
       rq.payload(),
       [this, alive, gen, cl](const net::HttpResponse& r) {
         if (alive.expired() || gen != generation_) return;
@@ -791,7 +789,7 @@ void CoinbaseAdvancedVenue::send_cancel(ClientOrderId id, Shadow& s) {
   const bool queued = rest_->request(
       "POST",
       target,
-      rest_headers("POST", target, true),
+      kSigned,
       body,
       [this, alive, gen, id](const net::HttpResponse& r) {
         if (alive.expired() || gen != generation_) return;
@@ -969,11 +967,7 @@ bool CoinbaseAdvancedVenue::request_open_orders_page(std::uint64_t generation,
   const std::string target = AdvancedOrderEncoder::open_orders_path(products(), cursor);
   std::weak_ptr<int> alive = alive_;
   return rest_->request(
-      "GET",
-      target,
-      rest_headers("GET", target, false),
-      {},
-      [this, alive, generation](const net::HttpResponse& r) {
+      "GET", target, kSigned, {}, [this, alive, generation](const net::HttpResponse& r) {
         if (alive.expired() || !reconcile_.current(generation)) return;
         ++stats_.rest_requests;
         std::vector<AdvOrderRow> rows;
@@ -1052,11 +1046,7 @@ bool CoinbaseAdvancedVenue::request_accounts_page(std::uint64_t generation,
   const std::string target = AdvancedOrderEncoder::accounts_path(cursor);
   std::weak_ptr<int> alive = alive_;
   return rest_->request(
-      "GET",
-      target,
-      rest_headers("GET", target, false),
-      {},
-      [this, alive, generation](const net::HttpResponse& r) {
+      "GET", target, kSigned, {}, [this, alive, generation](const net::HttpResponse& r) {
         if (alive.expired() || !reconcile_.balances_current(generation)) return;
         ++stats_.rest_requests;
         std::vector<AdvBalanceRow> rows;
@@ -1130,12 +1120,8 @@ bool CoinbaseAdvancedVenue::query_fills(const ReplayQuery& q) {
   const std::string target =
       AdvancedOrderEncoder::fills_path(products(), q.start_ms, q.end_ms, q.page, kFillsPageRows);
   std::weak_ptr<int> alive = alive_;
-  const bool queued = rest_->request(
-      "GET",
-      target,
-      rest_headers("GET", target, false),
-      {},
-      [this, alive, q](const net::HttpResponse& r) {
+  const bool queued =
+      rest_->request("GET", target, kSigned, {}, [this, alive, q](const net::HttpResponse& r) {
         if (alive.expired() || !exec_replay_.expects(q)) return;
         ++stats_.rest_requests;
         std::vector<AdvFillRow> rows;
@@ -1206,32 +1192,27 @@ bool CoinbaseAdvancedVenue::lookup_order(const ReplayLookup& l) {
   if (rest_ == nullptr || l.order_id.empty()) return false;
   const std::string target = AdvancedOrderEncoder::order_path(l.order_id);
   std::weak_ptr<int> alive = alive_;
-  return rest_->request(
-      "GET",
-      target,
-      rest_headers("GET", target, false),
-      {},
-      [this, alive, l](const net::HttpResponse& r) {
-        if (alive.expired() || !connected_) return;
-        ++stats_.rest_requests;
-        AdvOrderRow o;
-        if (!r.ok() || !decode_adv_order(r.body, o).empty() || o.order_id != l.order_id) {
-          ++stats_.rest_errors;
-          FASTMM_LOG_WARN("{}: order {} lookup failed: status={}; its fill names no order yet",
-                          cfg_.name,
-                          l.order_id,
-                          r.status);
-          exec_replay_.looked_up(l, LookupResult::Failed);
-          return;
-        }
-        const auto cl = decode_cl_ord_id(o.client_order_id);
-        if (!cl) {
-          exec_replay_.looked_up(l, LookupResult::NotOurs);
-          return;
-        }
-        remember_order(o.order_id, *cl);
-        exec_replay_.looked_up(l, LookupResult::Named);
-      });
+  return rest_->request("GET", target, kSigned, {}, [this, alive, l](const net::HttpResponse& r) {
+    if (alive.expired() || !connected_) return;
+    ++stats_.rest_requests;
+    AdvOrderRow o;
+    if (!r.ok() || !decode_adv_order(r.body, o).empty() || o.order_id != l.order_id) {
+      ++stats_.rest_errors;
+      FASTMM_LOG_WARN("{}: order {} lookup failed: status={}; its fill names no order yet",
+                      cfg_.name,
+                      l.order_id,
+                      r.status);
+      exec_replay_.looked_up(l, LookupResult::Failed);
+      return;
+    }
+    const auto cl = decode_cl_ord_id(o.client_order_id);
+    if (!cl) {
+      exec_replay_.looked_up(l, LookupResult::NotOurs);
+      return;
+    }
+    remember_order(o.order_id, *cl);
+    exec_replay_.looked_up(l, LookupResult::Named);
+  });
 }
 
 // ---- control requests -----------------------------------------------------------------------
@@ -1278,7 +1259,7 @@ void CoinbaseAdvancedVenue::cancel_all_async() {
   const bool queued = rest_->request(
       "GET",
       target,
-      rest_headers("GET", target, false),
+      kSigned,
       {},
       [this, alive, gen, ticket](const net::HttpResponse& r) {
         if (alive.expired()) return;
@@ -1307,7 +1288,7 @@ void CoinbaseAdvancedVenue::cancel_all_async() {
           const bool sent = rest_->request(
               "POST",
               path,
-              rest_headers("POST", path, true),
+              kSigned,
               body,
               [this, alive, ticket2](const net::HttpResponse& c) {
                 if (alive.expired()) return;

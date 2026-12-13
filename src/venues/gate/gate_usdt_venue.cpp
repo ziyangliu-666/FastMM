@@ -461,6 +461,11 @@ void GateUsdtVenue::disconnect() {
 
 void GateUsdtVenue::open_rest() {
   rest_ = std::make_unique<RestChannel>(*reactor_, rest_channel_config(cfg_, subscribed_.size()));
+  rest_->sign_with([this](std::string_view method, std::string_view target, std::string_view body) {
+    const std::size_t q = target.find('?');
+    const std::string_view query = q == std::string_view::npos ? "" : target.substr(q + 1);
+    return signer_.rest_headers(method, target.substr(0, q), query, body, venue_time_s());
+  });
 }
 
 void GateUsdtVenue::open_md() {
@@ -1035,7 +1040,6 @@ void GateUsdtVenue::send_command_rest(const OrderCommand& cmd, const OrderShadow
     ++stats_.order_send_failures;
     return;
   }
-  const std::string headers = encoder_->rest_headers(rr, venue_time_s());
   const Cycles after_encode = rdtscp();
   OrderCommand copy = cmd;
   copy.venue_order_id = nullptr;
@@ -1044,7 +1048,7 @@ void GateUsdtVenue::send_command_rest(const OrderCommand& cmd, const OrderShadow
   const bool queued = rest_->request(
       rr.method,
       rr.target(),
-      headers,
+      kSigned,
       rr.body,
       [this, alive, copy](const net::HttpResponse& r) {
         if (alive.expired()) return;
@@ -1221,12 +1225,11 @@ bool GateUsdtVenue::request_open_orders_page(std::uint64_t generation,
   RestRequest rr;
   encoder_->encode_rest_open_orders(
       symbols_->venue_symbol(subscribed_[index]), kOpenOrdersPage, offset, rr);
-  const std::string headers = encoder_->rest_headers(rr, venue_time_s());
   std::weak_ptr<int> alive = alive_;
   return rest_->request(
       "GET",
       rr.target(),
-      headers,
+      kSigned,
       {},
       [this, alive, generation, index, offset](const net::HttpResponse& r) {
         if (alive.expired() || !reconcile_.current(generation)) return;
@@ -1284,10 +1287,9 @@ bool GateUsdtVenue::request_positions(std::uint64_t generation) {
   if (!connected_ || rest_ == nullptr) return false;
   RestRequest rr;
   encoder_->encode_rest_positions(rr);
-  const std::string headers = encoder_->rest_headers(rr, venue_time_s());
   std::weak_ptr<int> alive = alive_;
   return rest_->request(
-      "GET", rr.target(), headers, {}, [this, alive, generation](const net::HttpResponse& r) {
+      "GET", rr.target(), kSigned, {}, [this, alive, generation](const net::HttpResponse& r) {
         if (alive.expired() || !reconcile_.current(generation)) return;
         ++stats_.rest_requests;
         note_rate_headers(r);
@@ -1345,10 +1347,9 @@ bool GateUsdtVenue::fetch_balances(std::uint64_t generation) {
   if (!connected_ || rest_ == nullptr) return false;
   RestRequest rr;
   encoder_->encode_rest_accounts(rr);
-  const std::string headers = encoder_->rest_headers(rr, venue_time_s());
   std::weak_ptr<int> alive = alive_;
   const bool queued = rest_->request(
-      "GET", rr.target(), headers, {}, [this, alive, generation](const net::HttpResponse& r) {
+      "GET", rr.target(), kSigned, {}, [this, alive, generation](const net::HttpResponse& r) {
         if (alive.expired() || !reconcile_.balances_current(generation)) return;
         ++stats_.rest_requests;
         note_rate_headers(r);
@@ -1410,10 +1411,9 @@ bool GateUsdtVenue::query_trades(const ReplayQuery& q) {
   RestRequest rr;
   encoder_->encode_rest_my_trades(
       {}, q.start_ms / 1000, q.end_ms > 0 ? (q.end_ms + 999) / 1000 : 0, kTradesPage, offset, rr);
-  const std::string headers = encoder_->rest_headers(rr, venue_time_s());
   std::weak_ptr<int> alive = alive_;
   const bool queued = rest_->request(
-      "GET", rr.target(), headers, {}, [this, alive, q, offset](const net::HttpResponse& r) {
+      "GET", rr.target(), kSigned, {}, [this, alive, q, offset](const net::HttpResponse& r) {
         if (alive.expired() || !trade_replay_.expects(q)) return;
         ++stats_.rest_requests;
         note_rate_headers(r);
@@ -1523,7 +1523,6 @@ void GateUsdtVenue::cancel_all_async() {
   for (InstrumentId id : subscribed_) {
     RestRequest rr;
     if (!encoder_->encode_rest_cancel_all(symbols_->venue_symbol(id), rr)) continue;
-    const std::string headers = encoder_->rest_headers(rr, venue_time_s());
     std::weak_ptr<int> alive = alive_;
     // Then the snapshot after the last reply ends what the cancel took out (ReconcileDriver).
     // Counted first: a reply can come before request() returns.
@@ -1531,7 +1530,7 @@ void GateUsdtVenue::cancel_all_async() {
     const bool queued = rest_->request(
         rr.method,
         rr.target(),
-        headers,
+        kSigned,
         {},
         [this, alive, id, ticket](const net::HttpResponse& r) {
           if (alive.expired()) return;
@@ -1587,12 +1586,11 @@ void GateUsdtVenue::send_countdown(std::int64_t timeout_s) {
   RestRequest rr;
   if (!encoder_->encode_rest_countdown(timeout_s, {}, rr)) return;
   const std::uint32_t round = dms_.begin_round(now_ns(), 1);
-  const std::string headers = encoder_->rest_headers(rr, venue_time_s());
   std::weak_ptr<int> alive = alive_;
   const bool queued = rest_->request(
       "POST",
       rr.target(),
-      headers,
+      kSigned,
       rr.body,
       [this, alive, round](const net::HttpResponse& r) {
         if (alive.expired() || r.error == net::NetError::Canceled) return;

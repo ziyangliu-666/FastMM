@@ -567,6 +567,9 @@ void OkxVenue::disconnect() {
 
 void OkxVenue::open_rest() {
   rest_ = std::make_unique<RestChannel>(*reactor_, rest_channel_config(cfg_, subscribed_.size()));
+  rest_->sign_with([this](std::string_view method, std::string_view target, std::string_view body) {
+    return signer_.rest_headers(venue_time_ms(), method, target, body, cfg_.simulated);
+  });
 }
 
 void OkxVenue::open_md() {
@@ -1147,7 +1150,6 @@ void OkxVenue::send_command_rest(const OrderCommand& cmd, const OrderShadow* sha
   };
   if (rest_ == nullptr || (rest_banned() && !is_cancel) || !encoder_->encode_rest(cmd, shadow, rr))
     return refuse(RejectReason::VenueReject, "no order channel");
-  const std::string headers = rest_headers(rr);
   const Cycles after_encode = rdtscp();
   OrderCommand copy = cmd;
   copy.venue_order_id = nullptr;
@@ -1157,7 +1159,7 @@ void OkxVenue::send_command_rest(const OrderCommand& cmd, const OrderShadow* sha
   const bool queued = rest_->request(
       rr.method,
       rr.path,
-      headers,
+      kSigned,
       rr.body,
       [this, alive, gen, copy](const net::HttpResponse& r) {
         if (alive.expired() || gen != generation_) return;
@@ -1294,7 +1296,7 @@ bool OkxVenue::request_open_orders_page(std::uint64_t generation, const std::str
   OkxOrderEncoder::encode_rest_orders_pending(pending_type(), after, rr);
   std::weak_ptr<int> alive = alive_;
   return rest_->request(
-      "GET", rr.path, rest_headers(rr), {}, [this, alive, generation](const net::HttpResponse& r) {
+      "GET", rr.path, kSigned, {}, [this, alive, generation](const net::HttpResponse& r) {
         if (alive.expired() || !reconcile_.current(generation)) return;
         ++stats_.rest_requests;
         std::vector<PendingOrder> rows;
@@ -1353,7 +1355,7 @@ bool OkxVenue::request_positions(std::uint64_t generation) {
   OkxOrderEncoder::encode_rest_positions(rr);
   std::weak_ptr<int> alive = alive_;
   return rest_->request(
-      "GET", rr.path, rest_headers(rr), {}, [this, alive, generation](const net::HttpResponse& r) {
+      "GET", rr.path, kSigned, {}, [this, alive, generation](const net::HttpResponse& r) {
         if (alive.expired() || !reconcile_.current(generation)) return;
         ++stats_.rest_requests;
         std::string err;
@@ -1416,7 +1418,7 @@ bool OkxVenue::fetch_balances(std::uint64_t generation) {
   OkxOrderEncoder::encode_rest_balance(rr);
   std::weak_ptr<int> alive = alive_;
   const bool queued = rest_->request(
-      "GET", rr.path, rest_headers(rr), {}, [this, alive, generation](const net::HttpResponse& r) {
+      "GET", rr.path, kSigned, {}, [this, alive, generation](const net::HttpResponse& r) {
         if (alive.expired() || !reconcile_.balances_current(generation)) return;
         ++stats_.rest_requests;
         AccountBalance b;
@@ -1508,8 +1510,8 @@ bool OkxVenue::query_fills(const ReplayQuery& q) {
                                      kPageLimit,
                                      rr);
   std::weak_ptr<int> alive = alive_;
-  const bool queued = rest_->request(
-      "GET", rr.path, rest_headers(rr), {}, [this, alive, q](const net::HttpResponse& r) {
+  const bool queued =
+      rest_->request("GET", rr.path, kSigned, {}, [this, alive, q](const net::HttpResponse& r) {
         if (alive.expired() || !exec_replay_.expects(q)) return;
         ++stats_.rest_requests;
         std::vector<FillRecord> rows;
@@ -1589,8 +1591,8 @@ bool OkxVenue::query_bills(const ReplayQuery& q) {
   OkxOrderEncoder::encode_rest_funding_bills(
       q.history, q.start_ms - 1, q.end_ms > 0 ? q.end_ms + 1 : 0, q.page, kPageLimit, rr);
   std::weak_ptr<int> alive = alive_;
-  const bool queued = rest_->request(
-      "GET", rr.path, rest_headers(rr), {}, [this, alive, q](const net::HttpResponse& r) {
+  const bool queued =
+      rest_->request("GET", rr.path, kSigned, {}, [this, alive, q](const net::HttpResponse& r) {
         if (alive.expired() || !funding_replay_.expects(q)) return;
         ++stats_.rest_requests;
         std::vector<BillRecord> rows;
@@ -1680,7 +1682,7 @@ void OkxVenue::send_cancel_all_after(int timeout_s) {
   const bool queued = rest_->request(
       "POST",
       rr.path,
-      rest_headers(rr),
+      kSigned,
       rr.body,
       [this, alive, timeout_s, round](const net::HttpResponse& r) {
         if (alive.expired() || r.error == net::NetError::Canceled) return;
@@ -1749,7 +1751,7 @@ void OkxVenue::cancel_pending_async(const std::string& after, std::size_t pages)
   const bool queued = rest_->request(
       "GET",
       rr.path,
-      rest_headers(rr),
+      kSigned,
       {},
       [this, alive, gen, pages, ticket](const net::HttpResponse& r) {
         if (alive.expired()) return;
@@ -1774,7 +1776,7 @@ void OkxVenue::cancel_pending_async(const std::string& after, std::size_t pages)
           const bool sent = rest_->request(
               "POST",
               cr.path,
-              rest_headers(cr),
+              kSigned,
               cr.body,
               [this, alive, ticket2](const net::HttpResponse& cr2) {
                 if (alive.expired()) return;
