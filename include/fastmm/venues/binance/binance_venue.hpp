@@ -27,8 +27,9 @@
 // starts and the order channel comes back, and the limits every WS API reply names); WS API
 // responses carry `rateLimits[]` and REST responses X-MBX-USED-WEIGHT-1M /
 // X-MBX-ORDER-COUNT-10S; 429 -> Retry-After cooldown, longer for one soon after another; 418 ->
-// REST hard stop. The start's snapshots, history queries and order lookups, one per symbol, take
-// the rate limiter's bulk share of the weight (RateLimiter::kBulkShare) and wait for the rest.
+// no REST until the ban ends. The start's snapshots, history queries and order lookups, one per
+// symbol, take the rate limiter's bulk share of the weight (RateLimiter::kBulkShare) and wait for
+// the rest.
 //
 // Trading rules (venues/instrument_rules.hpp): GET /api/v3/exchangeInfo for the session's symbols
 // again every rules_refresh_s, and after the venue refused an order or a cancel for a filter
@@ -339,7 +340,7 @@ class BinanceVenue final : public Venue, private ReconcileHooks {
   void ban_rest(std::string_view msg, std::int64_t retry_after_ms);
   void end_ban();
   // An IP ban (ban_rest) is on: no REST request goes out.
-  [[nodiscard]] bool rest_banned() const noexcept { return now_ns() < rest_ban_until_ns_; }
+  [[nodiscard]] bool rest_banned() const noexcept { return rate_.banned(now_ns()); }
   void on_cancel_all_reply(InstrumentId id, const net::HttpResponse& r);
   // ReconcileHooks: openOrders.status on the order connection, else GET /api/v3/openOrders.
   bool fetch_snapshot(std::uint64_t generation) override;
@@ -481,10 +482,8 @@ class BinanceVenue final : public Venue, private ReconcileHooks {
   bool fatal_ = false;
   bool venue_kill_sent_ = false;  // TripVenueKill emitted
   bool connected_ = false;
-  bool private_deferred_ = false;       // defer_private() until enable_private()
-  std::int64_t rest_ban_until_ns_ = 0;  // reactor clock; ban_rest
-  bool cancel_all_after_ban_ = false;   // cancel_all_async() asked for during a ban
-  bool ban_to_end_ = false;             // a ban began; end_ban() has not run since
+  bool private_deferred_ = false;      // defer_private() until enable_private()
+  bool cancel_all_after_ban_ = false;  // cancel_all_async() asked for during a ban
   ConnState md_state_ = ConnState::Disconnected;
   PrivateLink user_link_{"user", 0, LinkRole::Reconciles};
   PrivateLink order_link_{"order", 1, LinkRole::Sweeps};

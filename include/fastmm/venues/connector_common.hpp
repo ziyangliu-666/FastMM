@@ -146,8 +146,8 @@ struct IdText {
   OrderBudget out;
   out.venue_known = true;
   out.orders_taken = taken;
-  out.venue_paused = r.hard_stopped() || r.in_cooldown(now);
-  if (out.venue_paused && !r.hard_stopped()) out.paused_until_ns = r.cooldown_until() + to_wall;
+  out.venue_paused = r.in_cooldown(now);
+  if (out.venue_paused) out.paused_until_ns = r.cooldown_until() + to_wall;
   for (std::size_t i = 0; i < RateLimiter::kMaxBuckets; ++i) {
     const std::optional<RateBucket> b = r.order_bucket(i);
     if (!b) continue;

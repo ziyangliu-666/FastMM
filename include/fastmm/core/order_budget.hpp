@@ -56,8 +56,7 @@ struct OrderBudget {
   // The connector sends nothing: the venue asked for a pause (429 Retry-After, -1003) or REST is
   // stopped (418).
   bool venue_paused = false;
-  // When the pause ends, on the engine's clock; 0: unknown (a 418 lasts until an operator clears
-  // it).
+  // When the pause ends, on the engine's clock; 0: unknown.
   std::int64_t paused_until_ns = 0;
   // A connector published its budget. False in a backtest, a replay and behind a gateway: every
   // venue field is then unknown and reads as unlimited.

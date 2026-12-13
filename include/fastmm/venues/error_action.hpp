@@ -17,7 +17,7 @@ enum class VenueAction : std::uint8_t {
   ResyncClock = 3,        // timestamp outside the window: fetch server time, recompute offset
   Reconcile = 4,          // unknown order / status unknown: request open orders
   DisableInstrument = 5,  // precision/filter failure: config is wrong for this symbol
-  HardStop = 6,           // IP ban: stop REST
+  HardStop = 6,           // the IP is banned or refused: REST waits (RateLimiter::ban), venue kill
   Fatal = 7,              // bad key/signature/permissions: cannot continue
 };
 [[nodiscard]] constexpr std::string_view to_string(VenueAction a) noexcept {

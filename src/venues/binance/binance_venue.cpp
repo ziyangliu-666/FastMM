@@ -1522,7 +1522,7 @@ void BinanceVenue::send_command(const OrderCommand& cmd) {
         cmd.instrument, cmd.cl_ord_id, RejectReason::VenueKilled, 0, "dry-run: orders disabled");
     return;
   }
-  // A venue-fatal error and a REST hard stop stop new orders, never cancels: the kill path's
+  // A venue-fatal error and an IP ban stop new orders, never cancels: the kill path's
   // whole remedy is to cancel, so a cancel goes out on whatever transport is still usable.
   if (fatal_ && cmd.kind != OrderCommandKind::Cancel) {
     emit_reject(cmd.instrument, cmd.cl_ord_id, RejectReason::VenueKilled, 0, "venue fatal");
@@ -1813,24 +1813,17 @@ void BinanceVenue::ban_rest(std::string_view msg, std::int64_t retry_after_ms) {
   } else if (retry_after_ms > 0) {
     wait = retry_after_ms * kNsPerMs;
   }
-  rate_.cooldown(wait, now);
-  ban_to_end_ = true;
-  if (now + wait > rest_ban_until_ns_) {
-    const bool began = !rest_banned();
-    rest_ban_until_ns_ = now + wait;
-    if (began)
-      FASTMM_LOG_ERROR("{}: HTTP 418 IP ban: no REST request for {} s, until it ends ({})",
-                       cfg_.name,
-                       wait / 1'000'000'000,
-                       msg.substr(0, 160));
-  }
+  if (rate_.ban(wait, now))
+    FASTMM_LOG_ERROR("{}: HTTP 418 IP ban: no REST request for {} s, until it ends ({})",
+                     cfg_.name,
+                     wait / 1'000'000'000,
+                     msg.substr(0, 160));
   trip_venue_kill(KillReason::VenueHardStop);
 }
 
 // The ban is over: what waited for it. The reconciliation finds the orders whose cancels were
 // held (the engine cancels them again) and the fills the user stream may have missed.
 void BinanceVenue::end_ban() {
-  ban_to_end_ = false;
   FASTMM_LOG_WARN("{}: the IP ban is over; reconciling", cfg_.name);
   if (cancel_all_after_ban_) cancel_all_async();
   exec_replay_.read_all();
@@ -2544,7 +2537,7 @@ void BinanceVenue::on_timer(std::int64_t now) {
   // After a -1121, the one-symbol reads go on as the rate limiter allows.
   if (!rules_probe_.empty() || rules_.due(now)) static_cast<void>(refresh_rules());
   if (!pool_member() && discovery_.read_due(now)) discover();
-  if (ban_to_end_ && !rest_banned()) end_ban();
+  if (rate_.ban_ended(now)) end_ban();
   reconcile_.on_timer(now);
   // The execution replay: a retry 5 s after an incomplete one (the next reconnect may be hours
   // away), and one a minute while all is well, which keeps the watermark within what the OMS can

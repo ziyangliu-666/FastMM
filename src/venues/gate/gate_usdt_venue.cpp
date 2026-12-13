@@ -1013,8 +1013,7 @@ void GateUsdtVenue::send_command_rest(const OrderCommand& cmd, const OrderShadow
   const bool is_cancel = cmd.kind == OrderCommandKind::Cancel;
   RestRequest rr;
   const Cycles before_encode = rdtscp();
-  if (rest_ == nullptr || (rest_hard_stopped_ && !is_cancel) ||
-      !encoder_->encode_rest(cmd, shadow, rr)) {
+  if (rest_ == nullptr || !encoder_->encode_rest(cmd, shadow, rr)) {
     if (is_cancel) {
       emit_cancel_reject(*order_sink_,
                          id_,
@@ -1186,11 +1185,6 @@ void GateUsdtVenue::apply_action(VenueAction action,
                        msg);
       break;
     case VenueAction::HardStop:
-      rate_.hard_stop();
-      rest_hard_stopped_ = true;
-      FASTMM_LOG_ERROR("{}: REST hard stop ({} {})", cfg_.name, label, msg);
-      trip_venue_kill(KillReason::VenueHardStop);
-      break;
     case VenueAction::Fatal:
       fatal_ = true;
       FASTMM_LOG_ERROR(
@@ -1211,7 +1205,7 @@ bool GateUsdtVenue::replay_executions() {
 }
 
 bool GateUsdtVenue::fetch_snapshot(std::uint64_t generation) {
-  if (!connected_ || rest_ == nullptr || rest_hard_stopped_) return false;
+  if (!connected_ || rest_ == nullptr) return false;
   reconcile_pages_ = 0;
   reconcile_positions_.clear();
   if (subscribed_.empty()) return request_positions(generation);
@@ -1223,8 +1217,7 @@ bool GateUsdtVenue::fetch_snapshot(std::uint64_t generation) {
 bool GateUsdtVenue::request_open_orders_page(std::uint64_t generation,
                                              std::size_t index,
                                              int offset) {
-  if (!connected_ || rest_ == nullptr || rest_hard_stopped_ || index >= subscribed_.size())
-    return false;
+  if (!connected_ || rest_ == nullptr || index >= subscribed_.size()) return false;
   RestRequest rr;
   encoder_->encode_rest_open_orders(
       symbols_->venue_symbol(subscribed_[index]), kOpenOrdersPage, offset, rr);
@@ -1288,7 +1281,7 @@ bool GateUsdtVenue::request_open_orders_page(std::uint64_t generation,
 }
 
 bool GateUsdtVenue::request_positions(std::uint64_t generation) {
-  if (!connected_ || rest_ == nullptr || rest_hard_stopped_) return false;
+  if (!connected_ || rest_ == nullptr) return false;
   RestRequest rr;
   encoder_->encode_rest_positions(rr);
   const std::string headers = encoder_->rest_headers(rr, venue_time_s());
@@ -1349,7 +1342,7 @@ void GateUsdtVenue::finish_snapshot(std::uint64_t generation) {
 
 // The balance leg: GET /accounts, one row for the settle currency.
 bool GateUsdtVenue::fetch_balances(std::uint64_t generation) {
-  if (!connected_ || rest_ == nullptr || rest_hard_stopped_) return false;
+  if (!connected_ || rest_ == nullptr) return false;
   RestRequest rr;
   encoder_->encode_rest_accounts(rr);
   const std::string headers = encoder_->rest_headers(rr, venue_time_s());
@@ -1403,13 +1396,13 @@ bool GateUsdtVenue::request_executions(std::int64_t since_venue_ms) {
 
 bool GateUsdtVenue::replay_ready() const noexcept {
   return !cfg_.dry_run && connected_ && signer_.usable() && rest_ != nullptr &&
-         !rest_hard_stopped_ && !subscribed_.empty();
+         !subscribed_.empty();
 }
 
 // GET /my_trades_timerange?from=&to=&limit=1000&offset=: the account's fills, newest first; the
 // page token is the offset of the next page.
 bool GateUsdtVenue::query_trades(const ReplayQuery& q) {
-  if (rest_ == nullptr || rest_hard_stopped_ || q.start_ms <= 0) return false;
+  if (rest_ == nullptr || q.start_ms <= 0) return false;
   int offset = 0;
   if (!q.page.empty()) {
     if (const auto n = parse_int64(q.page)) offset = static_cast<int>(*n);
@@ -1494,7 +1487,7 @@ bool GateUsdtVenue::emit_trade(const TradeRow& t) {
 // ---- control requests -------------------------------------------------------------------------
 
 void GateUsdtVenue::request_server_time() {
-  if (rest_ == nullptr || time_request_pending_ || rest_hard_stopped_) return;
+  if (rest_ == nullptr || time_request_pending_) return;
   time_request_pending_ = true;
   std::weak_ptr<int> alive = alive_;
   const std::string target =

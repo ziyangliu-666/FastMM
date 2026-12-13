@@ -873,8 +873,8 @@ void GeminiVenue::send_command(const OrderCommand& cmd) {
     ++stats_.order_events;
   };
   if (cfg_.dry_run) return refuse(RejectReason::VenueKilled, "dry-run: orders disabled");
-  // A venue-fatal error and a REST hard stop stop new orders, never cancels.
-  if ((fatal_ || rest_hard_stopped_) && !is_cancel)
+  // A venue-fatal error and an IP ban stop new orders, never cancels.
+  if ((fatal_ || rest_banned()) && !is_cancel)
     return refuse(RejectReason::VenueKilled, "venue fatal");
   switch (cmd.kind) {
     case OrderCommandKind::Replace:
@@ -1010,9 +1010,14 @@ void GeminiVenue::apply_action(VenueAction action, int code, std::string_view ms
           "{}: venue rejected a precision rule ({} {}); check tick/lot", cfg_.name, code, msg);
       break;
     case VenueAction::HardStop:
-      rate_.hard_stop();
-      rest_hard_stopped_ = true;
-      FASTMM_LOG_ERROR("{}: REST hard stop ({} {})", cfg_.name, code, msg);
+      // The venue refuses this IP. Queries wait and try again: an address allowed meanwhile works
+      // without a restart. Cancels are still sent.
+      if (rate_.ban(kIpRefusedNs, now_ns()))
+        FASTMM_LOG_ERROR("{}: this IP is refused ({} {}): no REST query for {} s",
+                         cfg_.name,
+                         code,
+                         msg,
+                         kIpRefusedNs / 1'000'000'000);
       trip_venue_kill(KillReason::VenueHardStop);
       break;
     case VenueAction::Fatal:
@@ -1040,7 +1045,7 @@ bool GeminiVenue::replay_executions() {
 // Nothing reaches the engine before every reply parsed: Oms::reconcile_end() cancels every order
 // the snapshot does not name, so a truncated or unparsed snapshot would cancel live orders.
 bool GeminiVenue::fetch_snapshot(std::uint64_t generation) {
-  if (!connected_ || rest_hard_stopped_) return false;
+  if (!connected_ || rest_banned()) return false;
   return rest_post(
       GeminiOrderEncoder::active_orders(next_nonce()),
       [this, generation](const net::HttpResponse& r) {
@@ -1130,7 +1135,7 @@ constexpr std::int64_t ceil_ms(std::int64_t ns) noexcept {
 }  // namespace
 
 bool GeminiVenue::fetch_balances(std::uint64_t generation) {
-  if (!connected_ || rest_hard_stopped_) return false;
+  if (!connected_ || rest_banned()) return false;
   return rest_post(
       GeminiOrderEncoder::balances(next_nonce()), [this, generation](const net::HttpResponse& r) {
         if (!reconcile_.balances_current(generation)) return;
@@ -1256,12 +1261,12 @@ bool GeminiVenue::request_executions(std::int64_t since_venue_ms) {
 }
 
 bool GeminiVenue::replay_ready() const noexcept {
-  return !cfg_.dry_run && connected_ && signer_.usable() && rest_ != nullptr &&
-         !rest_hard_stopped_ && !subscribed_.empty();
+  return !cfg_.dry_run && connected_ && signer_.usable() && rest_ != nullptr && !rest_banned() &&
+         !subscribed_.empty();
 }
 
 bool GeminiVenue::query_trades(const ReplayQuery& q) {
-  if (rest_hard_stopped_ || q.stream >= subscribed_.size()) return false;
+  if (rest_banned() || q.stream >= subscribed_.size()) return false;
   const std::string_view sym = symbols_->lower_symbol(subscribed_[q.stream]);
   const RestRequest rr =
       GeminiOrderEncoder::my_trades(next_nonce(), sym, q.start_ms, kTradesPageLimit);
@@ -1338,7 +1343,7 @@ bool GeminiVenue::emit_trade(std::size_t stream, const TradeRow& t) {
 // reconciliation's replay and once a minute. A transfer has no id: the symbol and its time are.
 
 bool GeminiVenue::query_funding(const ReplayQuery& q) {
-  if (rest_hard_stopped_) return false;
+  if (rest_banned()) return false;
   const RestRequest rr = GeminiOrderEncoder::funding_payments(next_nonce(), q.start_ms, q.end_ms);
   return rest_post(rr, [this, q](const net::HttpResponse& r) {
     if (!funding_replay_.expects(q)) return;
@@ -1466,6 +1471,7 @@ void GeminiVenue::on_timer(std::int64_t now) {
     if (order_conn_.is_live()) static_cast<void>(order_conn_.send_text(ping));
   }
   if (clock_sync_ns_ == 0 || now - clock_sync_ns_ >= kClockResyncNs) request_server_time();
+  if (rate_.ban_ended(now)) request_open_orders();
   reconcile_.on_timer(now);
   if (!cfg_.dry_run && signer_.usable()) {
     exec_replay_.on_timer(now);

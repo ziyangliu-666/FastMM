@@ -19,7 +19,8 @@ Behind [fastmm-gateway](../../how-to/operations/run-behind-a-gateway.md) the sam
 
 | Situation | What is admitted |
 |---|---|
-| venue-fatal error or REST hard stop | cancels and cancel-all only, on any transport still usable; during a Binance IP ban not over REST |
+| venue-fatal error | cancels and cancel-all only, on any transport still usable |
+| IP ban (Binance HTTP 418, Bybit 403) | nothing over REST until its end; then the held cancel-all and a reconciliation |
 | `uncork()` fails | every order of the batch is rejected with `TransportFull`, not counted as sent |
 | shadow table full | the order or replace goes back as `OrderTableFull` |
 

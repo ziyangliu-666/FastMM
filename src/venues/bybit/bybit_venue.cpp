@@ -624,7 +624,7 @@ void BybitVenue::on_private_open() {
 // There is nothing to disarm on a clean shutdown either — with no connection subscribed there is
 // no "all dead" transition to trigger on, and Session::stop cancels the orders itself.
 void BybitVenue::set_dcp() {
-  if (rest_ == nullptr || !signer_.usable() || cfg_.dry_run) return;
+  if (rest_ == nullptr || !signer_.usable() || cfg_.dry_run || rest_banned()) return;
   RestRequest rr;
   if (!encoder_->encode_rest_set_dcp(dcp_product(cfg_.category), cfg_.dead_mans_switch_s, rr))
     return;
@@ -976,7 +976,7 @@ void BybitVenue::send_command(const OrderCommand& cmd) {
     ++stats_.order_events;
   };
   if (cfg_.dry_run) return refuse(RejectReason::VenueKilled, "dry-run: orders disabled");
-  // A venue-fatal error and a REST hard stop stop new orders, never cancels: the kill path's
+  // A venue-fatal error and an IP ban stop new orders, never cancels: the kill path's
   // whole remedy is to cancel, so a cancel goes out on whatever transport is still usable.
   if (fatal_ && !is_cancel) return refuse(RejectReason::VenueKilled, "venue fatal");
   const OrderShadow* shadow = nullptr;
@@ -1033,10 +1033,16 @@ void BybitVenue::send_command(const OrderCommand& cmd) {
 
 void BybitVenue::send_command_rest(const OrderCommand& cmd, const OrderShadow* shadow) {
   const bool is_cancel = cmd.kind == OrderCommandKind::Cancel;
+  // Banned, a cancel is not sent either, nor refused, which would only have it sent again at once:
+  // the order stays pending cancel, and the reconciliation at the ban's end finds it open, and the
+  // engine cancels it again.
+  if (is_cancel && rest_banned()) {
+    ++stats_.order_send_failures;
+    return;
+  }
   RestRequest rr;
   const Cycles before_encode = rdtscp();
-  if (rest_ == nullptr || (rest_hard_stopped_ && !is_cancel) ||
-      !encoder_->encode_rest(cmd, shadow, rr)) {
+  if (rest_ == nullptr || rest_banned() || !encoder_->encode_rest(cmd, shadow, rr)) {
     if (is_cancel) {
       emit_cancel_reject(*order_sink_,
                          id_,
@@ -1155,11 +1161,15 @@ void BybitVenue::note_rate_headers(const net::HttpResponse& r) {
   // X-Bapi-Limit-Reset-Timestamp.
   rate_.on_remaining(header_int(r, "X-Bapi-Limit"), header_int(r, "X-Bapi-Limit-Status"), now_ns());
   if (r.status == 403) {
-    // IP limit (600 requests / 5 s per IP): "403, access too frequent", lifted after about
-    // 10 minutes (https://bybit-exchange.github.io/docs/v5/rate-limit).
-    rate_.cooldown(600'000'000'000, now_ns());
-    ++stats_.rate_limit_cooldowns;
-    FASTMM_LOG_ERROR("{}: HTTP 403 (IP rate limit): REST paused for 10 minutes", cfg_.name);
+    // The IP limit (600 requests / 5 s): "403, access too frequent ... terminate all HTTP sessions
+    // and wait for at least 10 minutes. The ban will be lifted automatically"
+    // (https://bybit-exchange.github.io/docs/v5/rate-limit). Orders on the trade connection go on.
+    if (rate_.ban(cfg_.ip_ban_ns, now_ns())) {
+      ++stats_.rate_limit_cooldowns;
+      FASTMM_LOG_ERROR("{}: HTTP 403 IP ban: no REST request for {} s, until it ends",
+                       cfg_.name,
+                       cfg_.ip_ban_ns / 1'000'000'000);
+    }
   }
 }
 
@@ -1204,11 +1214,6 @@ void BybitVenue::apply_action(VenueAction action,
                        msg);
       break;
     case VenueAction::HardStop:
-      rate_.hard_stop();
-      rest_hard_stopped_ = true;
-      FASTMM_LOG_ERROR("{}: REST hard stop ({} {})", cfg_.name, code, msg);
-      trip_venue_kill(KillReason::VenueHardStop);
-      break;
     case VenueAction::Fatal:
       fatal_ = true;
       FASTMM_LOG_ERROR("{}: fatal venue error ({} {}); order entry disabled", cfg_.name, code, msg);
@@ -1233,7 +1238,7 @@ bool BybitVenue::replay_executions() {
 // the snapshot does not name, so a truncated or unparsed snapshot would cancel orders that are
 // still resting at the venue.
 bool BybitVenue::fetch_snapshot(std::uint64_t generation) {
-  if (!connected_ || rest_ == nullptr || rest_hard_stopped_) return false;
+  if (!connected_ || rest_ == nullptr || rest_banned()) return false;
   reconcile_pages_ = 0;
   reconcile_coin_ = 0;
   reconcile_positions_.clear();
@@ -1241,7 +1246,7 @@ bool BybitVenue::fetch_snapshot(std::uint64_t generation) {
 }
 
 bool BybitVenue::request_open_orders_page(std::uint64_t generation, const std::string& cursor) {
-  if (!connected_ || rest_ == nullptr || rest_hard_stopped_) return false;
+  if (!connected_ || rest_ == nullptr || rest_banned()) return false;
   const bool linear = cfg_.category == BybitCategory::Linear;
   if (linear && reconcile_coin_ >= settle_coins_.size()) return false;
   RestRequest rr;
@@ -1319,8 +1324,7 @@ bool BybitVenue::request_open_orders_page(std::uint64_t generation, const std::s
 }
 
 bool BybitVenue::request_positions_page(std::uint64_t generation, const std::string& cursor) {
-  if (!connected_ || rest_ == nullptr || rest_hard_stopped_ ||
-      reconcile_coin_ >= settle_coins_.size())
+  if (!connected_ || rest_ == nullptr || rest_banned() || reconcile_coin_ >= settle_coins_.size())
     return false;
   RestRequest rr;
   if (!BybitOrderEncoder::encode_rest_positions(
@@ -1403,7 +1407,7 @@ void BybitVenue::finish_snapshot(std::uint64_t generation) {
 // balance; the driver keeps the ones of the instruments, and a kept one the reply does not name
 // holds nothing. Stamped with the reply's `time`.
 bool BybitVenue::fetch_balances(std::uint64_t generation) {
-  if (!connected_ || rest_ == nullptr || rest_hard_stopped_) return false;
+  if (!connected_ || rest_ == nullptr || rest_banned()) return false;
   RestRequest rr;
   BybitOrderEncoder::encode_rest_wallet_balance(rr);
   const std::string headers = encoder_->rest_headers(rr, venue_time_ms());
@@ -1468,13 +1472,13 @@ bool BybitVenue::request_executions(std::int64_t since_venue_ms) {
 }
 
 bool BybitVenue::replay_ready() const noexcept {
-  return !cfg_.dry_run && connected_ && signer_.usable() && rest_ != nullptr &&
-         !rest_hard_stopped_ && !subscribed_.empty();
+  return !cfg_.dry_run && connected_ && signer_.usable() && rest_ != nullptr && !rest_banned() &&
+         !subscribed_.empty();
 }
 
 bool BybitVenue::query_executions(const ReplayQuery& q) {
   RestRequest rr;
-  if (rest_ == nullptr || rest_hard_stopped_ ||
+  if (rest_ == nullptr || rest_banned() ||
       !encoder_->encode_rest_executions(q.start_ms, q.end_ms, kExecPageLimit, q.page, rr))
     return false;
   const std::string headers = encoder_->rest_headers(rr, venue_time_ms());
@@ -1599,7 +1603,7 @@ bool BybitVenue::emit_execution(const ExecRow& e) {
 }
 
 void BybitVenue::request_server_time() {
-  if (rest_ == nullptr || time_request_pending_ || rest_hard_stopped_) return;
+  if (rest_ == nullptr || time_request_pending_ || rest_banned()) return;
   time_request_pending_ = true;
   std::weak_ptr<int> alive = alive_;
   const bool queued =
@@ -1628,9 +1632,20 @@ void BybitVenue::request_server_time() {
   if (!queued) time_request_pending_ = false;
 }
 
+// The ban is over: what waited for it. The reconciliation finds the orders whose cancels were
+// held, and the replay before it the fills the private stream may have missed.
+void BybitVenue::end_ban() {
+  FASTMM_LOG_WARN("{}: the IP ban is over; reconciling", cfg_.name);
+  if (cancel_all_after_ban_) cancel_all_async();
+  if (cfg_.dead_mans_switch_s > 0 && private_link_.up()) set_dcp();
+  request_open_orders();
+}
+
 void BybitVenue::cancel_all_async() {
-  // No rest_hard_stopped_ check: cancelling is what a hard stop asks for.
   if (rest_ == nullptr || !signer_.usable()) return;
+  // Banned, it would be refused and lengthen the ban: it goes once the ban is over.
+  cancel_all_after_ban_ = rest_banned();
+  if (cancel_all_after_ban_) return;
   for (InstrumentId id : subscribed_) {
     RestRequest rr;
     if (!encoder_->encode_rest_cancel_all(symbols_->venue_symbol(id), rr)) continue;
@@ -1654,6 +1669,7 @@ void BybitVenue::cancel_all_async() {
           std::string msg;
           if (!r.ok() || !decode_envelope(r.body, code, msg) || code != 0) {
             ++stats_.rest_errors;
+            if (rest_banned()) cancel_all_after_ban_ = true;
             FASTMM_LOG_ERROR("{}: cancel-all for {} failed: status={} retCode={} {}",
                              cfg_.name,
                              symbols_->venue_symbol(id),
@@ -1714,6 +1730,7 @@ void BybitVenue::on_timer(std::int64_t now) {
     if (trade_conn_.is_live()) static_cast<void>(trade_conn_.send_text(ping));
   }
   if (clock_resync_wanted_ || now - clock_sync_ns_ >= kClockResyncNs) request_server_time();
+  if (rate_.ban_ended(now)) end_ban();
   reconcile_.on_timer(now);
   // The execution replay: a retry 5 s after an incomplete one (the next reconnect may be hours
   // away), and one a minute while all is well, which keeps the watermark within what the OMS can

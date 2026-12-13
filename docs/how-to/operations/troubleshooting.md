@@ -93,9 +93,9 @@ Messages are quoted as the code writes them: `<...>` stands for a value, and `<v
 | Message | Cause | Action |
 |---|---|---|
 | `<venue>: rate limited (<code> <msg>); cooling down <n> ms` (Binance, Bybit), `<venue>: rate limited (<code> <msg>)` (Deribit) | The venue signalled a rate limit; the connector sends nothing for the cooldown | Lower `[risk] orders_per_sec`, raise `[engine] min_requote_ticks` and `min_requote_interval_ms` |
-| `<venue>: HTTP 403 (IP rate limit): REST paused for 10 minutes` (Bybit) | Bybit's per-IP limit | Wait, then reduce the request rate |
+| `<venue>: HTTP 403 IP ban: no REST request for 600 s, until it ends` (Bybit) | Bybit's per-IP limit; orders on the trade connection go on, and cancels and queries over REST wait for the ban's end | Reduce the request rate |
 | `<venue>: HTTP 418 IP ban: no REST request for <n> s, until it ends (<msg>)` (Binance) | Binance banned the IP after ignored 429 responses; the venue's kill switch trips (`VenueHardStop`) and no REST request goes out until the ban's end; then the user stream, the reconciliation and the cancels resume | Lower the request rate; every process on the host shares the IP's limit |
-| `<venue>: REST hard stop (<code> <msg>)` (not Binance) | The venue banned the address or returned an error that stops REST until the process restarts | Lower the request rate, then restart |
+| `<venue>: this IP is refused (<code> <msg>): no REST query for 600 s` (OKX, Gemini) | The venue does not serve this address; the venue's kill switch trips (`VenueHardStop`) and the queries try again every 10 minutes | Run from an address the venue and the key allow |
 
 ## Orders and reconciliation
 

@@ -75,7 +75,7 @@ These stop one venue; the others keep trading ([Venue kill switch](#venue-kill-s
 | Reason | Cause | First log line |
 |---|---|---|
 | `VenueFatal` | bad key, signature or permission | `<venue>: asking the engine to kill this venue (VenueFatal)` |
-| `VenueHardStop` | REST stopped, such as a Binance HTTP 418 IP ban | `<venue>: HTTP 418 IP ban: no REST request for <n> s, until it ends (<msg>)` |
+| `VenueHardStop` | the venue refuses this IP, such as a Binance HTTP 418 ban | `<venue>: HTTP 418 IP ban: no REST request for <n> s, until it ends (<msg>)` |
 | `DeadMansSwitchLost` | a venue-side dead man's switch was not refreshed for a whole window; the venue has already cancelled, so do not requote until someone has looked ([Run in production](running-in-production.md#a-lapsed-switch-is-a-kill)) | `<venue>: countdownCancelAll not refreshed within <n> ms; the venue has cancelled this account's orders` |
 | `FeedLost` | a `nasdaq_itch` feed cannot rebuild its books: the recovery buffer overflowed during two snapshots in a row, or a gap without `glimpse_url` ([Venue connectors](../../reference/venues/nasdaq-itch.md#startup-and-recovery)) | `<venue>: market data lost (<cause>): the venue stops` |
 
@@ -216,7 +216,8 @@ With a [sentinel](run-a-sentinel.md), a session whose cancel-all failed does not
     |---|---|
     | 0 with an error text | network outage |
     | `401`, `403` | revoked key or missing permission; `VenueFatal` has usually tripped earlier |
-    | `418` on Binance, `403` on Bybit | IP ban; `VenueHardStop` |
+    | `418` on Binance | IP ban; `VenueHardStop` |
+    | `403` on Bybit | IP ban of 10 minutes |
     | other | the venue is down |
 
 3. Confirm the venue shows no open orders before you start anything. A venue with an armed [dead man's switch](../../reference/venues/connector-behaviour.md#dead-mans-switch) also cancels once the connection is gone.

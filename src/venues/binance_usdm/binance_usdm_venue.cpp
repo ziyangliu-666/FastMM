@@ -1856,24 +1856,17 @@ void BinanceUsdmVenue::ban_rest(std::string_view msg, std::int64_t retry_after_m
   } else if (retry_after_ms > 0) {
     wait = retry_after_ms * kNsPerMs;
   }
-  rate_.cooldown(wait, now);
-  ban_to_end_ = true;
-  if (now + wait > rest_ban_until_ns_) {
-    const bool began = !rest_banned();
-    rest_ban_until_ns_ = now + wait;
-    if (began)
-      FASTMM_LOG_ERROR("{}: HTTP 418 IP ban: no REST request for {} s, until it ends ({})",
-                       cfg_.name,
-                       wait / kSecNs,
-                       msg.substr(0, 160));
-  }
+  if (rate_.ban(wait, now))
+    FASTMM_LOG_ERROR("{}: HTTP 418 IP ban: no REST request for {} s, until it ends ({})",
+                     cfg_.name,
+                     wait / kSecNs,
+                     msg.substr(0, 160));
   trip_venue_kill(KillReason::VenueHardStop);
 }
 
 // The ban is over: what waited for it. The reconciliation finds the orders whose cancels were
 // held (the engine cancels them again) and the fills the user stream may have missed.
 void BinanceUsdmVenue::end_ban() {
-  ban_to_end_ = false;
   FASTMM_LOG_WARN("{}: the IP ban is over; reconciling", cfg_.name);
   if (cancel_all_after_ban_) cancel_all_async();
   request_open_orders();
@@ -2669,7 +2662,7 @@ void BinanceUsdmVenue::on_timer(std::int64_t now) {
       user_conn_.close();
       request_listen_key();
     }
-    if (ban_to_end_ && !rest_banned()) end_ban();
+    if (rate_.ban_ended(now)) end_ban();
     reconcile_.on_timer(now);
     // The replays: a retry 5 s after an incomplete one (the next reconnect may be hours away), one
     // a minute while all is well (the OMS deduplicates a bounded window, and the private stream can

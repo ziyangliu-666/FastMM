@@ -288,7 +288,6 @@ class GateUsdtVenue final : public Venue, private ReconcileHooks {
   bool fatal_ = false;
   bool venue_kill_sent_ = false;
   bool connected_ = false;
-  bool rest_hard_stopped_ = false;
   bool refused_account_settings_ = false;
   SentWatermark sent_;
   BatchedOrders batch_;

@@ -186,7 +186,7 @@ Client-side `orders_per_second` (default 25) applies to new orders and amends. A
 | 50011, 50061, 60014 | rate limit |
 | 50102, 50112, 60004, 60006, 50036 | clock resync |
 | 501xx, 60005, 60007, 60009, 60024, 50007, 50009, 50027, 50029, 51024, 51010, 59113 | fatal: authentication or account block |
-| 50121 | hard stop |
+| 50121 | venue kill; REST queries try again every 10 minutes |
 | 51400, 51503, 51603, 50004 | reconcile |
 | 51008 | insufficient balance |
 | 51121, 51020 | lot |

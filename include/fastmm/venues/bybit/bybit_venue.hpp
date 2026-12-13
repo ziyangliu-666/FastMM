@@ -109,6 +109,7 @@ struct BybitVenueConfig {
       10;  // spot per UID: create 20/s, amend 10/s (docs/v5/rate-limit)
   double rate_threshold = 0.9;
   std::string record_raw_dir;
+  std::int64_t ip_ban_ns = kIpRefusedNs;  // how long an HTTP 403 holds REST (no key: for tests)
   std::uint32_t http_timeout_ms = 5000;
   net::BackoffConfig backoff{};
 };
@@ -213,6 +214,7 @@ class BybitVenue final : public Venue, private ReconcileHooks {
   void request_resubscribe(InstrumentId id);
   void request_server_time();
   void cancel_all_async();
+  void end_ban();
   // POST /v5/order/disconnected-cancel-all, once per session after the private channel is up.
   void set_dcp();
   // Requests one page of GET /v5/order/realtime; the reply reads the next page or, on the last
@@ -253,6 +255,8 @@ class BybitVenue final : public Venue, private ReconcileHooks {
   void forget_order(ClientOrderId id) noexcept;
   [[nodiscard]] ClientOrderId current_id(ClientOrderId link) const noexcept;
   [[nodiscard]] std::int64_t now_ns() const noexcept { return net::Reactor::now_ns(); }
+  // The venue refuses this IP (RateLimiter::ban): no REST request until it is over.
+  [[nodiscard]] bool rest_banned() const noexcept { return rate_.banned(now_ns()); }
   static void resubscribe_requester(void* ctx, InstrumentId id) noexcept {
     static_cast<BybitVenue*>(ctx)->request_resubscribe(id);
   }
@@ -298,7 +302,7 @@ class BybitVenue final : public Venue, private ReconcileHooks {
   bool fatal_ = false;
   bool venue_kill_sent_ = false;  // TripVenueKill emitted
   bool connected_ = false;
-  bool rest_hard_stopped_ = false;
+  bool cancel_all_after_ban_ = false;  // cancel_all_async() asked for during a ban
   SentWatermark sent_;
   BatchedOrders batch_;  // orders written into the corked trade connection
   ReconcileDriver reconcile_{*this, sent_};

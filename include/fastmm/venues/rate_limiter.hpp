@@ -10,20 +10,20 @@
 // kHeaderLagNs, which the count may not include yet. Windows roll where the venue's do, on its
 // clock (set_clock_offset: Binance's minute and 10 s windows start on the UTC minute and second).
 // A cooldown (429 Retry-After, -1003, 10006) blocks every send until it expires, and a second one
-// soon after the first waits longer each time; a hard stop (418 IP ban) blocks until explicitly
-// cleared. Bulk requests (depth snapshots, history queries and order lookups, start-up queries one
-// per symbol: can_send with kBulkShare, then on_bulk_sent) check against kBulkShare of the weight,
-// and the bulk weight this limiter sent in the window (every account of the process, on a shared
-// IP) against that share paced over it (kBulkPaceFloor), so the rest of the window stays with the
-// orders and the bulk does not pile up at the start of each window. The pace counts bulk requests
-// only: orders and cancels are held by the total alone. Counted in the pace, a market maker's
-// orders early in a minute (540 weight of Binance's 6000 at the minute's start) held its own depth
-// snapshots, execution replays and the reconciliations waiting for them until late in the minute.
-// Nor does the pace count what other processes on the IP spent: a second process early in a
-// minute (a warm standby, a restart) would otherwise find the paced share spent by the first and
-// wait seconds for its first depth snapshot. Several accounts behind one IP (an account pool)
-// share the IP's weight: share_ip() points the weight buckets, the cooldown and the hard stop at
-// one SharedRate per host (shared_rate()), so a 429 seen by one account pauses them all; the
+// soon after the first waits longer each time. An IP ban (ban: Binance 418, Bybit 403) blocks
+// everything until it ends. Bulk requests (depth snapshots, history queries and order lookups,
+// start-up queries one per symbol: can_send with kBulkShare, then on_bulk_sent) check against
+// kBulkShare of the weight, and the bulk weight this limiter sent in the window (every account of
+// the process, on a shared IP) against that share paced over it (kBulkPaceFloor), so the rest of
+// the window stays with the orders and the bulk does not pile up at the start of each window. The
+// pace counts bulk requests only: orders and cancels are held by the total alone. Counted in the
+// pace, a market maker's orders early in a minute (540 weight of Binance's 6000 at the minute's
+// start) held its own depth snapshots, execution replays and the reconciliations waiting for them
+// until late in the minute. Nor does the pace count what other processes on the IP spent: a second
+// process early in a minute (a warm standby, a restart) would otherwise find the paced share spent
+// by the first and wait seconds for its first depth snapshot. Several accounts behind one IP (an
+// account pool) share the IP's weight: share_ip() points the weight buckets, the cooldown and the
+// ban at one SharedRate per host (shared_rate()), so a 429 seen by one account pauses them all; the
 // order-count buckets stay the account's.
 #include "fastmm/core/spin_mutex.hpp"
 
@@ -39,10 +39,14 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace fastmm::venues {
 
 struct SharedRate;
+
+// How long an IP is left alone when the venue refuses it without saying for how long.
+inline constexpr std::int64_t kIpRefusedNs = 600'000'000'000;
 
 struct RateBucket {
   std::uint32_t limit = 0;        // 0 = unlimited
@@ -166,7 +170,7 @@ class RateLimiter {
   explicit RateLimiter(double threshold = 0.9) noexcept
       : threshold_(threshold), order_threshold_(threshold) {}
 
-  // The IP's weight, cooldown and hard stop live in `ip` from now on (null: this limiter's own).
+  // The IP's weight, cooldown and ban live in `ip` from now on (null: this limiter's own).
   void share_ip(std::shared_ptr<SharedRate> ip) noexcept;
 
   // Buckets are added at startup from exchangeInfo.rateLimits / the Bybit rate limit table.
@@ -210,7 +214,7 @@ class RateLimiter {
   }
 
   // True if a request of `weight` (and one order if is_order) fits under threshold * limit
-  // in every bucket and no cooldown/hard stop is active. `share` < 1 (kBulkShare) leaves that
+  // in every bucket and no cooldown is active. `share` < 1 (kBulkShare) leaves that
   // part of each weight window to other requests.
   [[nodiscard]] bool can_send(std::uint32_t weight,
                               std::int64_t now,
@@ -312,10 +316,20 @@ class RateLimiter {
   [[nodiscard]] std::uint32_t streak() const noexcept;
   [[nodiscard]] bool in_cooldown(std::int64_t now) const noexcept { return now < cooldown_until(); }
 
-  // 418: the IP is banned; stop REST entirely until an operator clears it.
-  void hard_stop() noexcept;
-  void clear_hard_stop() noexcept;
-  [[nodiscard]] bool hard_stopped() const noexcept;
+  // The venue refuses this IP for `wait_ns` (Binance's 418, Bybit's 403): no REST request until it
+  // ends, whatever it is for, since each one is refused and can lengthen the ban. A shared IP's ban
+  // holds every account on it. True when none was on: the caller's cue to log it.
+  bool ban(std::int64_t wait_ns, std::int64_t now) noexcept;
+  [[nodiscard]] bool banned(std::int64_t now) const noexcept { return now < ban_until(); }
+  // A ban this limiter was under is over: true once, for the housekeeping timer to pick up what
+  // waited for it (a reconciliation, a cancel-all).
+  [[nodiscard]] bool ban_ended(std::int64_t now) noexcept {
+    if (banned(now)) {
+      ban_seen_ = true;
+      return false;
+    }
+    return std::exchange(ban_seen_, false);
+  }
 
   [[nodiscard]] std::uint64_t cooldowns() const noexcept { return cooldowns_; }
   // Copies of the i-th bucket (insertion order), empty past the last; a shared IP's is copied
@@ -362,7 +376,9 @@ class RateLimiter {
       if (bulk) b.bulk += n;
     }
   }
-  // This limiter's own weight: no cooldown or hard stop, and `weight` under threshold * limit;
+  [[nodiscard]] std::int64_t ban_until() const noexcept;
+
+  // This limiter's own weight: no cooldown (a ban is one), and `weight` under threshold * limit;
   // `paced` (a bulk request): the bulk weight this limiter sent in the window, too, under the part
   // of it the time into the window allows (kBulkPaceFloor). A shared IP calls it on SharedRate::r
   // under the lock.
@@ -370,7 +386,7 @@ class RateLimiter {
                           std::int64_t now,
                           double threshold,
                           bool paced) noexcept {
-    if (hard_stopped_ || now < cooldown_until_) return RateRefusal::Paused;
+    if (now < cooldown_until_) return RateRefusal::Paused;
     for (RateBucket& b : weight_) {
       if (!b.active) continue;
       b.roll(now);
@@ -411,7 +427,8 @@ class RateLimiter {
   std::int64_t cooldown_until_ = 0;
   std::uint64_t cooldowns_ = 0;
   std::uint32_t streak_ = 0;
-  bool hard_stopped_ = false;
+  std::int64_t ban_until_ = 0;
+  bool ban_seen_ = false;  // under a ban since ban_ended() last said true; never the shared one's
 };
 
 // One IP's request weight, shared by every account that sends from it (RateLimiter::share_ip).
@@ -420,7 +437,7 @@ struct SharedRate {
   // their network threads at once when a requote spreads over the pool: a spinning lock, so a
   // waiter does not sleep in the kernel for a section of a few dozen nanoseconds.
   SpinMutex m;
-  RateLimiter r{1.0};  // its weight buckets, cooldown and hard stop; never shared itself
+  RateLimiter r{1.0};  // its weight buckets, cooldown and ban; never shared itself
 };
 
 // The key of one IP's weight at one venue: the connector kind, its REST host and the address its
@@ -516,21 +533,20 @@ inline std::int64_t RateLimiter::cooldown_until() const noexcept {
   const std::lock_guard<SpinMutex> lock(ip_->m);
   return ip_->r.cooldown_until_;
 }
-inline void RateLimiter::hard_stop() noexcept {
-  if (!ip_) {
-    hard_stopped_ = true;
-    return;
-  }
-  const std::lock_guard<SpinMutex> lock(ip_->m);
-  ip_->r.hard_stopped_ = true;
+inline bool RateLimiter::ban(std::int64_t wait_ns, std::int64_t now) noexcept {
+  ban_seen_ = true;
+  std::unique_lock<SpinMutex> lock;
+  if (ip_) lock = std::unique_lock<SpinMutex>(ip_->m);
+  RateLimiter& r = ip_ ? ip_->r : *this;
+  const bool began = now >= r.ban_until_;
+  r.ban_until_ = std::max(r.ban_until_, now + wait_ns);
+  r.cooldown_until_ = std::max(r.cooldown_until_, r.ban_until_);
+  return began;
 }
-inline void RateLimiter::clear_hard_stop() noexcept {
-  if (!ip_) {
-    hard_stopped_ = false;
-    return;
-  }
+inline std::int64_t RateLimiter::ban_until() const noexcept {
+  if (!ip_) return ban_until_;
   const std::lock_guard<SpinMutex> lock(ip_->m);
-  ip_->r.hard_stopped_ = false;
+  return ip_->r.ban_until_;
 }
 inline std::optional<RateBucket> RateLimiter::weight_bucket(std::size_t i) const noexcept {
   if (!ip_) {
@@ -544,11 +560,6 @@ inline std::uint32_t RateLimiter::streak() const noexcept {
   if (!ip_) return streak_;
   const std::lock_guard<SpinMutex> lock(ip_->m);
   return ip_->r.streak_;
-}
-inline bool RateLimiter::hard_stopped() const noexcept {
-  if (!ip_) return hard_stopped_;
-  const std::lock_guard<SpinMutex> lock(ip_->m);
-  return ip_->r.hard_stopped_;
 }
 
 // A blocking start-up request (reference data, account settings, one per symbol) waits for its

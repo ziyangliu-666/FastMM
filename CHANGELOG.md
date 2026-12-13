@@ -152,6 +152,9 @@ All notable changes are recorded here (Keep a Changelog format).
 - venues: with a venue's fill stream and order connection both down, the first one back no longer ends the hold on new orders.
 - venues: every connector holds new orders after a private reconnect until it has reconciled, as the Binance ones did.
 - net: a venue that accepts a WebSocket and drops it at once is called again with growing delays, not every 250 ms.
+- venues: a Bybit HTTP 403 IP ban holds every REST request until its end, then the venue reconciles; snapshots and cancels went out into it.
+- venues: REST resumes by itself after OKX or Gemini refused the IP, not at a restart.
+- venues: an IP ban answered to one account of a pool holds the others' REST requests too.
 
 ## [0.14.0] - 2026-11-19
 

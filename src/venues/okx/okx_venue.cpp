@@ -1077,7 +1077,7 @@ void OkxVenue::send_command(const OrderCommand& cmd) {
     ++stats_.order_events;
   };
   if (cfg_.dry_run) return refuse(RejectReason::VenueKilled, "dry-run: orders disabled");
-  // A venue-fatal error and a REST hard stop stop new orders, never cancels.
+  // A venue-fatal error and an IP ban stop new orders, never cancels.
   if (fatal_ && !is_cancel) return refuse(RejectReason::VenueKilled, "venue fatal");
   const OrderShadow* shadow = nullptr;
   if (cmd.kind == OrderCommandKind::New) {
@@ -1145,8 +1145,7 @@ void OkxVenue::send_command_rest(const OrderCommand& cmd, const OrderShadow* sha
     }
     ++stats_.order_send_failures;
   };
-  if (rest_ == nullptr || (rest_hard_stopped_ && !is_cancel) ||
-      !encoder_->encode_rest(cmd, shadow, rr))
+  if (rest_ == nullptr || (rest_banned() && !is_cancel) || !encoder_->encode_rest(cmd, shadow, rr))
     return refuse(RejectReason::VenueReject, "no order channel");
   const std::string headers = rest_headers(rr);
   const Cycles after_encode = rdtscp();
@@ -1249,9 +1248,14 @@ void OkxVenue::apply_action(VenueAction action, int code, std::string_view msg) 
                        msg);
       break;
     case VenueAction::HardStop:
-      rate_.hard_stop();
-      rest_hard_stopped_ = true;
-      FASTMM_LOG_ERROR("{}: REST hard stop ({} {})", cfg_.name, code, msg);
+      // The venue refuses this IP. Queries wait and try again: an address allowed meanwhile works
+      // without a restart. Cancels are still sent.
+      if (rate_.ban(kIpRefusedNs, now_ns()))
+        FASTMM_LOG_ERROR("{}: this IP is refused ({} {}): no REST query for {} s",
+                         cfg_.name,
+                         code,
+                         msg,
+                         kIpRefusedNs / 1'000'000'000);
       trip_venue_kill(KillReason::VenueHardStop);
       break;
     case VenueAction::Fatal:
@@ -1285,7 +1289,7 @@ bool OkxVenue::fetch_snapshot(std::uint64_t generation) {
 }
 
 bool OkxVenue::request_open_orders_page(std::uint64_t generation, const std::string& after) {
-  if (!connected_ || rest_ == nullptr || rest_hard_stopped_) return false;
+  if (!connected_ || rest_ == nullptr || rest_banned()) return false;
   RestRequest rr;
   OkxOrderEncoder::encode_rest_orders_pending(pending_type(), after, rr);
   std::weak_ptr<int> alive = alive_;
@@ -1344,7 +1348,7 @@ bool OkxVenue::request_open_orders_page(std::uint64_t generation, const std::str
 }
 
 bool OkxVenue::request_positions(std::uint64_t generation) {
-  if (!connected_ || rest_ == nullptr || rest_hard_stopped_) return false;
+  if (!connected_ || rest_ == nullptr || rest_banned()) return false;
   RestRequest rr;
   OkxOrderEncoder::encode_rest_positions(rr);
   std::weak_ptr<int> alive = alive_;
@@ -1407,7 +1411,7 @@ void OkxVenue::finish_snapshot(std::uint64_t generation) {
 // with a balance; the driver keeps those of the instruments, and a kept one the reply does not name
 // holds nothing. Stamped with the account-level uTime, when OKX read the account.
 bool OkxVenue::fetch_balances(std::uint64_t generation) {
-  if (!connected_ || rest_ == nullptr || rest_hard_stopped_) return false;
+  if (!connected_ || rest_ == nullptr || rest_banned()) return false;
   RestRequest rr;
   OkxOrderEncoder::encode_rest_balance(rr);
   std::weak_ptr<int> alive = alive_;
@@ -1487,12 +1491,12 @@ bool OkxVenue::request_executions(std::int64_t since_venue_ms) {
 }
 
 bool OkxVenue::replay_ready() const noexcept {
-  return !cfg_.dry_run && connected_ && signer_.usable() && rest_ != nullptr &&
-         !rest_hard_stopped_ && !subscribed_.empty();
+  return !cfg_.dry_run && connected_ && signer_.usable() && rest_ != nullptr && !rest_banned() &&
+         !subscribed_.empty();
 }
 
 bool OkxVenue::query_fills(const ReplayQuery& q) {
-  if (rest_ == nullptr || rest_hard_stopped_) return false;
+  if (rest_ == nullptr || rest_banned()) return false;
   RestRequest rr;
   const std::string_view inst_type =
       q.stream < fill_types_.size() ? fill_types_[q.stream] : std::string_view("SWAP");
@@ -1580,7 +1584,7 @@ bool OkxVenue::emit_fill(const FillRecord& f) {
 // is one FundingMsg: balChg (positive received) in ccy, billId as its id.
 
 bool OkxVenue::query_bills(const ReplayQuery& q) {
-  if (rest_ == nullptr || rest_hard_stopped_) return false;
+  if (rest_ == nullptr || rest_banned()) return false;
   RestRequest rr;
   OkxOrderEncoder::encode_rest_funding_bills(
       q.history, q.start_ms - 1, q.end_ms > 0 ? q.end_ms + 1 : 0, q.page, kPageLimit, rr);
@@ -1637,7 +1641,7 @@ bool OkxVenue::emit_bill(const BillRecord& b) {
 // ---- control requests -----------------------------------------------------------------------
 
 void OkxVenue::request_server_time() {
-  if (rest_ == nullptr || time_request_pending_ || rest_hard_stopped_) return;
+  if (rest_ == nullptr || time_request_pending_ || rest_banned()) return;
   time_request_pending_ = true;
   std::weak_ptr<int> alive = alive_;
   const std::uint64_t gen = generation_;
@@ -1733,7 +1737,7 @@ void OkxVenue::cancel_all_async() {
   cancel_pending_async({}, 0);
 }
 
-// No rest_hard_stopped_ check: cancelling is what a hard stop asks for.
+// No rest_banned() check: the venue refuses this IP then, and a cancel is worth trying.
 void OkxVenue::cancel_pending_async(const std::string& after, std::size_t pages) {
   RestRequest rr;
   OkxOrderEncoder::encode_rest_orders_pending(pending_type(), after, rr);
@@ -1883,6 +1887,7 @@ void OkxVenue::on_timer(std::int64_t now) {
     if (trade_conn_.is_live()) static_cast<void>(trade_conn_.send_text("ping"));
   }
   if (clock_resync_wanted_ || now - clock_sync_ns_ >= kClockResyncNs) request_server_time();
+  if (rate_.ban_ended(now)) request_open_orders();
   reconcile_.on_timer(now);
   if (!cfg_.dry_run && signer_.usable()) {
     // The replays: a retry 5 s after an incomplete one (the next reconnect may be hours away), one

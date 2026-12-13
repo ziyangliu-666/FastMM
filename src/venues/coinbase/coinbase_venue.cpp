@@ -618,9 +618,8 @@ void CoinbaseExchangeVenue::send_command(const OrderCommand& cmd) {
   const std::int64_t now = now_ns();
   const bool is_cancel = cmd.kind == OrderCommandKind::Cancel;
   if (cfg_.dry_run) return refuse(cmd, RejectReason::VenueKilled, "dry-run: orders disabled");
-  // A venue-fatal error and a REST hard stop stop new orders, never cancels.
-  if ((fatal_ || rest_hard_stopped_) && !is_cancel)
-    return refuse(cmd, RejectReason::VenueKilled, "venue fatal");
+  // A venue-fatal error and an IP ban stop new orders, never cancels.
+  if (fatal_ && !is_cancel) return refuse(cmd, RejectReason::VenueKilled, "venue fatal");
   if (cmd.kind == OrderCommandKind::Replace)
     return refuse(cmd, RejectReason::VenueReject, "replace: not supported (cancel and new)");
   if (rest_ == nullptr) return refuse(cmd, RejectReason::VenueReject, "no order channel");
@@ -794,11 +793,6 @@ void CoinbaseExchangeVenue::apply_action(VenueAction action, int code, std::stri
                        msg);
       break;
     case VenueAction::HardStop:
-      rate_.hard_stop();
-      rest_hard_stopped_ = true;
-      FASTMM_LOG_ERROR("{}: REST hard stop ({} {})", cfg_.name, code, msg);
-      trip_venue_kill(KillReason::VenueHardStop);
-      break;
     case VenueAction::Fatal:
       fatal_ = true;
       FASTMM_LOG_ERROR("{}: fatal venue error ({} {}); order entry disabled", cfg_.name, code, msg);
@@ -827,7 +821,7 @@ bool CoinbaseExchangeVenue::fetch_snapshot(std::uint64_t generation) {
 
 bool CoinbaseExchangeVenue::request_open_orders_page(std::uint64_t generation,
                                                      const std::string& after) {
-  if (!connected_ || rest_ == nullptr || rest_hard_stopped_) return false;
+  if (!connected_ || rest_ == nullptr) return false;
   const std::string target = CoinbaseOrderEncoder::open_orders_path(after);
   std::weak_ptr<int> alive = alive_;
   return rest_->request(
@@ -910,7 +904,7 @@ void CoinbaseExchangeVenue::drop_shadow(ClientOrderId id) {
 // ---- balances -----------------------------------------------------------------------------------
 
 bool CoinbaseExchangeVenue::fetch_balances(std::uint64_t generation) {
-  if (!connected_ || rest_ == nullptr || rest_hard_stopped_) return false;
+  if (!connected_ || rest_ == nullptr) return false;
   const std::string target = "/accounts";
   std::weak_ptr<int> alive = alive_;
   return rest_->request("GET",
@@ -988,11 +982,11 @@ bool CoinbaseExchangeVenue::request_executions(std::int64_t since_venue_ms) {
 
 bool CoinbaseExchangeVenue::replay_ready() const noexcept {
   return !cfg_.dry_run && connected_ && signer_.usable() && rest_ != nullptr &&
-         !rest_hard_stopped_ && !subscribed_.empty();
+         !subscribed_.empty();
 }
 
 bool CoinbaseExchangeVenue::query_fills(const ReplayQuery& q) {
-  if (rest_ == nullptr || rest_hard_stopped_ || q.stream >= subscribed_.size()) return false;
+  if (rest_ == nullptr || q.stream >= subscribed_.size()) return false;
   const std::string target = CoinbaseOrderEncoder::fills_path(
       symbols_->venue_symbol(subscribed_[q.stream]), q.start_ms, q.end_ms, q.page, kFillsPageRows);
   std::weak_ptr<int> alive = alive_;
@@ -1077,7 +1071,7 @@ bool CoinbaseExchangeVenue::emit_fill(std::size_t stream, const FillRow& f) {
 // GET /orders/<order_id>: the client_oid of an order a fill names that this connector does not
 // know (it ended before this process started, or before its acknowledgement came).
 bool CoinbaseExchangeVenue::lookup_order(const ReplayLookup& l) {
-  if (rest_ == nullptr || rest_hard_stopped_) return false;
+  if (rest_ == nullptr) return false;
   if (!order_key(l.order_id)) return false;
   const std::string target = CoinbaseOrderEncoder::order_path(l.order_id);
   std::weak_ptr<int> alive = alive_;
@@ -1113,7 +1107,7 @@ bool CoinbaseExchangeVenue::lookup_order(const ReplayLookup& l) {
 // ---- control requests -----------------------------------------------------------------------
 
 void CoinbaseExchangeVenue::request_server_time() {
-  if (rest_ == nullptr || time_request_pending_ || rest_hard_stopped_) return;
+  if (rest_ == nullptr || time_request_pending_) return;
   time_request_pending_ = true;
   std::weak_ptr<int> alive = alive_;
   const std::uint64_t gen = generation_;

@@ -292,6 +292,8 @@ class OkxVenue final : public Venue, private ReconcileHooks {
   [[nodiscard]] ClientOrderId current_id(ClientOrderId link) const noexcept;
   [[nodiscard]] InstrumentId subscribed_instrument(std::string_view inst_id) const noexcept;
   [[nodiscard]] std::int64_t now_ns() const noexcept { return net::Reactor::now_ns(); }
+  // The venue refuses this IP (RateLimiter::ban): no REST query until it is over.
+  [[nodiscard]] bool rest_banned() const noexcept { return rate_.banned(now_ns()); }
   static void resubscribe_requester(void* ctx, InstrumentId id) noexcept {
     static_cast<OkxVenue*>(ctx)->request_resubscribe(id);
   }
@@ -343,7 +345,6 @@ class OkxVenue final : public Venue, private ReconcileHooks {
   bool fatal_ = false;
   bool venue_kill_sent_ = false;
   bool connected_ = false;
-  bool rest_hard_stopped_ = false;
   bool refused_account_settings_ = false;
   OkxAccountMode acct_mode_ = OkxAccountMode::Unknown;  // acctLv of account/config
   SentWatermark sent_;

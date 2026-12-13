@@ -145,7 +145,7 @@ During the pause a requote cancels the side's resting order instead of replacing
 | 4 | `JournalOverflow` | global | yes | `[engine] journal_ring_bytes`, and disk write throughput |
 | 5 | `AllVenuesKilled` | global | yes | each venue's own kill reason |
 | 6 | `VenueFatal` | one venue | when it is the last venue | the key, its permissions and its environment |
-| 7 | `VenueHardStop` | one venue | when it is the last venue | an IP ban: which processes on the host used the request limit |
+| 7 | `VenueHardStop` | one venue | when it is the last venue | a Binance 418 IP ban, or an IP OKX or Gemini refuses; the kill stays set until the process restarts, REST resumes by itself |
 | 8 | `OrderRingOverflow` | global | no, it always shuts down (exit 5) | `[engine] order_ring_bytes`, engine thread pinning |
 | 9 | `StrategyError` | global | yes | a Python hot hook raised, called `ctx.fail` or produced a non-finite value |
 | 10 | `FeedLost` | one venue | when it is the last venue | a `nasdaq_itch` feed that cannot rebuild its books |
@@ -169,7 +169,7 @@ During the pause a requote cancels the side's resting order instead of replacing
 | 3 | `ResyncClock` | fetches the venue's server time and recomputes the offset (a no-op on Deribit) |
 | 4 | `Reconcile` | requests the venue's open orders |
 | 5 | `DisableInstrument` | the configured tick, lot or minimum is wrong for that symbol |
-| 6 | `HardStop` | stops REST, on Binance until the ban ends and elsewhere until the process restarts, and trips the venue's kill switch with `VenueHardStop` |
+| 6 | `HardStop` | the IP is banned or refused: REST waits until the ban's end (10 minutes when the venue names none), then the connector reconciles; trips the venue's kill switch with `VenueHardStop` |
 | 7 | `Fatal` | disables order entry and trips the venue's kill switch with `VenueFatal` |
 
 ## Journal errors

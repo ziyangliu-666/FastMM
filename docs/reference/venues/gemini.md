@@ -159,7 +159,7 @@ A 429 or `-1003` pauses sending for 1 s.
 | `RateLimit`, 429, `-1003` | rate limit |
 | `InvalidNonce` | clock resync |
 | `InvalidSignature`, `InvalidApiKey`, `MissingRole`, `EndpointMismatch`, 401, 403, `-1002` | fatal |
-| `RemoteAddressForbidden` | hard stop |
+| `RemoteAddressForbidden` | venue kill; REST queries try again every 10 minutes |
 | `InsufficientFunds`, `InvalidPrice`, `LimitPriceOffTick`, `InvalidQuantity`, `DuplicateOrder`, `MakerOrCancelWouldTake`, `ExceedsPriceLimits` | reject |
 
 ## Not handled

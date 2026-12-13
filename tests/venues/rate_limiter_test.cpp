@@ -83,7 +83,7 @@ TEST_CASE("venues.rate_limiter: on a shared IP an older weight header does not l
   CHECK(rl.weight_bucket(0)->used == 210);  // the count plus the 10 sent just before it
 }
 
-TEST_CASE("venues.rate_limiter: cooldown and hard stop") {
+TEST_CASE("venues.rate_limiter: a cooldown and an IP ban") {
   RateLimiter rl;
   REQUIRE(rl.add_weight_bucket(100, kSec));
   std::int64_t now = 0;
@@ -94,10 +94,17 @@ TEST_CASE("venues.rate_limiter: cooldown and hard stop") {
   now = 5 * kSec;
   CHECK(rl.can_send(1, now));
   CHECK(rl.cooldowns() == 1);
-  rl.hard_stop();
-  CHECK_FALSE(rl.can_send(1, now));
-  rl.clear_hard_stop();
+  CHECK_FALSE(rl.ban_ended(now));  // none yet
+  CHECK(rl.ban(10 * kSec, now));
+  CHECK_FALSE(rl.ban(5 * kSec, now));  // already banned, for longer
+  CHECK(rl.banned(now + 9 * kSec));
+  CHECK_FALSE(rl.can_send(1, now + 9 * kSec));
+  CHECK_FALSE(rl.ban_ended(now + 9 * kSec));
+  now += 10 * kSec;
+  CHECK_FALSE(rl.banned(now));
   CHECK(rl.can_send(1, now));
+  CHECK(rl.ban_ended(now));
+  CHECK_FALSE(rl.ban_ended(now));  // once
 }
 
 TEST_CASE("venues.rate_limiter: a bulk request fits its share of the window, paced over it") {
@@ -243,7 +250,7 @@ TEST_CASE("venues.rate_limiter: wait_for_weight sleeps until a bulk request fits
   wait_for_weight(rl, 10, 0, 5 * kSec, [&](std::int64_t ns) { slept += ns; });
   CHECK(slept == kSec);  // the window rolled
   slept = 0;
-  rl.hard_stop();
+  rl.ban(60 * kSec, kSec);
   wait_for_weight(rl, 10, kSec, 2 * kSec, [&](std::int64_t ns) { slept += ns; });
   CHECK(slept == 2 * kSec);  // bounded
 }
@@ -274,20 +281,24 @@ TEST_CASE("venues.rate_limiter: accounts sharing an IP spend one weight window a
   for (int i = 0; i < 10; ++i) a.on_sent(0, t, true);
   CHECK_FALSE(a.can_send(0, t, true));
   CHECK(b.can_send(0, t, true));
-  // A 429 seen by one pauses both; a 418 stops both.
+  // A 429 seen by one pauses both.
   b.cooldown(5'000'000'000, t);
   CHECK(a.in_cooldown(t + 1));
   CHECK_FALSE(a.can_send(1, t + 1));
   CHECK(a.can_send(1, t + 6'000'000'000));
-  a.hard_stop();
-  CHECK(b.hard_stopped());
-  b.clear_hard_stop();
-  CHECK_FALSE(a.hard_stopped());
   // The header is the IP's count: either account's reply sets it for both.
   a.on_headers(90, -1, t + 7'000'000'000);  // nothing sent in the last 2 s
   CHECK_FALSE(b.can_send(11, t + 7'000'000'000));
   REQUIRE(b.weight_bucket(0).has_value());
   CHECK(b.weight_bucket(0)->used == 90);
+  // So does a 418, and each account hears of its end from its own timer.
+  const std::int64_t t2 = t + 20'000'000'000;
+  CHECK(a.ban(5'000'000'000, t2));
+  CHECK(b.banned(t2));
+  CHECK_FALSE(b.ban_ended(t2));
+  CHECK_FALSE(b.ban(1'000'000'000, t2));
+  CHECK(a.ban_ended(t2 + 5'000'000'000));
+  CHECK(b.ban_ended(t2 + 5'000'000'000));
 }
 
 TEST_CASE("venues.rate_limiter: accounts on their own threads spend one IP window") {

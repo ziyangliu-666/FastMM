@@ -248,7 +248,6 @@ class CoinbaseExchangeVenue final : public Venue, private ReconcileHooks {
   bool fatal_ = false;
   bool venue_kill_sent_ = false;
   bool connected_ = false;
-  bool rest_hard_stopped_ = false;
   SentWatermark sent_;
 
   ReconcileDriver reconcile_{*this, sent_};

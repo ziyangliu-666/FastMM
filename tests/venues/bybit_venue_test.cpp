@@ -604,10 +604,12 @@ struct Live {
 
   Live(Harness& h,
        const VenueSection& section,
-       const std::function<void(BybitVenue&)>& before_connect = {}) {
+       const std::function<void(BybitVenue&)>& before_connect = {},
+       std::int64_t ip_ban_ns = kIpRefusedNs) {
     REQUIRE(instruments.add(make_instrument("BTCUSDT", 1, "BTC", "USDT")));
     BybitVenueConfig cfg = make_bybit_config(section, false);
     cfg.ws_private_url = h.srv.ws_base() + "/v5/private";
+    cfg.ip_ban_ns = ip_ban_ns;
     venue = std::make_unique<BybitVenue>(kVenue, cfg);
     REQUIRE(venue->load_reference_data(instruments));
     REQUIRE(symbols.build(instruments));
@@ -1320,4 +1322,27 @@ TEST_CASE("bybit.venue: the private stream and the trade channel are reported as
   CHECK(last(0, ConnState::Live) != nullptr);
   REQUIRE(pump_until(l.reactor, [&] { return last(1, ConnState::Live) != nullptr; }));
   CHECK((last(1, ConnState::Live)->flags & ConnectionStateMsg::kReconcileFollows) != 0);
+}
+
+TEST_CASE("bybit.venue: HTTP 403 holds REST until the ban ends, then the venue reconciles") {
+  // Bybit: "terminate all HTTP sessions and wait for at least 10 minutes". The snapshot was asked
+  // again every 5 s and the cancel-all went out into the ban.
+  Harness h;
+  Live l(h, h.section(true), {}, 1'500'000'000);
+  REQUIRE(pump_until(l.reactor, [&] { return l.live_channels() >= 2 && l.balances_ended(); }));
+  h.banned.store(true);
+  l.venue->request_open_orders();
+  REQUIRE(pump_until(l.reactor, [&] { return h.banned_requests.load() >= 1; }));
+  l.spin(20);  // what was on the wire is answered
+  const int answered = h.banned_requests.load();
+  h.srv.close_sessions("/v5/trade");  // cancel_on_order_channel_loss
+  l.spin(60);
+  CHECK(h.banned_requests.load() == answered);
+  // The ban ends: the cancel-all that was held goes out, and the venue reconciles.
+  h.banned.store(false);
+  l.oc.all.clear();
+  CHECK(h.cancel_all_calls.load() == 0);
+  // Each has its own connection, so either may be answered first.
+  REQUIRE(pump_until(
+      l.reactor, [&] { return l.reconciled() && h.cancel_all_calls.load() >= 1; }, 10'000));
 }

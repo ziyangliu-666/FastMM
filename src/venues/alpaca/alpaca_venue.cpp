@@ -579,8 +579,7 @@ void AlpacaVenue::send_command(const OrderCommand& cmd) {
   note_taken(cmd);
   const bool is_cancel = cmd.kind == OrderCommandKind::Cancel;
   if (!private_on()) return refuse(cmd, RejectReason::VenueKilled, "dry-run: orders disabled");
-  if ((fatal_ || rest_hard_stopped_) && !is_cancel)
-    return refuse(cmd, RejectReason::VenueKilled, "venue fatal");
+  if (fatal_ && !is_cancel) return refuse(cmd, RejectReason::VenueKilled, "venue fatal");
   if (rest_ == nullptr) return refuse(cmd, RejectReason::VenueReject, "no order channel");
   if (is_cancel) {
     Shadow* s = shadows_.find(cmd.cl_ord_id);
@@ -861,11 +860,6 @@ void AlpacaVenue::apply_action(VenueAction action, int code, std::string_view ms
       FASTMM_LOG_ERROR("{}: venue rejected a price or quantity rule ({} {})", cfg_.name, code, msg);
       break;
     case VenueAction::HardStop:
-      rate_.hard_stop();
-      rest_hard_stopped_ = true;
-      FASTMM_LOG_ERROR("{}: REST hard stop ({} {})", cfg_.name, code, msg);
-      trip_venue_kill(KillReason::VenueHardStop);
-      break;
     case VenueAction::Fatal:
       fatal_ = true;
       FASTMM_LOG_ERROR("{}: fatal venue error ({} {}); order entry disabled", cfg_.name, code, msg);
@@ -885,7 +879,7 @@ bool AlpacaVenue::replay_executions() {
 }
 
 bool AlpacaVenue::fetch_snapshot(std::uint64_t generation) {
-  if (!connected_ || rest_ == nullptr || rest_hard_stopped_) return false;
+  if (!connected_ || rest_ == nullptr) return false;
   const std::string target = AlpacaOrderEncoder::open_orders_path(symbols());
   std::weak_ptr<int> alive = alive_;
   return rest_->request(
@@ -979,12 +973,11 @@ bool AlpacaVenue::request_executions(std::int64_t since_venue_ms) {
 }
 
 bool AlpacaVenue::replay_ready() const noexcept {
-  return private_on() && connected_ && rest_ != nullptr && !rest_hard_stopped_ &&
-         !subscribed_.empty();
+  return private_on() && connected_ && rest_ != nullptr && !subscribed_.empty();
 }
 
 bool AlpacaVenue::query_fills(const ReplayQuery& q) {
-  if (rest_ == nullptr || rest_hard_stopped_) return false;
+  if (rest_ == nullptr) return false;
   const std::string target =
       AlpacaOrderEncoder::fills_path(q.start_ms, q.end_ms, q.page, kFillsPageRows);
   std::weak_ptr<int> alive = alive_;
@@ -1039,7 +1032,7 @@ bool AlpacaVenue::emit_replayed(const FillRow& f) {
 }
 
 bool AlpacaVenue::lookup_order(const ReplayLookup& l) {
-  if (rest_ == nullptr || rest_hard_stopped_ || l.order_id.empty()) return false;
+  if (rest_ == nullptr || l.order_id.empty()) return false;
   std::weak_ptr<int> alive = alive_;
   return rest_->request("GET",
                         AlpacaOrderEncoder::order_path(l.order_id),
@@ -1067,7 +1060,7 @@ bool AlpacaVenue::lookup_order(const ReplayLookup& l) {
 // ---- control requests -----------------------------------------------------------------------
 
 void AlpacaVenue::request_clock() {
-  if (rest_ == nullptr || clock_pending_ || rest_hard_stopped_) return;
+  if (rest_ == nullptr || clock_pending_) return;
   clock_pending_ = true;
   std::weak_ptr<int> alive = alive_;
   const std::uint64_t gen = generation_;

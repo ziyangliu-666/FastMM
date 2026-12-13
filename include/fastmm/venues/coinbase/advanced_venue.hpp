@@ -254,7 +254,6 @@ class CoinbaseAdvancedVenue final : public Venue, private ReconcileHooks {
   bool fatal_ = false;
   bool venue_kill_sent_ = false;
   bool connected_ = false;
-  bool rest_hard_stopped_ = false;
   bool user_sequence_known_ = false;
   std::uint64_t user_sequence_ = 0;
   SentWatermark sent_;

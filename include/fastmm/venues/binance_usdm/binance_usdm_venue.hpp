@@ -357,7 +357,7 @@ class BinanceUsdmVenue final : public Venue, private ReconcileHooks {
   bool rest_limited(const net::HttpResponse& r);
   void end_ban();
   // An IP ban (ban_rest) is on: no REST request goes out.
-  [[nodiscard]] bool rest_banned() const noexcept { return now_ns() < rest_ban_until_ns_; }
+  [[nodiscard]] bool rest_banned() const noexcept { return rate_.banned(now_ns()); }
   // Arms or refreshes countdownCancelAll on every symbol the session has orders on
   // (countdown_ids_): one CountdownDriver round. stop_countdown_blocking() stops it.
   void send_countdown_cancel_all(std::int64_t countdown_ms);
@@ -524,9 +524,7 @@ class BinanceUsdmVenue final : public Venue, private ReconcileHooks {
   bool session_logged_on_ = false;
   bool venue_kill_sent_ = false;
   bool connected_ = false;
-  std::int64_t rest_ban_until_ns_ = 0;   // reactor clock; ban_rest
   bool cancel_all_after_ban_ = false;    // cancel_all_async() asked for during a ban
-  bool ban_to_end_ = false;              // a ban began; end_ban() has not run since
   std::int64_t user_down_since_ns_ = 0;  // the user stream is not live since then (0: it is)
   // Multi-Assets Mode: the margin is the account's, in USD (the kAccount balance row).
   bool multi_assets_ = false;
