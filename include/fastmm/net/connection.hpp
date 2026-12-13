@@ -75,6 +75,10 @@ struct ConnectionConfig {
   std::uint32_t stale_ms = 2000;
   std::uint32_t dead_ms = 10'000;
   BackoffConfig backoff{};
+  // A session that was live this long starts the backoff over when it ends. A shorter one does
+  // not: a venue that accepts each connection and drops it at once would otherwise be called again
+  // every backoff.base_ms for as long as that lasts, which venues answer with an IP ban.
+  std::uint32_t stable_ms = 10'000;
   std::uint64_t max_lifetime_ms = 0;        // 0 = never roll over
   std::uint32_t heartbeat_interval_ms = 0;  // 0 = no client pings
   std::uint32_t connect_timeout_ms = 10'000;
@@ -417,8 +421,10 @@ class Connection {
     s.live_at_ns = Reactor::now_ns();
     cancel(connect_timer_);
     ++stats_.connects;
-    backoff_.reset();
-    if (&s == pending_.get()) promote_pending();
+    if (&s == pending_.get()) {
+      backoff_.reset();  // what start_rollover's own retries added
+      promote_pending();
+    }
     set_state(ConnState::Live);
     arm_health_timer();
     arm_heartbeat_timer();
@@ -449,6 +455,9 @@ class Connection {
   // graveyard and deleted from the reactor loop instead of synchronously.
   void on_session_end(Session& s) {
     if (s.phase == Phase::Dead) return;
+    if (&s == active_.get() && s.phase == Phase::Live &&
+        Reactor::now_ns() - s.live_at_ns >= ms_to_ns(cfg_.stable_ms))
+      backoff_.reset();
     // A session that never came up: its address is passed over by the next attempt.
     if (endpoints_ && s.phase != Phase::Live && !user_closed_) endpoints_->failed(s.addr);
     s.phase = Phase::Dead;

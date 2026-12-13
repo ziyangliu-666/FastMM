@@ -151,6 +151,7 @@ All notable changes are recorded here (Keep a Changelog format).
 - configs: `deribit-testnet.toml` trades the 24 September 2027 options; its December 2026 ones expire.
 - venues: with a venue's fill stream and order connection both down, the first one back no longer ends the hold on new orders.
 - venues: every connector holds new orders after a private reconnect until it has reconciled, as the Binance ones did.
+- net: a venue that accepts a WebSocket and drops it at once is called again with growing delays, not every 250 ms.
 
 ## [0.14.0] - 2026-11-19
 

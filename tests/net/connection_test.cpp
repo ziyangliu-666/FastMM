@@ -44,6 +44,7 @@ class VenueHandler final : public WsSessionHandler {
     sessions.push_back(&s);
     ++opened;
     max_concurrent = std::max(max_concurrent, static_cast<int>(sessions.size()));
+    if (drop) s.send_close(WsCloseCode::PolicyViolation, "no");
   }
   void on_text(WsSession& s, std::string_view t) override {
     received.emplace_back(t);
@@ -61,6 +62,7 @@ class VenueHandler final : public WsSessionHandler {
   int opened = 0;
   int max_concurrent = 0;
   bool ack = true;
+  bool drop = false;  // close every session as soon as it opens
 };
 
 ConnectionConfig fast_config(std::string url) {
@@ -173,6 +175,31 @@ FASTMM_BACKEND_TEST("connection: a combined-stream target of many symbols is sen
   conn.connect();
   REQUIRE(run_until(reactor, [&] { return conn.state() == ConnState::Live; }));
   CHECK(venue.last_query == query);
+  conn.close();
+}
+
+FASTMM_BACKEND_TEST("connection: a venue that drops each session at once is not hammered",
+                    test_connection_flapping) {
+  // The backoff started over at every Live, so a venue that accepted the upgrade and closed the
+  // session was called again after base_ms for ever, which venues answer with an IP ban.
+  Reactor reactor(backend);
+  VenueHandler venue;
+  venue.drop = true;
+  HttpServer<PlainStream> server(reactor, [](TcpSocket&& s) { return PlainStream(std::move(s)); });
+  server.set_ws_handler(&venue);
+  REQUIRE(server.listen(SockAddr::loopback_v4(0)));
+
+  Events ev;
+  ConnectionConfig cfg = fast_config("ws://127.0.0.1:" + std::to_string(server.port()) + "/");
+  cfg.backoff.max_ms = 10'000;
+  Connection<PlainStream, Events> conn(reactor, cfg, ev);
+  conn.connect();
+  const auto deadline = Reactor::now_ns() + 1'000'000'000;
+  while (Reactor::now_ns() < deadline) reactor.run_once(5);
+  // 20, 40, 80, 160, 320 ms: six sessions in the first second, not forty.
+  CHECK(venue.opened >= 3);
+  CHECK(venue.opened <= 7);
+  venue.drop = false;
   conn.close();
 }
 
