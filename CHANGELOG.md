@@ -157,6 +157,7 @@ All notable changes are recorded here (Keep a Changelog format).
 - venues: an IP ban answered to one account of a pool holds the others' REST requests too.
 - venues: Bybit, OKX, Gate and Coinbase REST requests are signed when sent, so a cancel that waited in the queue is not out of date.
 - venues: orders Gemini's cancel/session took out after an order-channel loss end in the engine at its reply.
+- net: an HTTP reply preceded by any 1xx, such as 103 Early Hints, is read whole, not only after a 100.
 
 ## [0.14.0] - 2026-11-19
 

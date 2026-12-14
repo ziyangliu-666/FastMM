@@ -174,7 +174,9 @@ TEST_CASE("http_parser: body framing vectors") {
     }
     SUBCASE("100-continue is skipped") {
       auto p = parse_in_chunks(
-          "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\nok",
+          "HTTP/1.1 100 Continue\r\n\r\n"
+          "HTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\nHTTP/1.1 201 Created\r\nContent-Length: "
+          "2\r\n\r\nok",
           chunk);
       REQUIRE(p.complete);
       CHECK(p.status == 201);

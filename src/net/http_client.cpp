@@ -56,8 +56,8 @@ HttpResponseParser::Result HttpResponseParser::parse_head(RecvBuffer& rx) noexce
   if (st == HttpParseStatus::TooManyHeaders) return fail("too many headers");
   if (st == HttpParseStatus::Invalid) return fail("malformed status line or headers");
 
-  if (head.status == 100) {
-    // "100 Continue" (or any 1xx) is informational: drop it and parse the real response.
+  if (head.status >= 100 && head.status < 200 && head.status != 101) {
+    // Informational (100 Continue, 103 Early Hints): drop it and parse the real response.
     rx.consume(head.head_len);
     return parse_head(rx);
   }
