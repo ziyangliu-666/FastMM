@@ -1395,8 +1395,12 @@ bool GeminiVenue::emit_funding_row(const FundingRow& f) {
 
 // Order-channel loss: POST /v1/order/cancel/session, this key's orders on every symbol.
 void GeminiVenue::cancel_session_async() {
-  static_cast<void>(rest_post(
-      GeminiOrderEncoder::cancel_session(next_nonce()), [this](const net::HttpResponse& r) {
+  // Its reply counts orders without naming them, and the cancelled events went with the channel:
+  // the snapshot after it ends them. Counted first: a reply can come before rest_post() returns.
+  const CancelAllTicket ticket = reconcile_.cancel_all_sent();
+  const bool queued = rest_post(
+      GeminiOrderEncoder::cancel_session(next_nonce()), [this, ticket](const net::HttpResponse& r) {
+        reconcile_.cancel_all_answered(ticket);
         std::size_t n = 0;
         std::vector<std::string> rejects;
         const std::string err =
@@ -1410,7 +1414,8 @@ void GeminiVenue::cancel_session_async() {
           return;
         }
         FASTMM_LOG_INFO("{}: cancel/session cancelled {} orders", cfg_.name, n);
-      }));
+      });
+  if (!queued) reconcile_.cancel_all_answered(ticket);
 }
 
 // POST /v1/heartbeat: {"result":"ok"}.

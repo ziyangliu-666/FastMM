@@ -109,7 +109,8 @@ struct Harness {
   std::atomic<int> signed_bad{0};
   std::atomic<int> upgrades_ok{0};
   std::atomic<int> upgrades_bad{0};
-  std::vector<long long> nonces;  // upgrade nonces, in order (under mu)
+  std::atomic<bool> refuse_orders{false};  // the order connection's upgrade is refused
+  std::vector<long long> nonces;           // upgrade nonces, in order (under mu)
 
   void count(const net::HttpRequest& r) { ++(rest_signed(r) ? signed_ok : signed_bad); }
   std::string reply(const std::string& s) {
@@ -229,6 +230,7 @@ struct Harness {
     });
     srv.on_upgrade([this](std::string_view path, std::string_view, const net::HttpHeaders& h) {
       if (path != "/orders") return true;
+      if (refuse_orders.load()) return false;
       const std::string nonce(h.get("X-GEMINI-NONCE"));
       const std::string b64(h.get("X-GEMINI-PAYLOAD"));
       const bool ok = h.get("X-GEMINI-APIKEY") == kKey && !nonce.empty() &&
@@ -1119,4 +1121,18 @@ TEST_CASE("gemini.venue: a failed balance fetch does not hold up the order snaps
     l.until([&] { return !balance_snapshots(l.oc).empty(); }, 9000);
     CHECK(balance_snapshots(l.oc)[0].size() == 2);
   }
+}
+
+TEST_CASE("gemini.venue: the cancel after an order-channel loss is reconciled while it is down") {
+  // orders@account went with the connection, so nothing told the engine the orders were gone until
+  // the channel was back.
+  Harness h;
+  Live l(h.section());
+  l.wait_for_sweep();
+  h.refuse_orders.store(true);
+  const std::size_t ends = l.ends();
+  h.srv.close_sessions("/orders");
+  REQUIRE(pump_until(l.reactor, [&] { return h.count_rest("cancel/session") == 1; }));
+  REQUIRE(pump_until(l.reactor, [&] { return l.ends() > ends; }));
+  CHECK_FALSE(l.venue->order_channel_live());
 }
