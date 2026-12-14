@@ -61,6 +61,11 @@ Do not copy plumbing; these headers in `include/fastmm/venues/` already hold it:
 
 | Header | What it gives you |
 |---|---|
+| `private_link.hpp` | `PrivateLink`, one per private connection: reports it to the engine and says when to sweep, reconcile or cancel ([step 8](#8-parse-the-private-stream-and-reconcile)) |
+| `reconcile_driver.hpp` | `ReconcileDriver`, the reconciliation: replay, snapshot, balances, retries; you supply the requests |
+| `replay_scheduler.hpp` | `ReplayScheduler`, execution and funding replays: watermark, pages, retries |
+| `rest_channel.hpp` | `RestChannel`, REST on the reactor thread, with a lane of its own for orders and headers signed when the request is written |
+| `rate_limiter.hpp` | `RateLimiter`: weight and order windows, cooldowns, IP bans |
 | `connector_common.hpp` | `map_conn_state()`, `channel_state()`, `header_int()`, `origin_of()`, `url_root()`, `IdText`, `load_published_status()`, `trip_venue_kill_once()`, `VenueExtras` |
 | `book_sync.hpp` | `StreamBookSync<Traits>` for a venue that sends its snapshot on the stream; write the traits, not the syncer |
 | `order_events.hpp` | `emit_order_ack()`, `emit_order_reject()`, `emit_cancel_ack()`, `emit_cancel_reject()`, `emit_replayed_fill()`, `emit_funding()`, `emit_connection_state()`, `emit_venue_kill()` |
@@ -146,6 +151,8 @@ The ring can also carry a reconcile request (`is_reconcile_request(h)`), which t
 
 `net/crypto.hpp` provides HMAC-SHA256, Ed25519 and ECDSA P-256 with base64url for ES256 JWTs. Sign the exact bytes you send; Bybit signs timestamp, key, receive window and the query string or body.
 
+Give the REST signer to `RestChannel::sign_with()` and pass `kSigned` as a request's headers: it is then signed when it is written, not when it is queued, so a cancel that waited behind others is not out of date.
+
 Signed requests carry a timestamp and `recv_window_ms`. Measure the clock offset from the venue's server-time endpoint at start-up and after a timestamp error, and log it above 1000 ms.
 
 ## 7. Map the errors
@@ -160,7 +167,7 @@ Map every documented error code to an `ErrorMapping` (`error_action.hpp`): a `Re
 | `ResyncClock` | fetch the server time and recompute the offset |
 | `Reconcile` | `request_open_orders()` |
 | `DisableInstrument` | log `venue rejected a precision/filter rule (...)`; the config is wrong for the symbol |
-| `HardStop` | stop all REST, until the ban ends when the venue says when; log `REST hard stop (...)`, kill this venue with `VenueHardStop` |
+| `HardStop` | the IP is banned or refused: `RateLimiter::ban()` for as long as the venue says, kill this venue with `VenueHardStop`, and reconcile from `on_timer()` once `ban_ended()` |
 | `Fatal` | refuse every further order, log `fatal venue error (...)`, kill this venue once with `VenueFatal` via `trip_venue_kill_once()` |
 
 ## 8. Parse the private stream and reconcile
@@ -186,6 +193,15 @@ Ignore events for client ids that are not FastMM's. For balances, pass the instr
 The engine pauses quoting from `Begin` to `End` and cancels live orders it does not know.
 
 To let a session adopt the orders an earlier one left (`[engine] succession = "adopt"`), set `caps.adopt_orders`. That says two things the core cannot check: `disconnect()` at a requested shutdown leaves the account's orders resting (no cancel-on-disconnect, no `cancel_on_order_channel_loss` sweep), and a cancel or replace of an order the connector knows only from a snapshot works. Fill each `OpenOrder`'s `side`, `price`, `orig_qty`, `cum_qty`, `type` and `tif`, and keep whatever per-order record a replace needs (Binance Spot adds an `OrderShadow` for an id it has none for).
+
+Give every private connection a `PrivateLink` with its own link number and pass it the connection's states. It tells the engine which connections are down: the engine sends the venue no new order while one is, nor after its return until the reconciliation has ended. Its answer says what to do:
+
+| `LinkChange` | Connector does |
+|---|---|
+| `FirstUp` | `reconcile_.sweep()` on one of the links, chosen as `LinkRole::Sweeps` |
+| `BackUp` | `reconcile_.request()` |
+| `Lost` | on the order connection, the cancel-all of `cancel_on_order_channel_loss` |
+| `None` | nothing: a handshake step, or a quiet connection going `Stale` and back |
 
 | When | Reconcile |
 |---|---|
@@ -387,7 +403,9 @@ A venue is done when each item has an equivalent test.
 | Private-channel loss cancels over REST, re-authenticates and reconciles | [`deribit_venue_test.cpp`](../../../tests/venues/deribit_venue_test.cpp) "deribit.venue: scripted fake exchange end to end" |
 | Invalid credentials are fatal; the request limit refuses orders | [`deribit_venue_test.cpp`](../../../tests/venues/deribit_venue_test.cpp) "deribit.venue: invalid credentials are fatal and the credit limit refuses orders" |
 | A dry run opens market data only and refuses orders | [`binance_venue_test.cpp`](../../../tests/venues/binance_venue_test.cpp) "binance.venue: dry run opens market data only and refuses orders" |
+| Each private connection is a link of its own, and its return announces a reconciliation | [`bybit_venue_test.cpp`](../../../tests/venues/bybit_venue_test.cpp) "bybit.venue: the private stream and the trade channel are reported as two links" |
 | Client-side rate limits and cooldowns | [`rate_limiter_test.cpp`](../../../tests/venues/rate_limiter_test.cpp) |
+| An IP ban holds REST until it ends, then the venue reconciles | [`bybit_venue_test.cpp`](../../../tests/venues/bybit_venue_test.cpp) "bybit.venue: HTTP 403 holds REST until the ban ends, then the venue reconciles" |
 | The real testnet: book sync, place and cancel | [`live_bybit_test.cpp`](../../../tests/venues/live_bybit_test.cpp) "live.bybit: testnet book sync, then place and cancel a far limit order" |
 | The engine quotes, fills and shuts down cleanly over the network (Binance protocol only) | [`e2e_test.cpp`](../../../tests/integration/e2e_test.cpp), against `fastmm-sim-exchange` |
 
