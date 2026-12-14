@@ -55,6 +55,9 @@ struct RestChannelConfig {
   std::size_t max_queue = 8;        // per lane, the request in flight included
   net::SourceAddress source;        // where the connection leaves this host from; empty: anywhere
   std::optional<bool> select_endpoint;  // endpoint selection; nullopt: the process's default
+  // A whole reply must fit: Binance's instrument lists run to 1.2 MB (USD-M) and 2.6 MB (Spot).
+  // One buffer per connection, allocated when it is made.
+  std::size_t recv_capacity = std::size_t{8} << 20;
 };
 
 // Queue room for a connector's REST channel with `symbols` subscribed: every connector fans some
@@ -350,6 +353,7 @@ class RestChannel {
     net::HttpClientConfig hc;
     hc.timeout_ms = cfg_.timeout_ms;
     hc.max_queue = 1;  // the lane keeps the queue
+    hc.recv_capacity = cfg_.recv_capacity;
     ++connects_;
     bool started = false;
     if (use_tls_) {

@@ -53,9 +53,18 @@ bool run_until(net::Reactor& reactor, Pred pred, int timeout_ms) {
   return true;
 }
 
+net::HttpServerConfig big_replies() {
+  net::HttpServerConfig c;
+  c.send_capacity = std::size_t{4} << 20;
+  return c;
+}
+
 struct Server {
   explicit Server(net::Reactor& reactor)
-      : http(reactor, [](net::TcpSocket&& s) { return net::PlainStream(std::move(s)); }) {
+      : http(
+            reactor,
+            [](net::TcpSocket&& s) { return net::PlainStream(std::move(s)); },
+            big_replies()) {
     http.route("GET", "/time", [this](const net::HttpRequest&) {
       ++times;
       return net::HttpServerResponse::json(200, R"({"serverTime":1})");
@@ -65,6 +74,9 @@ struct Server {
     });
     http.route(
         "GET", "/hang", [](const net::HttpRequest&) { return net::HttpServerResponse::none(); });
+    http.route("GET", "/big", [](const net::HttpRequest&) {
+      return net::HttpServerResponse::text(200, std::string(std::size_t{3} << 20, 'x'));
+    });
     http.route("GET", "/close", [](const net::HttpRequest&) {
       net::HttpServerResponse r = net::HttpServerResponse::text(200, "bye");
       r.close = true;
@@ -298,4 +310,16 @@ TEST_CASE(
       4000));
   CHECK(slow.times == 1);
   net::EndpointSelector::instance().configure({});
+}
+
+TEST_CASE("venues.rest_channel: a reply larger than a megabyte arrives whole") {
+  net::Reactor reactor;
+  Server server(reactor);
+  RestChannel rest(reactor, config(server.url(), 3000));
+  Reply big;
+  REQUIRE(rest.request("GET", "/big", {}, {}, capture(big)));
+  REQUIRE(run_until(reactor, [&] { return big.done; }, 5000));
+  CHECK(big.error == net::NetError::None);
+  CHECK(big.status == 200);
+  CHECK(big.body.size() == (std::size_t{3} << 20));
 }
