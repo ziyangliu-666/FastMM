@@ -165,9 +165,9 @@ A refused second step is sent again from `transfer_status`. Refused again, the a
 | Item | Value |
 |---|---|
 | window | `dead_mans_switch_ms`, default 60000 ms |
-| armed | on every subscribed symbol, from the housekeeping timer |
+| armed | on each symbol the session has sent an order on or found one open on, from the next housekeeping tick; a symbol subscribed only for its book is not armed |
 | refresh | every window/3, at most every 500 ms |
-| cost | 10 IP weight per symbol per refresh: 120 a minute for four symbols at the default |
+| cost | 10 IP weight per armed symbol per refresh: 120 a minute for four symbols at the default |
 | shutdown | `disconnect()` sends `countdownTime=0` |
 | lapse | no refresh succeeded for a whole window: the venue kill trips with `DeadMansSwitchLost` |
 

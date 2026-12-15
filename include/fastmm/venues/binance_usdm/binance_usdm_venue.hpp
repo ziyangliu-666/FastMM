@@ -360,10 +360,13 @@ class BinanceUsdmVenue final : public Venue, private ReconcileHooks {
   void end_ban();
   // An IP ban (ban_rest) is on: no REST request goes out.
   [[nodiscard]] bool rest_banned() const noexcept { return now_ns() < rest_ban_until_ns_; }
-  // Arms or refreshes countdownCancelAll on every subscribed symbol: one CountdownDriver round.
-  // stop_countdown_blocking() stops it.
+  // Arms or refreshes countdownCancelAll on every symbol the session has orders on
+  // (countdown_ids_): one CountdownDriver round. stop_countdown_blocking() stops it.
   void send_countdown_cancel_all(std::int64_t countdown_ms);
   void stop_countdown_blocking();
+  // The countdown covers `id` from the next housekeeping tick: the session sent an order on it, or
+  // the reconciliation found one open there. A symbol only read (a leader's book) costs no weight.
+  void cover_countdown(InstrumentId id);
   // ReconcileHooks: GET /fapi/v1/openOrders + GET /fapi/v3/positionRisk, the snapshot once both
   // replies are in.
   bool fetch_snapshot(std::uint64_t generation) override;
@@ -482,6 +485,11 @@ class BinanceUsdmVenue final : public Venue, private ReconcileHooks {
   // GET /fapi/v1/fundingInfo's interval of each listed instrument (load_reference_data()).
   std::vector<std::pair<InstrumentId, Duration>> funding_intervals_;
   CountdownDriver dms_;
+  // The symbols the countdown covers (cover_countdown), marked per instrument id, and whether one
+  // joined since the last round.
+  FixedArray<std::uint8_t> countdown_on_{max_instruments()};
+  std::vector<InstrumentId> countdown_ids_;
+  bool countdown_grew_ = false;
   FixedArray<PositionCheck> positions_{max_instruments()};
   // The snapshot's two REST replies, collected before anything is emitted.
   int snapshot_replies_ = 0;

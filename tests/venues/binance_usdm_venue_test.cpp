@@ -1036,14 +1036,47 @@ struct DmsFixture {
         },
         timeout_ms);
   }
+
+  // A post-only order on `id`: the countdown covers a symbol from its first order.
+  void order(InstrumentId id, const char* cl_ord_id) {
+    OutNewOrderMsg n{};
+    init_header(n, EventType::OutNewOrder, id, VenueId{0});
+    n.cl_ord_id = cid(cl_ord_id);
+    n.side = Side::Buy;
+    n.type = OrderType::PostOnly;
+    n.price = Price::from_decimal("1000").value();
+    n.qty = Qty::from_decimal("0.01").value();
+    REQUIRE(outbound.try_push(&n, n.hdr.len));
+    venue->on_wake();
+  }
 };
 }  // namespace
+
+TEST_CASE("binance_usdm.venue: the countdown covers only the symbols the session has orders on") {
+  // A symbol subscribed for its book has nothing for the venue to cancel, and each request costs
+  // 10 of the IP's weight: a session reading 85 books and hedging on one refreshed 85 symbols.
+  DmsFixture f(1500, {}, /*with_eth=*/true);
+  REQUIRE(f.pump([&] { return live_states(f.oc) >= 2; }));
+  idle(f.reactor, 1500);
+  CHECK(f.h.countdowns.load() == 0);
+  // The first order arms its symbol at the next housekeeping tick, not a refresh period later.
+  f.order(InstrumentId{1}, "fm000100000001");
+  REQUIRE(f.pump([&] { return f.h.countdowns.load() >= 1; }, 3000));
+  for (const std::string& q : f.h.srv.frames("countdown"))
+    CHECK(q.find("symbol=ETHUSDT") != std::string::npos);
+  // A clean shutdown stops that symbol only.
+  f.venue->disconnect();
+  REQUIRE(pump_until(f.reactor, [&] { return f.h.countdown_stops.load() == 1; }));
+  idle(f.reactor, 200);
+  CHECK(f.h.countdown_stops.load() == 1);
+}
 
 TEST_CASE("binance_usdm.venue: countdownCancelAll is armed, refreshed and stopped on shutdown") {
   // The only thing that clears quotes after a SIGKILL, an OOM kill or a dead host is the venue's
   // own timer. It is armed per symbol from the housekeeping tick, refreshed at a third of the
   // window, and stopped when the session shuts down cleanly.
   DmsFixture f(1500);  // the refresh floor is 500 ms, so a refresh lands well inside the test
+  f.order(InstrumentId{0}, "fm000100000001");
   REQUIRE(f.pump([&] { return f.h.countdowns.load() >= 2; }));  // armed once, then refreshed
   const auto frames = f.h.srv.frames("countdown");
   REQUIRE_FALSE(frames.empty());
@@ -1064,6 +1097,7 @@ TEST_CASE("binance_usdm.venue: a lapsed dead man's switch kills the venue instea
   // fails. The venue cancels everything, and a quoter that only notices empty slots puts the
   // quotes straight back, racing a kill switch it cannot see. The connector has to stop first.
   DmsFixture f(1200);
+  f.order(InstrumentId{0}, "fm000100000001");
   REQUIRE(f.pump([&] { return f.h.countdowns.load() >= 1; }));
   CHECK_FALSE(f.venue->fatal());
 
@@ -1096,6 +1130,7 @@ TEST_CASE("binance_usdm.venue: after a lapse the countdown is left to run out, n
   // local cancels manage. A refresh sent now would push that timer out again, so none goes out
   // until the session reconnects. (It used to re-arm on the very tick that reported the lapse.)
   DmsFixture f(1200);  // refreshed every 500 ms
+  f.order(InstrumentId{0}, "fm000100000001");
   REQUIRE(f.pump([&] { return f.h.countdowns.load() >= 1; }));
   f.h.countdown_fails.store(true);
   REQUIRE(f.pump([&] { return f.venue->fatal(); }, 8000));
@@ -1113,6 +1148,8 @@ TEST_CASE("binance_usdm.venue: one symbol's refused refresh lapses the switch") 
   // the last one that was confirmed, and the venue cancels ETHUSDT's orders when it ends, however
   // well BTCUSDT's refreshes go. It used to count as armed if any one symbol answered.
   DmsFixture f(1200, {}, /*with_eth=*/true);
+  f.order(InstrumentId{0}, "fm000100000001");
+  f.order(InstrumentId{1}, "fm000100000002");
   REQUIRE(f.pump([&] { return f.h.countdowns.load() >= 2; }));  // both symbols armed
   CHECK_FALSE(f.venue->fatal());
   f.h.countdown_fails_eth.store(true);
@@ -1438,6 +1475,7 @@ TEST_CASE("binance_usdm.venue: a quote is charged what the endpoint costs, not o
 TEST_CASE("binance_usdm.venue: dead_mans_switch_ms = 0 leaves the venue timer alone") {
   DmsFixture f(0);
   REQUIRE(f.pump([&] { return live_states(f.oc) >= 2; }));
+  f.order(InstrumentId{0}, "fm000100000001");
   idle(f.reactor, 2500);
   CHECK(f.h.countdowns.load() == 0);
   CHECK(f.h.countdown_stops.load() == 0);

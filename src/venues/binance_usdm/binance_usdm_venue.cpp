@@ -1641,6 +1641,9 @@ void BinanceUsdmVenue::send_command(const OrderCommand& cmd) {
                                                       Qty{},
                                                       sent_.last_seq()}) == nullptr))
         return refuse_untracked(cmd);
+      if (FASTMM_UNLIKELY(cmd.instrument.value >= countdown_on_.size() ||
+                          countdown_on_[cmd.instrument.value] == 0))
+        cover_countdown(cmd.instrument);
       break;
     case OrderCommandKind::Cancel:
       shadow = shadows_.find(cmd.cl_ord_id);
@@ -2068,6 +2071,8 @@ bool BinanceUsdmVenue::snapshot_rows() {
       padded.view(), /*rest_array=*/true, [&](const binance::OpenOrderRecord& o) {
         const InstrumentId inst = instrument_of(o.symbol);
         if (!inst.valid()) return;  // another symbol on this account
+        if (inst.value < countdown_on_.size() && countdown_on_[inst.value] == 0)
+          cover_countdown(inst);
         ReconcileMsg& m = reconcile_.add_order(inst);
         m.side = o.side == "SELL" ? Side::Sell : Side::Buy;
         m.state = o.status == "PARTIALLY_FILLED" ? OrderState::PartiallyFilled : OrderState::Live;
@@ -2505,13 +2510,13 @@ void BinanceUsdmVenue::keepalive_listen_key() {
   if (queued) rate_.on_sent(1, now_ns());
 }
 
-// countdownCancelAll with countdownTime=0 for every subscribed symbol, synchronously.
+// countdownCancelAll with countdownTime=0 for every symbol it covers, synchronously.
 void BinanceUsdmVenue::stop_countdown_blocking() {
-  if (!signer_.usable() || subscribed_.empty() || symbols_ == nullptr) return;
+  if (!signer_.usable() || countdown_ids_.empty() || symbols_ == nullptr) return;
   BlockingControl control(cfg_);
   static_cast<void>(control.per_target(
       "stopping countdownCancelAll",
-      std::span<const InstrumentId>(subscribed_),
+      std::span<const InstrumentId>(countdown_ids_),
       [&](InstrumentId id) { return symbols_->venue_symbol(id); },
       [&](InstrumentId id, BlockingRequest& q) {
         const std::string_view symbol = symbols_->venue_symbol(id);
@@ -2527,20 +2532,31 @@ void BinanceUsdmVenue::stop_countdown_blocking() {
       [](const HttpReply& reply, std::string&) { return reply.ok(); }));
 }
 
-// POST /fapi/v1/countdownCancelAll, one request per subscribed symbol: the countdown is per
-// symbol, and sending it again replaces the running one. The round counts only when every symbol
-// confirmed it (CountdownDriver): a symbol whose refresh fails keeps its old countdown, which
-// runs out. A request that does not go out is retried from the next housekeeping tick; if this
-// process is what broke, the countdown runs out and the venue cancels, which is the whole point.
+void BinanceUsdmVenue::cover_countdown(InstrumentId id) {
+  if (id.value >= countdown_on_.size()) return;
+  countdown_on_[id.value] = 1;
+  if (!dms_.enabled()) return;
+  countdown_ids_.push_back(id);
+  countdown_grew_ = true;
+}
+
+// POST /fapi/v1/countdownCancelAll, one request per symbol the session has orders on (a symbol
+// subscribed only for its book has nothing for the venue to cancel, and each request costs 10 of
+// the IP's weight): the countdown is per symbol, and sending it again replaces the running one. The
+// round counts only when every symbol confirmed it (CountdownDriver): a symbol whose refresh fails
+// keeps its old countdown, which runs out. A request that does not go out is retried from the next
+// housekeeping tick; if this process is what broke, the countdown runs out and the venue cancels,
+// which is the whole point.
 void BinanceUsdmVenue::send_countdown_cancel_all(std::int64_t countdown_ms) {
   // Banned: the refresh waits (a countdown left running then cancels at the venue, as it should).
-  if (rest_ == nullptr || !signer_.usable() || subscribed_.empty() || symbols_ == nullptr ||
+  if (rest_ == nullptr || !signer_.usable() || countdown_ids_.empty() || symbols_ == nullptr ||
       rest_banned())
     return;
+  countdown_grew_ = false;
   const std::uint32_t round =
-      dms_.begin_round(now_ns(), static_cast<std::uint32_t>(subscribed_.size()));
+      dms_.begin_round(now_ns(), static_cast<std::uint32_t>(countdown_ids_.size()));
   bool any = false;
-  for (InstrumentId id : subscribed_) {
+  for (InstrumentId id : countdown_ids_) {
     const std::string_view symbol = symbols_->venue_symbol(id);
     if (symbol.empty()) continue;
     RestRequest rr;
@@ -2706,6 +2722,8 @@ void BinanceUsdmVenue::on_timer(std::int64_t now) {
         send_countdown_cancel_all(dms_.window_ms());
         break;
       case CountdownDriver::Step::None:
+        // A symbol with its first order: armed now, not a refresh period later.
+        if (countdown_grew_ && !dms_.lapsed()) send_countdown_cancel_all(dms_.window_ms());
         break;
     }
     check_positions(now);
