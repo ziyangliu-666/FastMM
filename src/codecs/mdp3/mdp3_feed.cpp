@@ -215,7 +215,8 @@ void Mdp3Feed::emit_state(ConnState s,
   m->hdr.recv_ts = Timestamp{rx_ts};
   m->state = s;
   m->channel = 0;
-  std::memset(m->pad0_, 0, sizeof(m->pad0_));
+  m->link = 0;
+  m->flags = 0;
   m->reason_code = static_cast<std::int32_t>(reason);
   std::memset(m->pad_, 0, sizeof(m->pad_));
   sink.commit();
