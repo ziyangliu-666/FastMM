@@ -26,7 +26,8 @@ FIXED_SCALE = 1e-8
 """Scale of the raw int64 fixed-point columns (`price_raw`, `qty_raw`, `realized_raw`, ...)."""
 
 SCHEMA_VERSION: int = _core._store_schema_version
-"""Schema version this module reads (the one the engine writes); a newer store is refused."""
+"""Schema version this module reads (the one the engine writes). A newer store is read when what it
+added leaves the rest as it was (`schema_version.min_reader`), else refused."""
 
 _NS_COLUMNS = frozenset(
     {"ts_ns", "started_ns", "stopped_ns", "created_ns", "updated_ns", "last_ns", "placed_ns",
@@ -80,12 +81,17 @@ class Store:
         except sqlite3.DatabaseError as exc:
             self.close()
             raise ValueError(f"{self.path} is not a FastMM store") from exc
-        if version > SCHEMA_VERSION:
+        try:
+            (oldest,) = self._db.execute("SELECT min_reader FROM schema_version").fetchone()
+        except sqlite3.DatabaseError:  # written before the column
+            oldest = None
+        if (oldest or version) > SCHEMA_VERSION:
             self.close()
             raise ValueError(
                 f"{self.path} has schema version {version}; this fastmm reads {SCHEMA_VERSION}"
             )
-        self.schema_version = int(version)
+        # What a newer version added is not asked for.
+        self.schema_version = min(int(version), SCHEMA_VERSION)
 
     def __enter__(self) -> "Store":
         return self

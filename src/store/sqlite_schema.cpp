@@ -793,14 +793,24 @@ Result<void, std::string> exec(sqlite3* db, const char* sql) {
   return {};
 }
 
-Result<int, std::string> schema_version(sqlite3* db) {
+namespace {
+// The first row's integer; 0 when the table or column does not exist, is empty or NULL.
+int int_or_zero(sqlite3* db, const char* sql) {
   sqlite3_stmt* st = nullptr;
-  const char* sql = "SELECT version FROM schema_version";
-  if (sqlite3_prepare_v2(db, sql, -1, &st, nullptr) != SQLITE_OK) return 0;  // no such table
-  int v = 0;
-  if (sqlite3_step(st) == SQLITE_ROW) v = sqlite3_column_int(st, 0);
+  if (sqlite3_prepare_v2(db, sql, -1, &st, nullptr) != SQLITE_OK) return 0;
+  const int v = sqlite3_step(st) == SQLITE_ROW ? sqlite3_column_int(st, 0) : 0;
   sqlite3_finalize(st);
   return v;
+}
+}  // namespace
+
+Result<int, std::string> schema_version(sqlite3* db) {
+  return int_or_zero(db, "SELECT version FROM schema_version");
+}
+
+Result<int, std::string> min_reader_version(sqlite3* db) {
+  const int v = int_or_zero(db, "SELECT min_reader FROM schema_version");
+  return v != 0 ? Result<int, std::string>(v) : schema_version(db);
 }
 
 Result<std::string, std::string> backup_before_migrate(sqlite3* db, const std::string& path) {
@@ -832,7 +842,8 @@ Result<int, std::string> migrate(sqlite3* db, int target) {
                     "CREATE TABLE IF NOT EXISTS schema_version ("
                     "  version INTEGER NOT NULL,"
                     "  applied_ns INTEGER NOT NULL,"
-                    "  fastmm TEXT NOT NULL)");
+                    "  fastmm TEXT NOT NULL,"
+                    "  min_reader INTEGER)");
       !r) {
     return fail(r.error());
   }
@@ -843,6 +854,18 @@ Result<int, std::string> migrate(sqlite3* db, int target) {
                 ", this build knows " + std::to_string(newest) +
                 "): upgrade FastMM or point [storage] path at another file");
   }
+  if (*cur < target && sqlite3_table_column_metadata(db,
+                                                     nullptr,
+                                                     "schema_version",
+                                                     "min_reader",
+                                                     nullptr,
+                                                     nullptr,
+                                                     nullptr,
+                                                     nullptr,
+                                                     nullptr) != SQLITE_OK) {
+    if (auto r = exec(db, "ALTER TABLE schema_version ADD COLUMN min_reader INTEGER"); !r)
+      return fail(r.error());
+  }
   for (const Migration& m : steps) {
     if (m.version <= *cur || m.version > target) continue;
     if (auto r = exec(db, "BEGIN"); !r) return fail(r.error());
@@ -852,12 +875,14 @@ Result<int, std::string> migrate(sqlite3* db, int target) {
       return fail("schema migration to version " + std::to_string(m.version) +
                   " failed: " + r.error());
     }
-    char buf[192];
+    char buf[256];
     std::snprintf(buf,
                   sizeof buf,
-                  "DELETE FROM schema_version; INSERT INTO schema_version VALUES (%d, 0, '%s')",
+                  "DELETE FROM schema_version; INSERT INTO schema_version "
+                  "(version, applied_ns, fastmm, min_reader) VALUES (%d, 0, '%s', %d)",
                   m.version,
-                  FASTMM_VERSION_STRING);
+                  FASTMM_VERSION_STRING,
+                  m.min_reader != 0 ? m.min_reader : m.version);
     if (auto r = exec(db, buf); !r) {
       static_cast<void>(exec(db, "ROLLBACK"));
       return fail(r.error());

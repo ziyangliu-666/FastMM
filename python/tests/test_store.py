@@ -294,6 +294,15 @@ def test_a_store_at_the_engines_schema_version_opens(tmp_path):
     db.close()
     with pytest.raises(ValueError, match="schema version"):
         fastmm.open_store(path)
+    # A newer version that only added to this one says so, and is read as this one.
+    db = sqlite3.connect(path)
+    db.execute("ALTER TABLE schema_version ADD COLUMN min_reader INTEGER")
+    db.execute("UPDATE schema_version SET min_reader = ?", (version,))
+    db.commit()
+    db.close()
+    with fastmm.open_store(path) as store:
+        assert store.schema_version == version
+        assert store.fills().empty
 
 
 def test_pnl_counts_each_execution_once(tmp_path):

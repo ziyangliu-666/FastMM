@@ -102,11 +102,15 @@ class SqliteReader final : public Reader {
     auto v = sqlite::schema_version(db_);
     if (!v) return fail(v.error());
     if (*v == 0) return fail(path_ + " is not a FastMM store (no schema_version table)");
-    if (*v > kSqliteSchemaVersion) {
-      return fail(path_ + " has schema version " + std::to_string(*v) + "; this build knows " +
-                  std::to_string(kSqliteSchemaVersion));
+    auto oldest = sqlite::min_reader_version(db_);
+    if (!oldest) return fail(oldest.error());
+    if (*oldest > kSqliteSchemaVersion) {
+      return fail(path_ + " was written by a newer FastMM (schema version " + std::to_string(*v) +
+                  "); this build reads up to version " + std::to_string(kSqliteSchemaVersion) +
+                  ": use the fastmm-pnl of the build that writes the store");
     }
-    version_ = *v;
+    // What a newer version added is not asked for here (Migration::min_reader).
+    version_ = std::min(*v, kSqliteSchemaVersion);
     return {};
   }
 

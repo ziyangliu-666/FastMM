@@ -15,6 +15,9 @@ namespace fastmm::store::sqlite {
 struct Migration {
   int version;           // the version the database is at once `sql` has run
   std::string_view sql;  // one or more statements, run in one transaction
+  // The oldest version whose reader still reads the result: the previous step's when `sql` only
+  // adds tables, columns or indexes, which an older reader does not ask for. 0: `version` itself.
+  int min_reader = 0;
 };
 
 // Index 0 brings an empty database to version 1, index 1 to version 2, and so on.
@@ -30,6 +33,9 @@ struct Migration {
                                                                      const std::string& path);
 // The version recorded in schema_version, or 0 when the table does not exist.
 [[nodiscard]] Result<int, std::string> schema_version(sqlite3* db);
+// The oldest schema version whose readers read this store (Migration::min_reader); its own version
+// for a store written before that was recorded.
+[[nodiscard]] Result<int, std::string> min_reader_version(sqlite3* db);
 
 // Runs `sql` for its side effect.
 [[nodiscard]] Result<void, std::string> exec(sqlite3* db, const char* sql);

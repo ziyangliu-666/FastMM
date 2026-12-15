@@ -125,7 +125,7 @@ SQLite reuses the space of deleted rows for new ones but does not return it to t
 
 ## Schema
 
-The schema is version 16, in `src/store/sqlite_schema.cpp`. An older store is migrated in place when opened, after a copy to `<path>.v<version>.bak`. A store from a newer FastMM is refused with the version it holds. Version 16 only adds columns and a table: the migration rewrites no row, and the fills stored before it have NULL decision columns.
+The schema is version 16, in `src/store/sqlite_schema.cpp`. An older store is migrated in place when opened, after a copy to `<path>.v<version>.bak`. `fastmm-live` refuses a store from a newer FastMM with the version it holds. `fastmm-pnl` and `fastmm.open_store` read one as far as they know it when the newer versions only added tables or columns (`schema_version.min_reader` holds the oldest version that can read the store), and refuse it otherwise. Version 16 only adds columns and a table: the migration rewrites no row, and the fills stored before it have NULL decision columns.
 
 ### sessions
 

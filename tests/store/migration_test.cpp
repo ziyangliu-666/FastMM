@@ -216,6 +216,56 @@ TEST_CASE("store.migration: a store from a newer FastMM is refused") {
   CHECK(v.error().find("newer FastMM") != std::string::npos);
 }
 
+TEST_CASE("store.migration: a newer store is read when it only added to what this build reads") {
+  const std::string path = fresh("migrate_additive.db");
+  GenericSection s;
+  s.values["path"] = path;
+  BackendOptions o;
+  o.config = &s;
+  o.read_only = true;
+  const auto set = [&](int version, int min_reader) {
+    Db d(path);
+    const std::string sql = "UPDATE schema_version SET version = " + std::to_string(version) +
+                            ", min_reader = " + std::to_string(min_reader);
+    REQUIRE(sqlite::exec(d.db, sql.c_str()));
+  };
+  {
+    Db d(path);
+    REQUIRE(sqlite::migrate(d.db));
+    CHECK(*sqlite::min_reader_version(d.db) == kSqliteSchemaVersion);
+    REQUIRE(sqlite::exec(d.db, "ALTER TABLE fills ADD COLUMN of_a_later_version INTEGER"));
+  }
+  set(kSqliteSchemaVersion + 1, kSqliteSchemaVersion);
+  {
+    auto reader = make_sqlite_reader();
+    auto r = reader->open(o);
+    REQUIRE_MESSAGE(r, r.error());
+    CHECK(reader->sessions({}));
+    CHECK(reader->fills({}));
+    CHECK(reader->pnl({}));
+  }
+  // A step that changed what older readers read.
+  set(kSqliteSchemaVersion + 1, kSqliteSchemaVersion + 1);
+  auto r = make_sqlite_reader()->open(o);
+  REQUIRE_FALSE(r);
+  CHECK(r.error().find("newer FastMM (schema version " +
+                       std::to_string(kSqliteSchemaVersion + 1)) != std::string::npos);
+  // The writer does not add rows to a store it does not know, whatever its readers can do.
+  set(kSqliteSchemaVersion + 1, kSqliteSchemaVersion);
+  Db d(path);
+  CHECK_FALSE(sqlite::migrate(d.db));
+}
+
+TEST_CASE("store.migration: a store from before min_reader gains it at its next migration") {
+  const std::string path = fresh("migrate_min_reader.db");
+  Db d(path);
+  REQUIRE(sqlite::migrate(d.db, 1));
+  REQUIRE(sqlite::exec(d.db, "ALTER TABLE schema_version DROP COLUMN min_reader"));
+  CHECK(*sqlite::min_reader_version(d.db) == 1);
+  REQUIRE(sqlite::migrate(d.db));
+  CHECK(scalar(d.db, "SELECT min_reader FROM schema_version") == kSqliteSchemaVersion);
+}
+
 TEST_CASE("store.migration: the reader refuses a file that is not a store") {
   const std::string path = fresh("not_a_store.db");
   {
