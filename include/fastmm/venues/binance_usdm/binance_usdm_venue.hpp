@@ -171,6 +171,9 @@ struct BinanceUsdmVenueConfig {
   std::uint32_t dead_ms = 10'000;
   std::uint64_t max_lifetime_ms = 23ULL * 3600 * 1000;  // connections are cut at 24 h
   std::int64_t position_settle_ms = 1000;
+  // A symbol whose order the venue refused as reduce-only is reported so for this long, then the
+  // next opening order tries again: the shortest lock of the quantitative rules.
+  std::int64_t reduce_only_hold_ns = 300'000'000'000;
   double rate_threshold = 0.9;
   // The share of the order-count limits (10 s, 1 d) the limiter fills (order_rate_threshold).
   double order_rate_threshold = 0.9;
@@ -356,6 +359,12 @@ class BinanceUsdmVenue final : public Venue, private ReconcileHooks {
   void ban_rest(std::string_view msg, std::int64_t retry_after_ms);
   bool rest_limited(const net::HttpResponse& r);
   void end_ban();
+  // The venue refused an order because it takes only reduce-only ones (-4400 and the like): the
+  // instrument is reported TradingStatus::ReduceOnly for cfg_.reduce_only_hold_ns, so the engine
+  // sends it no opening order meanwhile.
+  void hold_reduce_only(InstrumentId id, int code, std::string_view msg);
+  void end_reduce_only(std::int64_t now);
+  void emit_status(InstrumentId id, TradingStatus status);
   // An IP ban (ban_rest) is on: no REST request goes out.
   [[nodiscard]] bool rest_banned() const noexcept { return rate_.banned(now_ns()); }
   // Arms or refreshes countdownCancelAll on every symbol the session has orders on
@@ -488,6 +497,9 @@ class BinanceUsdmVenue final : public Venue, private ReconcileHooks {
   FixedArray<std::uint8_t> countdown_on_{max_instruments()};
   std::vector<InstrumentId> countdown_ids_;
   bool countdown_grew_ = false;
+  // When each instrument's reduce-only hold ends (0: none), and how many are held.
+  FixedArray<std::int64_t> reduce_only_until_ns_{max_instruments()};
+  std::uint32_t reduce_only_held_ = 0;
   FixedArray<PositionCheck> positions_{max_instruments()};
   // The snapshot's two REST replies, collected before anything is emitted.
   int snapshot_replies_ = 0;

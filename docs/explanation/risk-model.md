@@ -30,7 +30,7 @@ The first failing check decides the reason.
 | 10 | `FatFinger` | a limit price is further from the last trade than the band | `fat_finger_bps` |
 | 11 | `MaxOrderQty` | the quantity exceeds the limit | `max_order_qty` |
 | 12 | `MaxOrderNotional` | the order value exceeds the limit | `max_order_notional` |
-| 13 | `ReduceOnly` | [reduce-only mode](../how-to/operations/operate-a-running-session.md#reduce-only-mode) holds the instrument and the order, with the open orders on its side, would leave the position no nearer zero; a `flatten`'s order passes | `fastmm-ctl reduce-only`, `reduce_only` |
+| 13 | `ReduceOnly` | [reduce-only mode](../how-to/operations/operate-a-running-session.md#reduce-only-mode) or [the venue](../reference/venues/trading-rules.md#while-the-session-runs) holds the instrument and the order, with the open orders on its side, would leave the position no nearer zero; a `flatten`'s order passes | `fastmm-ctl reduce-only`, `reduce_only` |
 | 14 | `MaxPosition` | position plus same-side open orders plus this order would exceed the limit in absolute value and increase exposure | `max_position` |
 | 15 | `FxRateUnknown` | the order opens exposure in a settlement currency whose rate is unknown or stale, while a limit reads the totals | `[accounting]` |
 | 16 | `MaxGrossNotional` | the portfolio's summed \|position\| at the last marks plus what this order opens would pass the cap | `max_gross_notional` |

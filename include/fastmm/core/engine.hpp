@@ -306,7 +306,7 @@ class Engine {
     if (cfg.max_param_age.ns > 0) permits_.set(PermitHolder::Params, Permit::Pull);
     for (const Instrument& inst : instruments_) {
       permits_.place(inst.id, inst.venue);
-      if (!inst.trading()) permits_.set(PermitHolder::Status, Permit::Pull, inst.id);
+      hold_status(inst);
     }
     cluster_.configure(cfg_.fill_cluster);
     hazard_.configure(cfg_.hazard, inst_cap_);
@@ -2443,7 +2443,9 @@ class Engine {
   // requote that moves one puts it on the new grid: one within min_requote_ticks of its new price
   // stays. An instrument that stops trading is sent nothing more, not even a cancel
   // (submit_new, submit_cancel, submit_replace); one that trades again has its venue reconcile
-  // first, since the venue may have ended its orders meanwhile.
+  // first, since the venue may have ended its orders meanwhile. One the venue holds reduce-only
+  // keeps its reducing orders: the adding ones are cancelled and refused, as under any ReduceOnly
+  // permit, and what is sent is marked reduce-only (submit_new).
   FASTMM_NOINLINE void on_instrument_rules(const InstrumentRulesMsg& m) noexcept {
     const InstrumentId id = m.hdr.instrument;
     if (FASTMM_UNLIKELY(!instruments_.contains(id))) return;
@@ -2461,7 +2463,7 @@ class Engine {
       inst.max_notional = m.max_notional;
     const bool was_trading = !not_trading(id);
     if ((c & InstrumentRulesMsg::kStatus) != 0) inst.status = m.status;
-    permits_.set(PermitHolder::Status, inst.trading() ? Permit::Quote : Permit::Pull, id);
+    if (hold_status(inst)) cancel_adding(id);
     ++stats_.rules_changes;
     FASTMM_LOG_WARN("{}: the venue's rules changed: tick {} lot {} min_qty {} min_notional {} {}",
                     inst.symbol.view(),
@@ -2605,7 +2607,7 @@ class Engine {
     if (claim) tier = Tier::Watched;
     tier_[i] = tier;
     permits_.place(id, inst.venue);
-    permits_.set(PermitHolder::Status, inst.trading() ? Permit::Quote : Permit::Pull, id);
+    hold_status(inst);
     permits_.set(PermitHolder::Tier, tier == Tier::Quoted ? Permit::Quote : Permit::Pull, id);
     if (tier != Tier::Quoted) arm_md_timer();
     if (!cfg_.fees.has_override(id)) {
@@ -3085,6 +3087,7 @@ class Engine {
         return QuoteBlock::Strategy;
       case PermitHolder::ReduceOnly:
       case PermitHolder::WindowReduce:
+      case PermitHolder::StatusReduce:
       case PermitHolder::Retire:
         break;  // ReduceOnly holders, never a blocker
     }
@@ -5778,6 +5781,8 @@ class Engine {
     NewOrderRequest r = req;
     r.venue = account;
     r.account = account;
+    // The venue takes nothing else: a reducing order without the mark is refused too.
+    if (FASTMM_UNLIKELY(inst.status == TradingStatus::ReduceOnly)) r.reduce_only = true;
     auto h = oms_.submit(r, id, now, &quote_ctx_[track_index(req.instrument, req.side)]);
     if (FASTMM_UNLIKELY(!h)) return fail(h.error());
     const std::uint8_t arm = ab_arm_[req.instrument.value];  // submit checked the id
@@ -5797,7 +5802,7 @@ class Engine {
     m.side = req.side;
     m.type = req.post_only && req.type == OrderType::Limit ? OrderType::PostOnly : req.type;
     m.tif = req.tif;
-    m.reduce_only = req.reduce_only ? 1 : 0;
+    m.reduce_only = r.reduce_only ? 1 : 0;
     m.arm = arm;
     own_outbound(m.hdr);
     queue_out(m.hdr);
@@ -7946,6 +7951,14 @@ class Engine {
       PermitTable::bit(PermitHolder::Status) | PermitTable::bit(PermitHolder::Tier);
   [[nodiscard]] bool closed(InstrumentId id) const noexcept {
     return permits_.held_own(id, kClosedHolders) != 0;
+  }
+  // The permits the instrument's trading status holds. True when a reduce-only hold began.
+  bool hold_status(const Instrument& inst) noexcept {
+    permits_.set(PermitHolder::Status, inst.trading() ? Permit::Quote : Permit::Pull, inst.id);
+    const bool reduce = inst.status == TradingStatus::ReduceOnly;
+    return permits_.set(
+               PermitHolder::StatusReduce, reduce ? Permit::ReduceOnly : Permit::Quote, inst.id) &&
+           reduce;
   }
   [[nodiscard]] bool not_trading(InstrumentId id) const noexcept {
     return permits_.held_own(id, PermitTable::bit(PermitHolder::Status)) != 0;

@@ -39,7 +39,7 @@ EVENT_TYPES = [
     "EngineTime", "ParamUpdate", "Funding", "Balance", "PerpState", "StrategyState", "AccountFlow",
     "OwnLevels", "InstrumentRules", "InstrumentList", "Input", "Output",
 ]
-TRADING_STATUS = {0: "trading", 1: "halted", 2: "closed"}
+TRADING_STATUS = {0: "trading", 1: "halted", 2: "closed", 3: "reduce_only"}
 PARAM_TYPES = {0: "int", 1: "double", 2: "bool", 3: "decimal", 4: "bps", 5: "ms"}
 ENGINE_TIME_KINDS = {0: "sync", 1: "start", 2: "finish"}
 SIDES = {0: "Buy", 1: "Sell"}

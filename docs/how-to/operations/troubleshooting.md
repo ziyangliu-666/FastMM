@@ -96,6 +96,7 @@ Messages are quoted as the code writes them: `<...>` stands for a value, and `<v
 | `<venue>: HTTP 403 IP ban: no REST request for 600 s, until it ends` (Bybit) | Bybit's per-IP limit; orders on the trade connection go on, and cancels and queries over REST wait for the ban's end | Reduce the request rate |
 | `<venue>: HTTP 418 IP ban: no REST request for <n> s, until it ends (<msg>)` (Binance) | Binance banned the IP after ignored 429 responses; the venue's kill switch trips (`VenueHardStop`) and no REST request goes out until the ban's end; then the user stream, the reconciliation and the cancels resume | Lower the request rate; every process on the host shares the IP's limit |
 | `<venue>: this IP is refused (<code> <msg>): no REST query for 600 s` (OKX, Gemini) | The venue does not serve this address; the venue's kill switch trips (`VenueHardStop`) and the queries try again every 10 minutes | Run from an address the venue and the key allow |
+| `<venue>: <symbol> takes only reduce-only orders (-4400 <msg>): no opening order for 300 s` (Binance USDⓈ-M) | The symbol or the account broke Binance's quantitative rules | Fewer orders per fill, or fewer symbols ([Quantitative rules](../../reference/venues/binance-usdm.md#quantitative-rules)) |
 
 ## Orders and reconciliation
 
@@ -132,6 +133,7 @@ The limit behind each reason in a `risk reject` line; the full list is in [Rejec
 | `SelfTradePrevention` | `stp` |
 | `InvalidTick`, `InvalidLot`, `BelowMinNotional` | the instrument's tick, lot and minimums |
 | `InstrumentDisabled` | `enabled = false`, or not trading at the venue |
+| `ReduceOnly` | `fastmm-ctl reduce-only`, `[risk] reduce_only`, a window, or the venue takes only reducing orders |
 | `FxRateUnknown` | the `[accounting]` rate of the settlement currency is unknown or stale |
 | `MaxUnderlyingNet` | `[risk.underlying.<BASE>] max_net` |
 | `UnderlyingMarkUnknown` | an inverse contract of the underlying has no current mark |

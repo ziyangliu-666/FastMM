@@ -27,6 +27,8 @@ An instrument whose venue status is not trading at start-up is kept in the table
 | `binance` | `GET /api/v3/exchangeInfo` for the session's symbols (weight 20) | `rules_refresh_s`: every 60 s by default, counted from the start-up read, at least 10, 0 for none |
 | the others | no | |
 
+`binance_usdm` reports one status change without a read: a symbol the venue holds reduce-only ([Quantitative rules](binance-usdm.md#quantitative-rules)).
+
 A connector that reads them again also reads them after the venue refused an order or a cancel for a rule or for the symbol's status, at most once every 5 s: on Binance, `-1013 Filter failure` (`LOT_SIZE`, `PRICE_FILTER`, `NOTIONAL`), `-1111` and `Market is closed`.
 
 A read that finds a field or the status changed sends the engine an `InstrumentRules` event naming the fields that changed:
@@ -35,6 +37,8 @@ A read that finds a field or the status changed sends the engine an `InstrumentR
 |---|---|
 | tick, lot step, quantity or notional limit | the instrument takes the new value; every later rounding, risk check and `ctx.instrument(id)` reads it |
 | trading to halted or closed | nothing more is sent for the instrument, not a new order, a replace or a cancel; working orders stay as the engine knows them; `fastmm-top` shows `not_trading` |
+| trading to reduce-only | working orders that add to the position are cancelled and new ones refused with `ReduceOnly`; orders that reduce it go out marked reduce-only; `ctx.reduce_only(id)` is true |
+| reduce-only to trading | both sides quote again |
 | halted or closed to trading | the venue reconciles the account's orders first (the venue may have ended them), then quoting resumes |
 
 While an instrument does not trade, the connector's kill-switch cancel-all skips it: the venue refuses the request.

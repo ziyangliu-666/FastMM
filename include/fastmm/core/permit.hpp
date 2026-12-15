@@ -52,9 +52,10 @@ enum class PermitHolder : std::uint8_t {
   ReduceOnly,    // ReduceOnly: fastmm-ctl reduce-only, [risk] reduce_only
   WindowReduce,  // ReduceOnly: an open [[windows]] window with action = "reduce_only"
   Retire,        // ReduceOnly: the instrument is being retired (ctx.retire, an expiry)
+  StatusReduce,  // ReduceOnly: the venue takes only reducing orders (TradingStatus::ReduceOnly)
   Strategy,      // any: the strategy's own (ctx.set_permit)
 };
-inline constexpr std::size_t kPermitHolders = 14;
+inline constexpr std::size_t kPermitHolders = 15;
 static_assert(static_cast<std::size_t>(PermitHolder::Strategy) + 1 == kPermitHolders);
 
 [[nodiscard]] constexpr std::string_view to_string(PermitHolder h) noexcept {
@@ -85,6 +86,8 @@ static_assert(static_cast<std::size_t>(PermitHolder::Strategy) + 1 == kPermitHol
       return "window_reduce_only";
     case PermitHolder::Retire:
       return "retire";
+    case PermitHolder::StatusReduce:
+      return "status_reduce_only";
     case PermitHolder::Strategy:
       return "strategy";
   }

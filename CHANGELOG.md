@@ -18,6 +18,8 @@ All notable changes are recorded here (Keep a Changelog format).
 - core: an instrument the venue does not trade is sent nothing, cancels included, until it trades.
 - core: an instrument that trades again has its venue reconcile before quoting resumes.
 - core: `on_instrument_rules(ctx, id, m)` runs after a rules change; Python gets `inst.trading`.
+- core: `TradingStatus::ReduceOnly`: an instrument whose venue takes only reducing orders is sent no others.
+- venues: a Binance USD-M symbol refused with -4400 is reduce-only for 5 minutes, not `InstrumentDisabled` and quoted on.
 - venues: `Venue::refresh_rules()` reads the trading rules again while the session runs.
 - venues: Binance Spot reads `exchangeInfo` every `rules_refresh_s` (60 s) and after a filter refusal.
 - venues: a Binance Spot rules read refused with `-1121` finds the delisted symbol one by one and closes it.

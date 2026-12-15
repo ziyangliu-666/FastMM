@@ -444,12 +444,13 @@ enum class EventType : std::uint8_t {
   return "?";
 }
 
-// Whether a venue takes orders on an instrument (Instrument::status, InstrumentRulesMsg). Anything
-// but Trading: the engine sends the instrument nothing, not even a cancel, until it trades again.
+// Whether a venue takes orders on an instrument (Instrument::status, InstrumentRulesMsg). Halted
+// and Closed: the engine sends the instrument nothing, not even a cancel, until it trades again.
 enum class TradingStatus : std::uint8_t {
   Trading = 0,
-  Halted = 1,  // a break, a halt, an auction, before or after the session
-  Closed = 2,  // the venue lists it no longer, or has closed it for the day
+  Halted = 1,      // a break, a halt, an auction, before or after the session
+  Closed = 2,      // the venue lists it no longer, or has closed it for the day
+  ReduceOnly = 3,  // it takes cancels and orders that reduce the position, no others
 };
 [[nodiscard]] constexpr std::string_view to_string(TradingStatus s) noexcept {
   switch (s) {
@@ -459,6 +460,8 @@ enum class TradingStatus : std::uint8_t {
       return "halted";
     case TradingStatus::Closed:
       return "closed";
+    case TradingStatus::ReduceOnly:
+      return "reduce_only";
   }
   return "?";
 }

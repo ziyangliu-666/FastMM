@@ -106,13 +106,16 @@ namespace fastmm::venues::binance_usdm {
     case -4060:  // INVALID_POSITION_SIDE
     case -4061:  // POSITION_SIDE_NOT_MATCH: the account is in hedge mode
       return {RejectReason::VenueReject, VenueAction::Fatal, true};
+    // The venue takes only reduce-only orders, on the symbol or from the account: the connector
+    // reports the symbol TradingStatus::ReduceOnly (hold_reduce_only).
     case -4087:  // REDUCE_ONLY_ORDER_PERMISSION
-    case -4088:  // NO_PLACE_ORDER_PERMISSION
     case -4105:  // SYMBOL_REDUCE_ONLY
-    case -4106:  // SYMBOL_REDUCE_ONLY_BUY
-    case -4107:  // SYMBOL_REDUCE_ONLY_SELL
     case -4189:  // ACCOUNT_REDUCE_ONLY
     case -4400:  // TRADING_QUANTITATIVE_RULE
+      return {RejectReason::ReduceOnly, VenueAction::None, true};
+    case -4088:  // NO_PLACE_ORDER_PERMISSION
+    case -4106:  // SYMBOL_REDUCE_ONLY_BUY
+    case -4107:  // SYMBOL_REDUCE_ONLY_SELL
     case -4401:  // LARGE_POSITION_SYM_RULE
       return {RejectReason::InstrumentDisabled, VenueAction::None, true};
     case -4116:  // DUPLICATED_CLIENT_ORDER_ID

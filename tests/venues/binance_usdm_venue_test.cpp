@@ -163,6 +163,8 @@ struct Harness {
     const std::lock_guard<std::mutex> lock(trades_mu);
     income = std::move(body);
   }
+  std::atomic<bool> reduce_only_lock{false};  // order.place without reduceOnly answers -4400
+  std::atomic<int> opening_refused{0};
   std::atomic<bool> multi_assets{false};   // GET /fapi/v1/multiAssetsMargin
   std::atomic<bool> account_fails{false};  // GET /fapi/v3/account answers 500
   std::atomic<int> account_requests{0};
@@ -383,7 +385,7 @@ struct Harness {
           R"({"stream":"btcusdt@aggTrade","data":{"e":"aggTrade","E":1789469122045,"a":309896910,"s":"BTCUSDT","p":"70000.10","q":"0.010","nq":"0.010","f":1,"l":2,"T":1789469121938,"m":true,"st":1}})");
       if (mark_price.load()) s.send_text(fastmm::test::fixture("binance_usdm/mark_price.json"));
     });
-    srv.on_ws_text("/ws-fapi/v1", [](net::WsSession& s, std::string_view t) {
+    srv.on_ws_text("/ws-fapi/v1", [this](net::WsSession& s, std::string_view t) {
       const std::string method = json_str(t, "method");
       const std::string id = json_str(t, "id");
       if (method == "session.logon") {
@@ -400,6 +402,12 @@ struct Harness {
               R"({"id":")" + id +
               R"(","status":400,"error":{"code":-1022,"msg":"Signature for this request is not valid."}})");
         }
+      } else if (method == "order.place" && reduce_only_lock.load() &&
+                 t.find("\"reduceOnly\"") == std::string_view::npos) {
+        ++opening_refused;
+        s.send_text(
+            R"({"id":")" + id +
+            R"(","status":400,"error":{"code":-4400,"msg":"Futures Trading Quantitative Rules violated, only reduceOnly order is allowed, please try again later."}})");
       } else if (method == "order.place") {
         s.send_text(ws_result(
             id,
@@ -1004,12 +1012,14 @@ struct DmsFixture {
   explicit DmsFixture(std::int64_t window_ms,
                       const std::function<void(BinanceUsdmVenue&)>& before_connect = {},
                       bool with_eth = false,
-                      bool order_limits = true)
+                      bool order_limits = true,
+                      std::int64_t reduce_only_hold_ns = 0)
       : h(false, order_limits) {
     REQUIRE(instruments.add(make_instrument("BTCUSDT", 0, "BTC", "USDT")));
     if (with_eth) REQUIRE(instruments.add(make_instrument("ETHUSDT", 0, "ETH", "USDT")));
     BinanceUsdmVenueConfig cfg = h.config(false);
     cfg.dead_mans_switch_ms = window_ms;
+    if (reduce_only_hold_ns > 0) cfg.reduce_only_hold_ns = reduce_only_hold_ns;
     venue = std::make_unique<BinanceUsdmVenue>(VenueId{0}, std::move(cfg));
     REQUIRE(venue->load_reference_data(instruments));
     REQUIRE(symbols.build(instruments));
@@ -1936,6 +1946,57 @@ std::size_t frames_with(DmsFixture& f, std::string_view method) {
 }
 
 }  // namespace
+
+TEST_CASE("binance_usdm.venue: a quantitative-rule lock reports the symbol reduce-only") {
+  // -4400 read as a delisted symbol, and the quotes were sent into the lock until it ended.
+  DmsFixture f(0, {}, false, true, 1'500'000'000);
+  REQUIRE(f.pump([&] { return live_states(f.oc) >= 2 && reconcile_ends(f.oc) == 1; }));
+  const auto statuses = [&] {
+    std::vector<TradingStatus> out;
+    for (const auto& m : f.oc.all) {
+      if (RecordingSink::type_of(m) != EventType::InstrumentRules) continue;
+      const auto& r = RecordingSink::as<InstrumentRulesMsg>(m);
+      CHECK(r.changed == InstrumentRulesMsg::kStatus);
+      CHECK(r.hdr.instrument == InstrumentId{0});
+      out.push_back(r.status);
+    }
+    return out;
+  };
+  f.h.reduce_only_lock.store(true);
+  // Two on their way when the lock is said: one report.
+  for (const char* id : {"fm000100000001", "fm000100000002"}) {
+    const OutNewOrderMsg n = new_order(cid(id));
+    REQUIRE(f.outbound.try_push(&n, n.hdr.len));
+  }
+  f.venue->on_wake();
+  REQUIRE(f.pump([&] { return f.oc.count(EventType::OrderReject) == 2; }));
+  CHECK(f.h.opening_refused.load() == 2);
+  CHECK(statuses() == std::vector<TradingStatus>{TradingStatus::ReduceOnly});
+  std::size_t rules_at = SIZE_MAX;
+  std::size_t reject_at = SIZE_MAX;
+  for (std::size_t i = f.oc.all.size(); i-- > 0;) {
+    if (RecordingSink::type_of(f.oc.all[i]) == EventType::InstrumentRules) rules_at = i;
+    if (RecordingSink::type_of(f.oc.all[i]) == EventType::OrderReject) reject_at = i;
+  }
+  CHECK(rules_at < reject_at);  // the engine holds the symbol before it hears the refusal
+  CHECK(RecordingSink::as<OrderRejectMsg>(f.oc.all[reject_at]).reason == RejectReason::ReduceOnly);
+
+  // An order that reduces goes through the lock.
+  OutNewOrderMsg reduce = new_order(cid("fm000100000003"));
+  reduce.reduce_only = 1;
+  REQUIRE(f.outbound.try_push(&reduce, reduce.hdr.len));
+  f.venue->on_wake();
+  REQUIRE(f.pump([&] { return f.oc.count(EventType::OrderAck) == 1; }));
+
+  // The hold ends by itself; a lock still on is said again by the next refusal.
+  REQUIRE(f.pump([&] { return statuses().size() == 2; }));
+  CHECK(statuses().back() == TradingStatus::Trading);
+  const OutNewOrderMsg again = new_order(cid("fm000100000004"));
+  REQUIRE(f.outbound.try_push(&again, again.hdr.len));
+  f.venue->on_wake();
+  REQUIRE(f.pump([&] { return statuses().size() == 3; }));
+  CHECK(statuses().back() == TradingStatus::ReduceOnly);
+}
 
 TEST_CASE("binance_usdm.venue: shadows of several engines' orders are swept in send order") {
   // Behind fastmm-gateway two engines send orders through one connector, their ids interleaved and

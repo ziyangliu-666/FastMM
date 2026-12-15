@@ -184,6 +184,29 @@ Limits come from `exchangeInfo.rateLimits`, the WS API `rateLimits`, and the hea
 
 The `userTrades` and `income` queries, order lookups and the start's `symbolConfig` queries wait while the bulk share is spent or the venue asked for a pause. A 429 waits `Retry-After`, longer for a second 429 within a minute; a 418 pauses REST until the ban ends. Windows, pacing and refusal counts work as on [Binance Spot](binance-spot.md#rate-limits).
 
+## Quantitative rules
+
+Binance limits an account that places many orders and fills few. It checks each symbol every 10 minutes ([rules](https://www.binance.com/en/support/faq/4f462ebe6ff445d4a170be7d9e897272)):
+
+| Ratio | Counted from | Limited at |
+|---|---|---|
+| unfilled quantity (UFR) | 10,000 orders | 0.99 |
+| GTC, GTX, GTD and RPI orders cancelled within 5 s (ICR) | 5,000 orders | 0.99 |
+| expired IOC and FOK orders (IFER) | 5,000 orders | 0.99 |
+| orders under 50 USD (DR) | 10,000 orders | 0.9 |
+
+For Regular to VIP 3 accounts the order counts are divided by 1.2^(N − 1), where N is the number of symbols with open orders: with 20 symbols, UFR applies from 313 orders on a symbol in 10 minutes.
+
+| Limit | Length |
+|---|---|
+| one symbol | 5 minutes |
+| a symbol limited 10 times in 24 hours | 2 hours |
+| 10 symbols limited at once: the whole account | 2 hours |
+
+While it lasts Binance refuses every order that is not reduce-only with -4400. On the first refusal the connector logs `<symbol> takes only reduce-only orders` and reports the symbol [reduce-only](trading-rules.md#while-the-session-runs) for 5 minutes: the engine cancels its adding orders there and sends only reducing ones, and `fastmm-top` counts it in `REDUCE-ONLY (<n> instruments)`. Then the next opening order tries again, so a 2-hour limit costs one refused order per symbol every 5 minutes. -4087, -4105 and -4189 are handled the same way. In an [account pool](connector-behaviour.md#account-pools) one account's limit holds the symbol for all of them.
+
+`GET /fapi/v1/apiTradingStatus` shows each ratio, whether it is locked and `plannedRecoverTime`; the connector does not read it. To stay under the rules, quote fewer symbols per account, or raise `[engine] min_requote_ticks` and `min_requote_interval_ms`.
+
 ## Errors
 
 | Code | Action |
@@ -191,6 +214,7 @@ The `userTrades` and `income` queries, order lookups and the start's `symbolConf
 | -5022 | post-only reject |
 | -2018, -2019, -2027 | insufficient balance or margin |
 | -2022, -4118 | reduce-only reject |
+| -4400, -4087, -4105, -4189 | hold the symbol reduce-only for 5 minutes ([Quantitative rules](#quantitative-rules)) |
 | -4164 | minimum notional |
 | -4014, -4023 | tick, lot |
 | -1003, -1015, HTTP 429 | cool down |

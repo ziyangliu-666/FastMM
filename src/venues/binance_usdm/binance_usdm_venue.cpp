@@ -8,6 +8,7 @@
 #include "fastmm/venues/blocking_http.hpp"
 #include "fastmm/venues/connector_common.hpp"
 #include "fastmm/venues/decimal.hpp"
+#include "fastmm/venues/instrument_rules.hpp"
 #include "fastmm/venues/md_copy.hpp"
 #include "fastmm/venues/order_events.hpp"
 #include "fastmm/venues/padded_json.hpp"
@@ -1428,6 +1429,7 @@ void BinanceUsdmVenue::handle_order_response(RequestKind kind,
       }
       {
         const ErrorMapping m = map_error(r.code, r.msg);
+        if (m.reason == RejectReason::ReduceOnly) hold_reduce_only(inst, r.code, r.msg);
         emit_order_reject(*order_sink_, id_, inst, id, m.reason, r.code, r.msg);
         ++stats_.order_events;
         forget_order(id);
@@ -1453,6 +1455,7 @@ void BinanceUsdmVenue::handle_order_response(RequestKind kind,
       const ClientOrderId orig = shadow != nullptr ? shadow->replaces : ClientOrderId{};
       if (r.is_error) {
         const ErrorMapping m = map_error(r.code, r.msg);
+        if (m.reason == RejectReason::ReduceOnly) hold_reduce_only(inst, r.code, r.msg);
         emit_order_reject(*order_sink_, id_, inst, id, m.reason, r.code, r.msg);
         ++stats_.order_events;
         shadows_.erase(id);
@@ -1838,6 +1841,41 @@ void BinanceUsdmVenue::apply_action(VenueAction action,
       trip_venue_kill(KillReason::VenueFatal);
       break;
   }
+}
+
+// Said before the refusal itself, so the engine does not answer that with another opening order. A
+// refusal of an order already on its way changes nothing: the hold ends when the first one said.
+void BinanceUsdmVenue::hold_reduce_only(InstrumentId id, int code, std::string_view msg) {
+  if (!instruments_->contains(id) || reduce_only_until_ns_[id.value] != 0) return;
+  reduce_only_until_ns_[id.value] = now_ns() + cfg_.reduce_only_hold_ns;
+  ++reduce_only_held_;
+  FASTMM_LOG_WARN("{}: {} takes only reduce-only orders ({} {}): no opening order for {} s",
+                  cfg_.name,
+                  instruments_->get(id).symbol.view(),
+                  code,
+                  msg,
+                  cfg_.reduce_only_hold_ns / kSecNs);
+  emit_status(id, TradingStatus::ReduceOnly);
+}
+
+void BinanceUsdmVenue::end_reduce_only(std::int64_t now) {
+  if (reduce_only_held_ == 0) return;
+  for (std::uint32_t i = 0; i < reduce_only_until_ns_.size(); ++i) {
+    if (reduce_only_until_ns_[i] == 0 || now < reduce_only_until_ns_[i]) continue;
+    reduce_only_until_ns_[i] = 0;
+    --reduce_only_held_;
+    emit_status(InstrumentId{i}, TradingStatus::Trading);
+  }
+}
+
+void BinanceUsdmVenue::emit_status(InstrumentId id, TradingStatus status) {
+  if (!instruments_->contains(id)) return;
+  VenueRules rules = rules_of(instruments_->get(id));
+  rules.status = status;
+  InstrumentRulesMsg m;
+  fill_rules_msg(m, id_, id, rules, InstrumentRulesMsg::kStatus, InstrumentRulesMsg::kRefusal);
+  m.hdr.recv_ts = wall_now();
+  static_cast<void>(order_sink_->push(m.hdr));  // the order sink spins rather than drop
 }
 
 // HTTP 418, or -1003 naming a ban: the IP is banned until the time the message names (or
@@ -2696,6 +2734,7 @@ void BinanceUsdmVenue::on_timer(std::int64_t now) {
         break;
     }
     check_positions(now);
+    end_reduce_only(now);
   }
   if (clock_resync_wanted_ || now - clock_sync_ns_ >= kClockResyncNs) request_server_time();
   shadow_overflow_.check(cfg_.name, shadows_.size(), decltype(shadows_)::kMaxSize);

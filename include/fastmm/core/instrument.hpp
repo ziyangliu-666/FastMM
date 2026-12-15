@@ -69,7 +69,10 @@ struct alignas(kCacheLine) Instrument {
   [[nodiscard]] constexpr bool enabled() const noexcept { return (flags & kEnabled) != 0; }
   [[nodiscard]] constexpr bool inverse() const noexcept { return (flags & kInverse) != 0; }
   [[nodiscard]] constexpr bool coin_quoted() const noexcept { return (flags & kCoinQuoted) != 0; }
-  [[nodiscard]] constexpr bool trading() const noexcept { return status == TradingStatus::Trading; }
+  // The venue takes cancels and orders on it, if only reducing ones.
+  [[nodiscard]] constexpr bool trading() const noexcept {
+    return status == TradingStatus::Trading || status == TradingStatus::ReduceOnly;
+  }
 
   // Passive rounding: bids down, asks up.
   [[nodiscard]] constexpr Price round_price(Price p, Side side) const noexcept {

@@ -240,6 +240,45 @@ TEST_CASE("core.engine: a halted instrument is sent nothing, and trading again r
   CHECK(f.transport.reconciles() == 1);
 }
 
+TEST_CASE("core.engine: an instrument the venue holds reduce-only is sent only reducing orders") {
+  Fixture f;
+  // Long 0.002, and a quote on each side.
+  PositionUpdateMsg p{};
+  init_header(p, EventType::PositionUpdate, kBtc, kVenue);
+  p.qty = qt("0.002");
+  p.avg_px = px("100.00");
+  p.hdr.recv_ts = f.clock.now();
+  REQUIRE(f.feed.push(p.hdr));
+  f.drain();
+  REQUIRE(f.engine->set_quotes(kBtc, quotes("0.001")));
+  f.ack_all();
+  REQUIRE(f.transport.count(EventType::OutNewOrder) == 2);
+
+  f.rules(InstrumentRulesMsg::kStatus, "0.001", TradingStatus::ReduceOnly);
+  CHECK(f.strategy.status_seen == TradingStatus::ReduceOnly);
+  CHECK(f.engine->instrument(kBtc).trading());
+  CHECK(f.engine->context().reduce_only(kBtc));
+  CHECK(f.engine->quoting_enabled(kBtc));               // the reducing side
+  CHECK(f.transport.count(EventType::OutCancel) == 1);  // the bid; the ask reduces and stays
+
+  CHECK(f.engine->context().send(f.buy("0.001")).error() == RejectReason::ReduceOnly);
+  NewOrderRequest sell = f.buy("0.001");
+  sell.side = Side::Sell;
+  sell.price = px("100.50");
+  REQUIRE(f.engine->context().send(sell));
+  // Marked, though the strategy did not: the venue refuses an unmarked one, reducing or not.
+  const std::size_t last = f.transport.out.size() - 1;
+  REQUIRE(f.transport.header(last).type == EventType::OutNewOrder);
+  CHECK(f.transport.at<OutNewOrderMsg>(last).reduce_only == 1);
+
+  // Trading again: the venue ended no order, so nothing is reconciled.
+  f.rules(InstrumentRulesMsg::kStatus, "0.001", TradingStatus::Trading);
+  CHECK_FALSE(f.engine->context().reduce_only(kBtc));
+  CHECK(f.transport.reconciles() == 0);
+  REQUIRE(f.engine->context().send(f.buy("0.001")));
+  CHECK(f.transport.at<OutNewOrderMsg>(f.transport.out.size() - 1).reduce_only == 0);
+}
+
 TEST_CASE("core.engine: an instrument the venue does not trade at start is held from the start") {
   Fixture f(TradingStatus::Halted);
   CHECK_FALSE(f.engine->quoting_enabled(kBtc));

@@ -160,7 +160,7 @@ A retire ends once the instrument has no order open and no position left to trad
 
 The strategy's own `admit` does not call `on_instrument`; an operator's `universe tier` does. `fastmm-ctl universe retire SYM` is `ctx.retire`.
 
-`on_instrument` also reports the venue's trading status: `Kind::Halted` when the venue stops trading the instrument (`TradingStatus::Halted` or `Closed`, `e.status` says which) and `Kind::Resumed` when it trades again, after `on_instrument_rules`. A halt does not retire anything: `Closed` also means closed for the day.
+`on_instrument` also reports the venue's trading status: `Kind::Halted` when the venue stops trading the instrument (`TradingStatus::Halted` or `Closed`, `e.status` says which) and `Kind::Resumed` when it trades again, after `on_instrument_rules`. A halt does not retire anything: `Closed` also means closed for the day. `TradingStatus::ReduceOnly` is neither: `on_instrument_rules` runs and `ctx.reduce_only(id)` is true.
 
 #### Under a gateway
 
