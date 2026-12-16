@@ -8,15 +8,9 @@
 #include "fastmm/live/control_socket.hpp"
 #include "fastmm/live/gateway.hpp"
 
-#include <sys/socket.h>
-#include <sys/un.h>
-#include <unistd.h>
-
-#include <cerrno>
 #include <charconv>
 #include <chrono>
 #include <cstdio>
-#include <cstring>
 #include <exception>
 #include <string>
 #include <string_view>
@@ -146,45 +140,21 @@ static int run(int argc, char** argv) {
     path = dir + "/" + name + ".ctl";
   }
 
-  sockaddr_un addr{};
-  addr.sun_family = AF_UNIX;
-  if (path.size() + 1 > sizeof addr.sun_path) {
-    std::fprintf(stderr, "fastmm-ctl: socket path is too long: %s\n", path.c_str());
-    return kExitUsage;
+  std::string reply;
+  switch (fastmm::live::control_request(path, command, timeout_ms, reply)) {
+    case fastmm::live::ControlReply::Answered:
+      break;
+    case fastmm::live::ControlReply::Unreachable:
+      std::fprintf(stderr,
+                   "fastmm-ctl: cannot reach %s: %s (is fastmm-live or fastmm-gateway running with "
+                   "a control socket?)\n",
+                   path.c_str(),
+                   reply.c_str());
+      return kExitUnreachable;
+    case fastmm::live::ControlReply::NoReply:
+      std::fprintf(stderr, "fastmm-ctl: %s: %s\n", path.c_str(), reply.c_str());
+      return kExitUnreachable;
   }
-  std::memcpy(addr.sun_path, path.c_str(), path.size() + 1);
-  const int fd = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
-  if (fd < 0) {
-    std::fprintf(stderr, "fastmm-ctl: socket: %s\n", std::strerror(errno));
-    return kExitUnreachable;
-  }
-  timeval tv{};
-  tv.tv_sec = timeout_ms / 1000;
-  tv.tv_usec = static_cast<suseconds_t>(timeout_ms % 1000) * 1000;
-  static_cast<void>(::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv));
-  static_cast<void>(::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv));
-  if (::connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof addr) != 0) {
-    std::fprintf(stderr,
-                 "fastmm-ctl: cannot reach %s: %s (is fastmm-live or fastmm-gateway running with "
-                 "a control socket?)\n",
-                 path.c_str(),
-                 std::strerror(errno));
-    ::close(fd);
-    return kExitUnreachable;
-  }
-  if (::send(fd, command.data(), command.size(), MSG_NOSIGNAL) < 0) {
-    std::fprintf(stderr, "fastmm-ctl: send: %s\n", std::strerror(errno));
-    ::close(fd);
-    return kExitUnreachable;
-  }
-  char buf[64 * 1024];
-  const ssize_t n = ::recv(fd, buf, sizeof buf, 0);
-  ::close(fd);
-  if (n <= 0) {
-    std::fprintf(stderr, "fastmm-ctl: no reply from %s within %d ms\n", path.c_str(), timeout_ms);
-    return kExitUnreachable;
-  }
-  const std::string_view reply(buf, static_cast<std::size_t>(n));
   std::fwrite(reply.data(), 1, reply.size(), stdout);
   if (!reply.empty() && reply.back() != '\n') std::fputc('\n', stdout);
   if (reply.starts_with("error")) return kExitError;

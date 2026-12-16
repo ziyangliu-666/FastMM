@@ -491,6 +491,38 @@ TEST_CASE("integration.control: control_request asks, probes and reports an abse
   CHECK(control_request(path, {}, 200, reply) == ControlReply::Unreachable);
 }
 
+TEST_CASE(
+    "integration.control: a long reply arrives whole, one past a datagram is cut and says so") {
+  const std::string path = (std::filesystem::temp_directory_path() /
+                            ("fastmm-ctllong-" + std::to_string(::getpid()) + ".ctl"))
+                               .string();
+  ControlSocket socket;
+  std::string error;
+  REQUIRE_MESSAGE(socket.open(path, &error), error);
+  std::atomic<bool> done{false};
+  std::thread control([&] {
+    while (!done.load()) {
+      // "<n>": n lines of 100 bytes and the last one, what a status with that many rows is.
+      socket.poll([](std::string_view request) {
+        std::string out;
+        for (int i = std::stoi(std::string(request)); i > 0; --i)
+          out += std::string(99, 'x') + "\n";
+        return out + "limits     max_position=1\n";
+      });
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  });
+  std::string reply;
+  CHECK(control_request(path, "1500", 5000, reply) == ControlReply::Answered);
+  CHECK(reply.size() == 150'026);
+  CHECK(reply.ends_with("limits     max_position=1\n"));
+  CHECK(control_request(path, "100000", 5000, reply) == ControlReply::Answered);
+  CHECK(reply.size() > 50'000);
+  CHECK(reply.ends_with("x\n... cut: the reply is longer than one datagram\n"));
+  done.store(true);
+  control.join();
+}
+
 TEST_CASE("integration.control: reduce-only carries on or off and its scope to the control ring") {
   Fake f;
   CHECK(f.run("reduce-only on") == "ok reduce-only on queued (every instrument)\n");

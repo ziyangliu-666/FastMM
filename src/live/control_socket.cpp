@@ -682,6 +682,21 @@ std::string control_command(std::string_view request, ControlPlane& plane) {
 
 // ---- the listener --------------------------------------------------------------------------
 
+namespace {
+// One datagram. A reply longer than the kernel takes (net.core.wmem_default, 208 KiB unless raised)
+// is cut at a line end and says so: a client that hears nothing cannot tell that from a hang.
+void send_reply(int fd, std::string reply) {
+  std::size_t room = reply.size();
+  while (::send(fd, reply.data(), reply.size(), MSG_NOSIGNAL) < 0 && errno == EMSGSIZE &&
+         room > 1024) {
+    room = room / 4 * 3;
+    const std::size_t line = reply.rfind('\n', room);
+    reply.resize(line == std::string::npos ? room : line + 1);
+    reply += "... cut: the reply is longer than one datagram\n";
+  }
+}
+}  // namespace
+
 ControlSocket::~ControlSocket() {
   close();
 }
@@ -773,7 +788,7 @@ void ControlSocket::poll(const Handler& handle) {
     FASTMM_LOG_INFO("control socket: {} -> {}",
                     std::string_view(buf, static_cast<std::size_t>(n)),
                     std::string_view(reply).substr(0, reply.find('\n')));
-    static_cast<void>(::send(c.fd, reply.data(), reply.size(), MSG_NOSIGNAL));
+    send_reply(c.fd, reply);
     drop(i - 1);  // one command per connection
   }
 }
@@ -830,8 +845,11 @@ ControlReply control_request(const std::string& path,
     ::close(fd);
     return ControlReply::NoReply;
   }
-  std::string buf(std::size_t{64} * 1024, '\0');
-  const ssize_t n = ::recv(fd, buf.data(), buf.size(), 0);
+  // The datagram's length first: a status with a large instrument table passes any fixed buffer.
+  char probe = 0;
+  ssize_t n = ::recv(fd, &probe, sizeof probe, MSG_PEEK | MSG_TRUNC);
+  std::string buf(n > 0 ? static_cast<std::size_t>(n) : 0, '\0');
+  if (n > 0) n = ::recv(fd, buf.data(), buf.size(), 0);
   ::close(fd);
   if (n <= 0) {
     reply = "no reply within " + std::to_string(timeout_ms) + " ms";
