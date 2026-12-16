@@ -1,5 +1,8 @@
 #include "fastmm/core/session_state.hpp"
 
+#include "fastmm/core/log.hpp"
+#include "fastmm/core/time.hpp"
+
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -217,6 +220,22 @@ Result<void, std::string> KillStateStore::clear(const std::string& path) {
   std::filesystem::remove(path, ec);
   if (ec) return fail("cannot remove kill state file " + path + ": " + ec.message());
   return {};
+}
+
+void KillStateWriter::update(KillState s) {
+  if (on_disk_ && s.realized == last_.realized && s.fees == last_.fees &&
+      s.latched == last_.latched && s.period_start_ns == last_.period_start_ns)
+    return;  // nothing traded since: no rewrite, and no fsync of the journal directory
+  s.updated_ns = wall_now().ns;
+  last_ = s;
+  const auto r = KillStateStore::store(path_, s);
+  on_disk_ = r.has_value();
+  if (on_disk_ == !failing_) return;
+  failing_ = !on_disk_;
+  if (failing_)
+    FASTMM_LOG_ERROR("{}cannot persist the kill state, trying again: {}", who_, r.error());
+  else
+    FASTMM_LOG_WARN("{}the kill state is on disk again: {}", who_, path_);
 }
 
 }  // namespace fastmm

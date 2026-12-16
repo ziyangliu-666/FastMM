@@ -2481,17 +2481,7 @@ class Gateway {
       st.latched = true;
       st.reason = acct_.trip_reason.load(std::memory_order_acquire);
     }
-    if (kill_written_ && st.realized == kill_last_.realized && st.fees == kill_last_.fees &&
-        st.latched == kill_last_.latched)
-      return;
-    st.updated_ns = wall_now().ns;
-    kill_last_ = st;
-    kill_written_ = true;
-    if (auto r = KillStateStore::store(kill_path_, st); !r && !kill_write_failed_) {
-      kill_write_failed_ = true;
-      FASTMM_LOG_ERROR("gateway: cannot persist the account's kill state: {}",
-                       std::string_view(r.error()));
-    }
+    kill_writer_.update(st);
   }
 
   // Once a second (when it changed) and at the end: the account over every strategy, then each
@@ -3224,7 +3214,7 @@ class Gateway {
       if (auto r = KillStateStore::clear(kill_path_); !r)
         return "error cannot clear the kill file: " + r.error() + "\n";
     }
-    kill_written_ = false;
+    kill_writer_.forget();
     // Orders flow again once `tripped` is false; the reason is cleared after it, so a network
     // thread that trips in between finds the reason set and trips on its next check instead.
     acct_.tripped.store(false, std::memory_order_release);
@@ -3632,9 +3622,7 @@ class Gateway {
   Account& acct_;
   std::string kill_path_;
   KillState kill_;  // as loaded, plus this run
-  KillState kill_last_;
-  bool kill_written_ = false;
-  bool kill_write_failed_ = false;
+  KillStateWriter kill_writer_{kill_path_, "gateway: "};
   bool trip_handled_ = false;
   StatusWriter status_;
   std::int64_t started_ns_ = 0;

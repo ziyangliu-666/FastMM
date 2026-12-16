@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace fastmm {
 
@@ -90,6 +91,29 @@ class KillStateStore {
   [[nodiscard]] static Result<void, std::string> store(const std::string& path, const KillState& s);
   // Removes the file (an operator clearing a latched trip and the loss budget with it).
   [[nodiscard]] static Result<void, std::string> clear(const std::string& path);
+};
+
+// Keeps a running process's kill file current: update() is called on every status turn and writes
+// only what changed. A write that failed is tried again on the next call, so a trip that latched
+// while the disk was full is on it once there is room; the first failure and the recovery are
+// logged, with `who` in front ("fastmm-live: ").
+class KillStateWriter {
+ public:
+  KillStateWriter(std::string path, std::string who)
+      : path_(std::move(path)), who_(std::move(who)) {}
+
+  void update(KillState s);
+  // The file was removed: the next update() writes whatever it is given.
+  void forget() noexcept { on_disk_ = false; }
+  // The state of the last update().
+  [[nodiscard]] const KillState& last() const noexcept { return last_; }
+
+ private:
+  std::string path_;
+  std::string who_;
+  KillState last_;
+  bool on_disk_ = false;  // the file holds last_
+  bool failing_ = false;
 };
 
 }  // namespace fastmm

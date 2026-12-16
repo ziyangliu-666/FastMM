@@ -171,3 +171,32 @@ TEST_CASE("core.session_state: write_file_atomic replaces the file or leaves the
   CHECK(!std::filesystem::exists(path + ".tmp"));
   CHECK(!write_file_atomic((tmp_dir() / "absent" / "x").string(), "x").has_value());
 }
+
+TEST_CASE("core.session_state: a kill state that could not be written is written once it can be") {
+  // max_loss trips while the file cannot be written (a full disk): the latch must reach it later,
+  // or the next start trades again.
+  const auto dir = tmp_dir() / "kill_writer";
+  std::filesystem::remove_all(dir);
+  const std::string path = (dir / "mm.kill").string();
+  KillStateWriter w(path, "");
+  KillState trip;
+  trip.latched = true;
+  trip.reason = KillReason::MaxLoss;
+  trip.realized = Notional::from_raw(-5);
+  w.update(trip);  // no directory: fails
+  CHECK(w.last().latched);
+  CHECK_FALSE(std::filesystem::exists(path));
+  std::filesystem::create_directories(dir);
+  w.update(trip);  // nothing changed since, and it is tried again
+  auto got = KillStateStore::load(path);
+  REQUIRE(got.has_value());
+  CHECK(got->latched);
+  CHECK(got->realized.raw == -5);
+  const std::int64_t written = got->updated_ns;
+  w.update(trip);  // on disk: no rewrite
+  CHECK(KillStateStore::load(path)->updated_ns == written);
+  REQUIRE(KillStateStore::clear(path).has_value());
+  w.forget();
+  w.update(KillState{});
+  CHECK_FALSE(KillStateStore::load(path)->latched);
+}

@@ -2809,10 +2809,8 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
     if (status.is_open()) status.publish(snap);
   };
   // Writes the cumulative PnL (and latches a max-loss trip) next to the journal, off the engine
-  // thread. A write failure is logged once and does not stop the session.
-  bool kill_write_failed = false;
-  bool kill_written = false;
-  KillState kill_last;
+  // thread. A write failure does not stop the session.
+  KillStateWriter kill_writer(kill_path, "fastmm-live: ");
   // The strategy's state the engine captured (every state_interval_s and at the end): written here,
   // off the engine thread, atomically (write_file_atomic). A failed write is logged and tried again
   // with the next capture.
@@ -2837,18 +2835,7 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
     snap.kill_latched = st.latched ? 1 : 0;
     snap.pnl_carry_raw = kill_state.carry().raw;
     if (opts.dry_run) return;  // never the keyed sessions' ledger
-    // Nothing traded since the last write: no rewrite, and no fsync of the journal directory.
-    if (kill_written && st.realized == kill_last.realized && st.fees == kill_last.fees &&
-        st.latched == kill_last.latched && st.period_start_ns == kill_last.period_start_ns) {
-      return;
-    }
-    st.updated_ns = wall_now().ns;
-    kill_last = st;
-    kill_written = true;
-    if (auto r = KillStateStore::store(kill_path, st); !r && !kill_write_failed) {
-      kill_write_failed = true;
-      FASTMM_LOG_ERROR("cannot persist the kill state: {}", std::string_view(r.error()));
-    }
+    kill_writer.update(st);
   };
   // [risk] max_loss_period = "utc_day": at 00:00 UTC the engine measures net PnL from zero again
   // (ControlCommand::ResetLossBudget, journaled with the rest of its input) and the kill file
@@ -3959,7 +3946,7 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
     sc.stopped_ns = wall_now().ns;
     sc.exit_code = rc;
     sc.kill_reason = final_live.kill_reason;
-    sc.kill_latched = kill_last.latched;
+    sc.kill_latched = kill_writer.last().latched;
     sc.stats = final_live.stats;
     if (journal) {
       sc.journal_complete = !journal->failed();
