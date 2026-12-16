@@ -160,11 +160,13 @@ TEST_CASE("sim_pool: two accounts keep their own orders, balances and order wind
   const Signer a = hmac_signer("a-key", "a-secret");
   const Signer b = ed25519_signer("b-key");
   SignedRest rest(fx);
-  const Price bid = fx.server.stats().best_bid.price;
-  REQUIRE(bid.is_positive());
+  // Before the bid is read: the market moves during the wait, once down to an order 500 below.
+  wait_for_window_room(fx, 10'000, 5'000);
+  Price bid;
+  REQUIRE(
+      wait_until([&] { return (bid = fx.server.stats().best_bid.price).is_positive(); }, 5'000));
   std::string px;
   sim::server::append_decimal(px, bid - Price::from_int(500));
-  wait_for_window_room(fx, 10'000, 5'000);
 
   // The same client order id on both accounts: two orders, one per account.
   HttpReply r = rest(a, "POST", "/api/v3/order", limit_maker("BUY", px, "0.01"));
