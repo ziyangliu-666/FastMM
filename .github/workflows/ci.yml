@@ -50,7 +50,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: install tools
-        run: sudo apt-get update && sudo apt-get install -y clang-format-18
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update && sudo apt-get install -y clang-format-18
       - name: clang-format
         run: CLANG_FORMAT=clang-format-18 ./scripts/format.sh --check
       - name: generated SBE flyweights are up to date
@@ -82,7 +82,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: install tools
-        run: sudo apt-get update && sudo apt-get install -y clang-tidy-18 ninja-build libssl-dev && cmake --version
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update && sudo apt-get install -y clang-tidy-18 ninja-build libssl-dev && cmake --version
       - uses: actions/cache@v4
         with:
           path: ~/.cache/CPM
@@ -120,7 +120,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: install
-        run: sudo apt-get update && sudo apt-get install -y g++-13 ninja-build libssl-dev ccache && cmake --version
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update && sudo apt-get install -y g++-13 ninja-build libssl-dev ccache && cmake --version
       - uses: hendrikmuhs/ccache-action@v1.2
         with:
           key: gcc-nolto
@@ -168,7 +168,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: install
-        run: sudo apt-get update && sudo apt-get install -y g++-13 ninja-build libssl-dev ccache
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update && sudo apt-get install -y g++-13 ninja-build libssl-dev ccache
       - uses: hendrikmuhs/ccache-action@v1.2
         with:
           key: bench-lto
@@ -219,7 +219,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: install
-        run: sudo apt-get update && sudo apt-get install -y ${{ matrix.pkgs }} ninja-build libssl-dev ccache && cmake --version
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update && sudo apt-get install -y ${{ matrix.pkgs }} ninja-build libssl-dev ccache && cmake --version
       - uses: hendrikmuhs/ccache-action@v1.2
         with:
           key: ${{ matrix.name }}
@@ -259,7 +259,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: install
-        run: sudo apt-get update && sudo apt-get install -y g++-13 ninja-build libssl-dev ccache
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update && sudo apt-get install -y g++-13 ninja-build libssl-dev ccache
       - uses: hendrikmuhs/ccache-action@v1.2
         with:
           key: optional-codecs
@@ -296,7 +296,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: install
-        run: sudo apt-get update && sudo apt-get install -y g++-13 ninja-build libssl-dev ccache
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update && sudo apt-get install -y g++-13 ninja-build libssl-dev ccache
       - uses: hendrikmuhs/ccache-action@v1.2
         with:
           key: gcc-nolto
@@ -357,7 +357,7 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - name: install
-        run: sudo apt-get update && sudo apt-get install -y g++-13 ninja-build ccache && python -m pip install --upgrade pip
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update && sudo apt-get install -y g++-13 ninja-build ccache && python -m pip install --upgrade pip
       - uses: hendrikmuhs/ccache-action@v1.2
         with:
           key: python-wheel
