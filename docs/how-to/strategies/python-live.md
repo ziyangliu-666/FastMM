@@ -71,7 +71,7 @@ The session stops with exit code 7 when a slow method raises, a call runs past i
 
 ## Keep other threads off the engine's core
 
-1. Pin the engine thread with `[engine] cpu`, and the venue threads with `net_cpus` ([Cores](../operations/running-in-production.md#cores)). Before `on_start`, the calling thread moves to the other CPUs, so the slow thread and threads `on_start` starts inherit them. When the session starts, all other threads of the process move too.
+1. Pin the engine thread with `[engine] cpu`, and the venue threads with `net_cpus` ([Cores](../operations/host-tuning.md#cores)). Before `on_start`, the calling thread moves to the other CPUs, so the slow thread and threads `on_start` starts inherit them. When the session starts, all other threads of the process move too.
 2. Set thread-count variables before Python starts, for example `OPENBLAS_NUM_THREADS=2 python my_session.py`; numpy reads them when it loads. `python -m fastmm run` sets `OPENBLAS_NUM_THREADS`, `OMP_NUM_THREADS` and `MKL_NUM_THREADS` to 1 unless they are set.
 3. Start worker processes with `multiprocessing.set_start_method("forkserver")` or `"spawn"`. A child forked during a session cannot run a session or publish parameters.
 

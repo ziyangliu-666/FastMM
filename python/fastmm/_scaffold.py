@@ -403,7 +403,7 @@ PRODUCTION_TOML = '''\
 #
 # Host: isolcpus, nohz_full and rcu_nocbs on those cores, the performance governor, NIC interrupts
 # on CPU 0, ulimit -l unlimited for lock_memory and write access to /dev/cpu_dma_latency
-# (https://ziy.bio/FastMM/how-to/operations/running-in-production/#host-tuning).
+# (https://ziy.bio/FastMM/how-to/operations/host-tuning/).
 #
 # Keys: an Ed25519 key logs on once per connection and then sends orders unsigned, and it is the
 # key the SBE market-data streams take. Register its public key under API Management, trading

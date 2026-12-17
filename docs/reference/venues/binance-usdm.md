@@ -18,7 +18,7 @@
 | Channel | Endpoint | Purpose |
 |---|---|---|
 | md | `<ws_url>/public/stream?streams=<sym>@depth@100ms/<sym>@bookTicker` | depth diffs, best bid and offer |
-| copies, `md_copies` > 0 | `<ws_url>/public/stream?streams=<sym>@bookTicker`, up to 8 more connections, on the venue's thread or their own (`md_copy_cpus`) | best bid and offer; the first copy of each update is used ([redundant market data](../../how-to/operations/running-in-production.md#redundant-market-data)); `md_ticker_conns` is the older spelling |
+| copies, `md_copies` > 0 | `<ws_url>/public/stream?streams=<sym>@bookTicker`, up to 8 more connections, on the venue's thread or their own (`md_copy_cpus`) | best bid and offer; the first copy of each update is used ([redundant market data](../../how-to/operations/host-tuning.md#redundant-market-data)); `md_ticker_conns` is the older spelling |
 | trades | `<ws_url>/market/stream?streams=<sym>@aggTrade` | aggregate trades |
 | mark | `<sym>@markPrice@1s` on `/market` | mark, index, funding ([below](#mark-index-and-funding)) |
 | user | `<ws_private_url>/ws/<listenKey>`, default `<ws_url>/private` | `ORDER_TRADE_UPDATE`, `ACCOUNT_UPDATE`, `listenKeyExpired` |
@@ -27,7 +27,7 @@
 
 The routed `/public`, `/market` and `/private` paths replaced the plain `/ws` and `/stream` URLs, which Binance switched off on 2026-04-23.
 
-With `[engine] md_on_demand` an instrument the engine releases is unsubscribed on md, trades and every copy, its mark price stream included, and subscribed again when it is needed ([Market data on demand](../../how-to/operations/running-in-production.md#market-data-on-demand)).
+With `[engine] md_on_demand` an instrument the engine releases is unsubscribed on md, trades and every copy, its mark price stream included, and subscribed again when it is needed ([Market data on demand](../../how-to/operations/host-tuning.md#market-data-on-demand)).
 
 `fastmm-ctl universe add <venue>:<SYMBOL>` lists a perpetual (TradFi ones included) from `GET /fapi/v1/exchangeInfo` (weight 1) and subscribes its streams on the open md and trades connections at its tier. It keeps the account's leverage and margin type for the symbol, and the funding interval is 8 hours until the next start reads `fundingInfo` ([Add an instrument](../../how-to/operations/operate-a-running-session.md#add-an-instrument)). md copies carry only the instruments the session started with.
 

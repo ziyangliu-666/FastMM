@@ -2,7 +2,7 @@
 
 <video class="fastmm-video" controls preload="none" poster="../../assets/intro-poster.jpg" src="https://github.com/ziyangliu-666/FastMM/releases/download/v0.5.1/fastmm-intro.mp4"></video>
 
-In a live `fastmm-live` session on Binance, market data became an order in 6.7 µs at the median. The session ran 45 hours 39 minutes without a restart on 2 physical cores ([Cores](../how-to/operations/running-in-production.md#cores)). The engine alone: [Benchmarks](benchmarks.md).
+In a live `fastmm-live` session on Binance, market data became an order in 6.7 µs at the median. The session ran 45 hours 39 minutes without a restart on 2 physical cores ([Cores](../how-to/operations/host-tuning.md#cores)). The engine alone: [Benchmarks](benchmarks.md).
 
 ## Market data to order
 

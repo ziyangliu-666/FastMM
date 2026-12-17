@@ -55,7 +55,7 @@ A `[risk]` limit is off when it is `0` or missing ([Configuration](../../referen
 
 ## The host
 
-- [ ] Threads and spin mode match the machine ([Cores](running-in-production.md#cores)), and the `topology:` lines at start show no warning:
+- [ ] Threads and spin mode match the machine ([Cores](host-tuning.md#cores)), and the `topology:` lines at start show no warning:
 
     | Host | `[engine]` |
     |---|---|

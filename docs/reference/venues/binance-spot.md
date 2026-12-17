@@ -19,14 +19,14 @@
 |---|---|---|
 | md | `<ws_url>?streams=<sym>@depth@100ms/<sym>@bookTicker/<sym>@trade` | JSON combined stream |
 | md, `md_format = "sbe"` | `<sbe_ws_url>?streams=<sym>@depth/<sym>@bestBidAsk/<sym>@trade` | binary SBE frames |
-| copies, `md_copies` > 0 | `<ws_url>?streams=<sym>@bookTicker`, up to 8 more connections; JSON only | best bid and offer; the first copy of each update is used ([redundant market data](../../how-to/operations/running-in-production.md#redundant-market-data)) |
+| copies, `md_copies` > 0 | `<ws_url>?streams=<sym>@bookTicker`, up to 8 more connections; JSON only | best bid and offer; the first copy of each update is used ([redundant market data](../../how-to/operations/host-tuning.md#redundant-market-data)) |
 | user | `<ws_api_url>`, subscribed with `userDataStream.subscribe.signature` (HMAC) or `session.logon` then `userDataStream.subscribe` (Ed25519) | `executionReport`, `outboundAccountPosition`, `balanceUpdate` |
 | order | `<ws_api_url>` | `order.place`, `order.cancel`, `order.amend.keepPriority`, `order.cancelReplace`, `openOrders.status`, `openOrders.cancelAll` |
 | rest | `<rest_url>` | reference data at start-up and every `rules_refresh_s` ([Trading rules](trading-rules.md)), depth snapshots, clock, open orders, fee rates, REST order entry, kill-switch cancel-all |
 
 The listenKey user stream remains as `user_stream = "listen_key"` for the simulator only; Binance removed it on 2026-02-20.
 
-With `[engine] md_on_demand` an instrument the engine releases is unsubscribed on the open md connection and on every copy (`UNSUBSCRIBE` frames, at most one every 300 ms per connection), and subscribed again when it is needed; its book comes back from a depth snapshot ([Market data on demand](../../how-to/operations/running-in-production.md#market-data-on-demand)). A reconnect opens with every stream in the URL and unsubscribes the released ones at once.
+With `[engine] md_on_demand` an instrument the engine releases is unsubscribed on the open md connection and on every copy (`UNSUBSCRIBE` frames, at most one every 300 ms per connection), and subscribed again when it is needed; its book comes back from a depth snapshot ([Market data on demand](../../how-to/operations/host-tuning.md#market-data-on-demand)). A reconnect opens with every stream in the URL and unsubscribes the released ones at once.
 
 `fastmm-ctl universe add <venue>:<SYMBOL>` reads the symbol's rules with `GET /api/v3/exchangeInfo?symbol=` (weight 20) and, once the engine has listed it, subscribes its streams on the open md connection at its tier: `watched` the bookTicker and trades, `quoted` the depth stream too ([Add an instrument](../../how-to/operations/operate-a-running-session.md#add-an-instrument)). md copies carry only the instruments the session started with.
 

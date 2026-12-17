@@ -10,7 +10,7 @@ The TCP connections read what the NIC's receive interrupt delivered to their soc
 sudo ethtool -C eth1 adaptive-rx off rx-usecs 0
 ```
 
-The [NIC interrupts](running-in-production.md#nic-interrupts) section has what it changes and the warning `log_irq_affinity` prints while it is on. Pin the network thread and steer the NIC's interrupts as described there.
+The [NIC interrupts](host-tuning.md#nic-interrupts) section has what it changes and the warning `log_irq_affinity` prints while it is on. Pin the network thread and steer the NIC's interrupts as described there.
 
 ## 2. Busy polling
 

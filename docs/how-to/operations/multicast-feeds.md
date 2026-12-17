@@ -169,7 +169,7 @@ grep eth1 /proc/interrupts
 echo 5 | sudo tee /proc/irq/<irq>/smp_affinity_list
 ```
 
-`scripts/host-setup.sh irq-affinity eth1 5` does this for every queue of `eth1`. `[engine] log_irq_affinity = true` logs the result at start ([NIC interrupts](running-in-production.md#nic-interrupts)).
+`scripts/host-setup.sh irq-affinity eth1 5` does this for every queue of `eth1`. `[engine] log_irq_affinity = true` logs the result at start ([NIC interrupts](host-tuning.md#nic-interrupts)).
 
 ## 6. Timestamps
 

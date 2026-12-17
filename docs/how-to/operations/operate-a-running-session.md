@@ -249,7 +249,7 @@ The journal records the listing, so a replay lists the same instrument at the sa
 | `watched` | best bid and ask, trades | no new orders; cancels and `flatten` go |
 | `known` | none | no new orders; cancels and `flatten` go |
 
-Moving an instrument below `quoted` pulls its quotes. While it has working orders or a position it keeps the whole book. On Binance a lower tier unsubscribes the depth stream, or every stream, on the open connection, as [market data on demand](running-in-production.md#market-data-on-demand) does; with `md_on_demand` an instrument nobody needs gets no data whatever its tier.
+Moving an instrument below `quoted` pulls its quotes. While it has working orders or a position it keeps the whole book. On Binance a lower tier unsubscribes the depth stream, or every stream, on the open connection, as [market data on demand](host-tuning.md#market-data-on-demand) does; with `md_on_demand` an instrument nobody needs gets no data whatever its tier.
 
 ## Retire an instrument
 

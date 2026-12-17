@@ -80,12 +80,12 @@ journalctl -u fastmm-live -f
 | `StartLimitBurst=5` | five starts in ten minutes end a crash loop |
 | `TimeoutStopSec=90` | SIGTERM pulls the quotes and cancels every order over REST before exit ([Kill switch and shutdown](kill-switch-and-shutdown.md)) |
 | `LimitMEMLOCK=infinity` | lets `[engine] lock_memory = true` call `mlockall()`; drop it when `lock_memory` is off |
-| `#LimitRTPRIO=50`, `#AmbientCapabilities=CAP_SYS_NICE` | commented out. Either one lets `rt_priority` and `net_rt_priority` set `SCHED_FIFO`; enable one only with the threads on isolated cores ([Real-time scheduling](running-in-production.md#real-time-scheduling)) |
+| `#LimitRTPRIO=50`, `#AmbientCapabilities=CAP_SYS_NICE` | commented out. Either one lets `rt_priority` and `net_rt_priority` set `SCHED_FIFO`; enable one only with the threads on isolated cores ([Real-time scheduling](host-tuning.md#real-time-scheduling)) |
 | `CPUAffinity=2 3` | a superset of `[engine] cpu` and `net_cpus`, disjoint from the rest of the host. Pair it with `scripts/host-setup.sh tune`; delete it on a shared host, where `cpu = -1` |
 | `MemorySwapMax=0`, `OOMScoreAdjust=-500` | a swapped-out or OOM-killed engine leaves orders resting with nothing to cancel them |
 | `ReadWritePaths=/var/lib/fastmm` | `ProtectSystem=strict` makes the rest read-only; journals, the epoch file and the kill file live here |
 
-`[engine] cpu_dma_latency_us` needs write access to `/dev/cpu_dma_latency`, which the unit does not grant; add the udev rule in [Host tuning](running-in-production.md#idle-states).
+`[engine] cpu_dma_latency_us` needs write access to `/dev/cpu_dma_latency`, which the unit does not grant; add the udev rule in [Host tuning](host-tuning.md#idle-states).
 
 ## Run the container
 
