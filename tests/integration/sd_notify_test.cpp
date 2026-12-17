@@ -140,7 +140,7 @@ TEST_CASE("live.sd_notify: fastmm-live says READY=1, keeps the watchdog fed and 
   }
   CHECK(reap(pid) == live::kExitOk);
   REQUIRE_MESSAGE(!got.empty(), fastmm::test::read_file(f.config + ".log"));
-  CHECK(got.front() == "READY=1\nSTATUS=trading");
+  CHECK(got.front().starts_with("READY=1\nSTATUS=trading until "));  // --duration
   CHECK(got.back() == "STOPPING=1");
   std::size_t pings = 0;
   for (const std::string& m : got) pings += m == "WATCHDOG=1" ? 1U : 0U;

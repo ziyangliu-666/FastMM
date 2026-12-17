@@ -36,6 +36,7 @@ The file stays after the session ends, with a final `stopped` frame. Its layout 
 | Shows | Means |
 |---|---|
 | `starting`, `running`, `stopping`, `stopped` | the session state, next to engine and strategy name, session id, pid, dry-run flag and uptime |
+| `ends <time> (in <time left>)` | `--duration` ends the process then, with exit code 0 |
 | `STALE` | a running engine has not published for over 3 s; the process has most likely died |
 | `KILLED (<reason>)` | the global kill switch is engaged; the reason stays in the final frame |
 | `VENUE KILLED` | at least one venue's kill switch is engaged |
@@ -159,6 +160,7 @@ scrape_configs:
 | `fastmm_state` | gauge | 0 starting, 1 running, 2 stopping, 3 stopped |
 | `fastmm_status_age_seconds` | gauge | age of the snapshot; alert above a few seconds, as `fastmm-top` does with `STALE` |
 | `fastmm_uptime_seconds`, `fastmm_dry_run` | gauge | session wall clock, dry-run flag |
+| `fastmm_ends_in_seconds` | gauge | time until `--duration` ends the process; absent without one |
 | `fastmm_kill_active`, `fastmm_kill_latched`, `fastmm_kill_reason` | gauge | the global kill switch, the latched `max_loss` trip, and the `KillReason` |
 | `fastmm_realized_pnl`, `fastmm_unrealized_pnl`, `fastmm_fees`, `fastmm_pnl_carry`, `fastmm_max_loss` | gauge | quote currency, or `[accounting] reporting_currency`; `fastmm_max_loss` is the limit the engine applies now, 0 when off |
 | `fastmm_underlying_net{underlying}`, `fastmm_underlying_max_net{underlying}` | gauge | `[risk.underlying]`: the net position in base units over every instrument of the base asset (absent while an inverse contract with a position has no mark), and the limit applied now, 0 when off; only with the section |

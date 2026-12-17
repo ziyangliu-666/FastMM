@@ -21,6 +21,7 @@
 #include "fastmm/live/input_reader.hpp"
 #include "fastmm/live/instance_lock.hpp"
 #include "fastmm/live/live_backend.hpp"
+#include "fastmm/live/planned_end.hpp"
 #include "fastmm/live/restart_check.hpp"
 #include "fastmm/live/sd_notify.hpp"
 #include "fastmm/live/sentinel.hpp"
@@ -102,6 +103,70 @@ ControlReply ask_handoff(const std::string& ctl_path, bool keep, std::string& re
     r = control_request(ctl_path, "handoff", 5000, reply);
   while (!reply.empty() && (reply.back() == '\n' || reply.back() == '\r')) reply.pop_back();
   return r;
+}
+
+// Why the control loop ended.
+enum class StopReason : std::uint8_t {
+  None,          // still running
+  Duration,      // --duration elapsed
+  Signal,        // SIGINT, SIGTERM
+  RingOverflow,  // a venue's order ring overflowed
+  Killed,        // the engine tripped the kill switch itself, [engine] on_kill = "exit"
+  SlowTier,      // LiveOptions::watchdog named a cause
+  NotInline,     // the runner cannot run inline (threading = "single")
+  Journal,       // the journal cannot be written
+  Stop,          // the control socket's `stop`
+  GatewayGone,   // the gateway closed the attachment
+  Handoff,       // the control socket's `handoff`
+  Standby,       // a warm standby that gave up or could not take over (standby_rc)
+  Stalled,       // the engine thread stalled ([engine] stall_ms)
+};
+
+// As the "shutting down (...)" line gives it.
+std::string_view to_string(StopReason r) noexcept {
+  switch (r) {
+    case StopReason::None:
+      return "running";
+    case StopReason::Duration:
+      return "duration elapsed";
+    case StopReason::Signal:
+      return "signal";
+    case StopReason::RingOverflow:
+      return "order ring overflow";
+    case StopReason::Killed:
+      return "kill switch";
+    case StopReason::SlowTier:
+      return "slow tier failed";
+    case StopReason::NotInline:
+      return "the engine could not run inline";
+    case StopReason::Journal:
+      return "the journal cannot be written";
+    case StopReason::Stop:
+      return "control socket: stop";
+    case StopReason::GatewayGone:
+      return "the gateway went away";
+    case StopReason::Handoff:
+      return "control socket: handoff";
+    case StopReason::Standby:
+      return "the standby did not take over";
+    case StopReason::Stalled:
+      return "engine stalled";
+  }
+  return "?";
+}
+
+// Somebody asked for the stop: no emergency.
+bool planned_stop(StopReason r) noexcept {
+  return r == StopReason::Duration || r == StopReason::Signal || r == StopReason::Stop ||
+         r == StopReason::Handoff;
+}
+
+// The exit code when every venue's cancel_all succeeded (kExitRuntime when one failed).
+int exit_code(StopReason r, int standby_rc) noexcept {
+  if (r == StopReason::Killed) return kExitKilled;
+  if (r == StopReason::SlowTier) return kExitSlowTier;
+  if (r == StopReason::Standby) return standby_rc;
+  return planned_stop(r) ? kExitOk : kExitRuntime;
 }
 
 // How often a session without its sentinel's lease says so.
@@ -2859,6 +2924,9 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
 
   // ---- control loop -----------------------------------------------------------------------
   const std::int64_t start = steady_now().ns;
+  PlannedEnd planned_end("fastmm-live", opts.duration_ns, start, wall_now().ns);
+  planned_end.announce(systemd.active());
+  snap.ends_ns = planned_end.wall_ns();
   std::int64_t next_tick = start + 1'000'000'000;
   // [logging] status_interval_s: the per-venue status lines every this many ticks (0: never).
   const std::int64_t status_every = cfg.status_interval_s(Logger::instance().to_file());
@@ -2874,12 +2942,7 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
         "no invariant TSC: the clock uses clock_gettime; TSC recalibration is off; latency "
         "intervals {}",
         last_tsc.has_rate() ? "use the TSC (constant_tsc)" : "use clock_gettime");
-  // 1 duration, 2 signal, 3 order ring overflow, 4 kill switch tripped by the engine, 5 watchdog,
-  // 6 the runner cannot run inline (threading = "single"), 7 the journal cannot be written,
-  // 8 the control socket's `stop`, 9 the gateway closed the attachment, 10 the control socket's
-  // `handoff`, 11 a warm standby that gave up or could not take over (standby_rc), 12 the engine
-  // thread stalled ([engine] stall_ms)
-  int reason = 0;
+  StopReason reason = StopReason::None;
   // [engine] stall_ms: the engine's heartbeat as last seen, and how long it has stood still.
   const std::int64_t stall_ns = std::int64_t{cfg.engine.stall_ms} * 1'000'000;
   std::uint64_t last_beat = 0;
@@ -2984,7 +3047,7 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
     };
   }
   plane.request_stop = [&] {
-    if (reason == 0) reason = 8;
+    if (reason == StopReason::None) reason = StopReason::Stop;
   };
   // `handoff keep`: the venues whose orders stay for the successor to adopt (0: every order is
   // cancelled, as for any stop).
@@ -2994,8 +3057,8 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
     if (!instance_lock.held())
       return {"this session holds no instance lock ([engine] instance_lock = true or --standby)",
               0};
-    if (reason == 0) {
-      reason = 10;
+    if (reason == StopReason::None) {
+      reason = StopReason::Handoff;
       if (keep && !gateway) handover_kept = adopt_capable;
     }
     return {{}, handover_kept};
@@ -3416,7 +3479,7 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
     if (auditor) auditor->start();
     FASTMM_LOG_WARN("standby: took over after {} ms warm; opening the private channels",
                     (steady_now().ns - warm_start) / 1'000'000);
-    static_cast<void>(systemd.notify("STATUS=trading"));
+    static_cast<void>(systemd.notify("STATUS=trading" + planned_end.text()));
     return 0;
   };
   if (warm)
@@ -3438,10 +3501,11 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
   // tripped, a failed journal, the standby's lock); a command on the control socket and a signal
   // wake it at once.
   std::vector<pollfd> wait_fds;
-  static_cast<void>(systemd.notify(owner ? "READY=1\nSTATUS=trading"
-                                         : "READY=1\nSTATUS=standby: warm, waiting for the "
-                                           "instance lock"));
-  while (reason == 0) {
+  static_cast<void>(
+      systemd.notify((owner ? "READY=1\nSTATUS=trading"
+                            : "READY=1\nSTATUS=standby: warm, waiting for the instance lock") +
+                     planned_end.text()));
+  while (reason == StopReason::None) {
     wait_fds.clear();
     wait_fds.push_back(pollfd{signal_wake_fd(), POLLIN, 0});
     control_socket.add_poll_fds(wait_fds);
@@ -3486,23 +3550,24 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
           standby_rc = take_over();
         }
       }
-      if (standby_rc != 0) reason = 11;
+      if (standby_rc != 0) reason = StopReason::Standby;
     }
     control_socket.poll(plane);
     // A full control ring leaves the rest of the overrides or a block change to the next turn.
     if (owner) publish_overrides();
     if (ab && owner && overrides_sent == overrides.size()) static_cast<void>(ab->poll(wall_now()));
-    if (g_signal != 0) reason = 2;
+    if (g_signal != 0) reason = StopReason::Signal;
     const std::int64_t now = steady_now().ns;
     systemd.keep_alive(now);
-    if (opts.duration_ns > 0 && now - start >= opts.duration_ns) reason = reason == 0 ? 1 : reason;
+    if (planned_end.due(now) && reason == StopReason::None) reason = StopReason::Duration;
+    planned_end.remind(now);
     for (auto& s : slots) {
-      if (s->order_overflows.load(std::memory_order_relaxed) != 0 && reason == 0) {
+      if (s->order_overflows.load(std::memory_order_relaxed) != 0 && reason == StopReason::None) {
         FASTMM_LOG_ERROR("order ring overflow on {}: tripping the kill switch", s->venue->name());
-        reason = 3;
+        reason = StopReason::RingOverflow;
       }
     }
-    if (reason == 0 && inline_ctx.unsupported.load()) reason = 6;
+    if (reason == StopReason::None && inline_ctx.unsupported.load()) reason = StopReason::NotInline;
     // An engine that never came back from a step (a strategy hook in an endless loop, a deadlock)
     // leaves its orders resting with nobody to move or cancel them, while the network threads keep
     // the connections and the venues' dead man's switches alive. Before its first turn (warm-up,
@@ -3516,26 +3581,26 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
         beat_still_ns = 0;
       } else {
         beat_still_ns += turn;
-        if (beat_still_ns >= stall_ns && reason == 0) reason = 12;
+        if (beat_still_ns >= stall_ns && reason == StopReason::None) reason = StopReason::Stalled;
       }
     }
     // The gateway exited or dropped this attachment: nothing reaches the venues any more.
-    if (reason == 0 && gateway && !gateway->connected()) {
+    if (reason == StopReason::None && gateway && !gateway->connected()) {
       FASTMM_LOG_ERROR("the gateway closed the attachment: no market data, no orders");
-      reason = 9;
+      reason = StopReason::GatewayGone;
     }
     // A journal that cannot be written (a full filesystem, an I/O error) means the session is no
     // longer recoverable: stop trading rather than keep going blind.
-    if (reason == 0 && journal && journal->failed()) {
+    if (reason == StopReason::None && journal && journal->failed()) {
       FASTMM_LOG_ERROR("journal write failed ({}): tripping the kill switch and shutting down",
                        to_string(journal->error()));
-      reason = 7;
+      reason = StopReason::Journal;
     }
-    if (reason == 0 && opts.watchdog) {
+    if (reason == StopReason::None && opts.watchdog) {
       watchdog_cause = opts.watchdog();
       if (!watchdog_cause.empty()) {
         FASTMM_LOG_ERROR("fastmm-live: {}", std::string_view(watchdog_cause));
-        reason = 5;
+        reason = StopReason::SlowTier;
       }
     }
     // The engine publishes its kill-switch state as soon as a flag changes.
@@ -3596,7 +3661,7 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
       if (engine_kill == KillReason::None) {
         engine_kill = live.kill_reason;
         next_kill_reminder = now;
-        if (exit_on_kill && reason == 0) reason = 4;
+        if (exit_on_kill && reason == StopReason::None) reason = StopReason::Killed;
       }
       if (!exit_on_kill && now >= next_kill_reminder) {
         next_kill_reminder = now + kKilledReminderNs;
@@ -3634,7 +3699,7 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
   }
   shutdown_watchdog.stop_requested();  // --duration, a kill switch, fastmm-ctl stop, ...
   static_cast<void>(systemd.notify("STOPPING=1"));
-  if (reason == 12) {
+  if (reason == StopReason::Stalled) {
     // Nothing that waits for the engine can finish: no kill switch it would take, no join. Every
     // venue cancels all over its own REST connection, the PnL ledger and the status file get their
     // last word, and the process exits; the kernel closes the connections (an attached gateway
@@ -3664,28 +3729,16 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
   const std::int64_t shutdown_start = steady_now().ns;
   persist_kill(runner->live_stats());
   publish_status(StatusRunState::Stopping, runner->live_stats());
-  if (reason == 4) {
+  if (reason == StopReason::Killed) {
     FASTMM_LOG_ERROR("fastmm-live: shutting down (kill switch: {}; [engine] on_kill = \"exit\")",
                      engine_kill);
-  } else if (reason == 5) {
-    FASTMM_LOG_ERROR("fastmm-live: shutting down (slow tier failed)");
-  } else if (reason == 6) {
-    FASTMM_LOG_ERROR("fastmm-live: shutting down (the engine could not run inline)");
-  } else if (reason == 7) {
+  } else if (reason == StopReason::Journal) {
     FASTMM_LOG_ERROR("fastmm-live: shutting down (the journal cannot be written: {})",
                      to_string(journal->error()));
-  } else if (reason == 9) {
-    FASTMM_LOG_ERROR("fastmm-live: shutting down (the gateway went away)");
-  } else if (reason == 11) {
-    FASTMM_LOG_ERROR("fastmm-live: shutting down (the standby did not take over)");
-  } else if (reason == 3) {
-    FASTMM_LOG_WARN("fastmm-live: shutting down (order ring overflow)");
+  } else if (planned_stop(reason)) {
+    FASTMM_LOG_INFO("fastmm-live: shutting down ({})", to_string(reason));
   } else {
-    FASTMM_LOG_INFO("fastmm-live: shutting down ({})",
-                    reason == 1   ? std::string_view("duration elapsed")
-                    : reason == 2 ? std::string_view("signal")
-                    : reason == 8 ? std::string_view("control socket: stop")
-                                  : std::string_view("control socket: handoff"));
+    FASTMM_LOG_ERROR("fastmm-live: shutting down ({})", to_string(reason));
   }
 
   // Kill switch: the engine pulls quotes and queues cancels (it already did when it tripped the
@@ -3694,12 +3747,13 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
   if (publisher) publisher->close();
   if (paper) log_paper_quotes(slots, instruments);  // the quotes as they stood
   // A stop that was asked for (the duration, a signal, fastmm-ctl stop or handoff) is no emergency.
-  const bool planned = reason == 1 || reason == 2 || reason == 8 || reason == 10;
+  const bool planned = planned_stop(reason);
   // `handoff keep`: the orders on the venues that can keep them stay for the successor. The engine
   // stops sending (ControlCommand::HandOver) instead of tripping the kill switch; the venues that
   // cannot keep theirs are cancelled as for any stop. An engine that does not take it in time gets
   // the kill switch after all.
-  bool keep = reason == 10 && handover_kept != 0 && owner && !gateway && !opts.dry_run;
+  bool keep =
+      reason == StopReason::Handoff && handover_kept != 0 && owner && !gateway && !opts.dry_run;
   if (keep) {
     keep = push_control(control_ring, ControlCommand::HandOver, VenueId::invalid(), handover_kept);
     const std::int64_t until = steady_now().ns + kKillTakenWaitNs;
@@ -3713,7 +3767,7 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
       keep = false;
     }
   }
-  if (!keep && reason != 4 &&
+  if (!keep && reason != StopReason::Killed &&
       !push_control(control_ring,
                     ControlCommand::TripKill,
                     VenueId::invalid(),
@@ -3933,12 +3987,7 @@ int run_session(const Config& cfg, const LiveOptions& opts) {
   persist_kill(final_live);
   // The file stays: monitors show the final numbers and the kill reason.
   publish_status(StatusRunState::Stopped, final_live);
-  const int rc = !cancel_ok                                                 ? kExitRuntime
-                 : reason == 4                                              ? kExitKilled
-                 : reason == 5                                              ? kExitSlowTier
-                 : reason == 11                                             ? standby_rc
-                 : reason == 3 || reason == 6 || reason == 7 || reason == 9 ? kExitRuntime
-                                                                            : kExitOk;
+  const int rc = cancel_ok ? exit_code(reason, standby_rc) : kExitRuntime;
   if (store_thread) {
     store_thread->stop();  // drains and commits everything the ring still holds
     store::SessionClose sc;

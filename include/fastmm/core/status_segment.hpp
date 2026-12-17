@@ -68,7 +68,8 @@ inline constexpr std::uint64_t kStatusMagic = 0x315441545353464DULL;  // "MFSSTA
 //     its attachments; a quote side's leaves for each of 31 pool accounts.
 // 33: a row for each of 63 venues (kMaxVenues); kill_flags, venue_kills and reduce_only_venues
 //     are 64-bit.
-inline constexpr std::uint32_t kStatusVersion = 33;
+// 34: when --duration ends the session (ends_ns).
+inline constexpr std::uint32_t kStatusVersion = 34;
 inline constexpr std::size_t kStatusMaxArms = 16;  // kMaxAbArms
 inline constexpr std::size_t kStatusMaxVenues = kMaxVenues;
 inline constexpr std::size_t kStatusMaxRejectReasons = 6;  // per kind (risk, venue)
@@ -375,6 +376,7 @@ struct StatusFixed {
   std::uint64_t session_id = 0;
   std::int64_t started_ns = 0;  // wall clock
   std::int64_t updated_ns = 0;  // wall clock of the last publish
+  std::int64_t ends_ns = 0;     // wall clock --duration ends the process at; 0: no end
   StatusRunState state = StatusRunState::Starting;
   std::uint8_t dry_run = 0;
   std::uint8_t venue_count = 0;
@@ -534,6 +536,10 @@ void set_status_rejects(StatusRejectCount* dst, const RejectCounts& c);
 
 // The error for a status segment of `version` when this build reads kStatusVersion.
 [[nodiscard]] std::string status_version_mismatch(std::uint32_t version);
+
+// "2026-11-30 01:30Z" of a wall clock (seconds shown when not zero), and "3h02m00s" of a length.
+[[nodiscard]] std::string utc_text(std::int64_t wall_ns);
+[[nodiscard]] std::string duration_text(std::int64_t ns);
 
 // "/dev/shm/fastmm-<engine name>.status"
 [[nodiscard]] std::string default_status_path(std::string_view engine_name);

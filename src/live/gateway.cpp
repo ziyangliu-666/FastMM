@@ -20,6 +20,7 @@
 #include "fastmm/core/time.hpp"
 #include "fastmm/core/underlying.hpp"
 #include "fastmm/live/control_socket.hpp"
+#include "fastmm/live/planned_end.hpp"
 #include "fastmm/live/sd_notify.hpp"
 #include "fastmm/live/session.hpp"
 #include "fastmm/live/shutdown_guard.hpp"
@@ -2609,6 +2610,9 @@ class Gateway {
 
   // The snapshot, from what the network threads publish (their atomics) and what this thread
   // owns (the attachments, the owners): no network thread is asked for anything.
+  // When --duration ends the gateway (wall clock), for the status; 0: no end.
+  void set_ends(std::int64_t wall_ns) noexcept { ends_ns_ = wall_ns; }
+
   [[nodiscard]] StatusSnapshot snapshot(StatusRunState state) const {
     StatusSnapshot s;
     s.kind = StatusKind::Gateway;
@@ -2616,6 +2620,7 @@ class Gateway {
     s.pid = static_cast<std::uint32_t>(::getpid());
     s.started_ns = started_ns_;
     s.updated_ns = wall_now().ns;
+    s.ends_ns = ends_ns_;
     s.dry_run = opts_.dry_run ? 1 : 0;
     set_status_name(s.engine_name, cfg_.engine.name);
     set_status_name(s.strategy, "fastmm-gateway");
@@ -3626,6 +3631,7 @@ class Gateway {
   bool trip_handled_ = false;
   StatusWriter status_;
   std::int64_t started_ns_ = 0;
+  std::int64_t ends_ns_ = 0;
   std::array<std::int64_t, 5> account_logged_{};
   std::array<std::int64_t, kMaxUnderlyings> und_logged_{};
   bool account_logged_tripped_ = false;
@@ -3977,6 +3983,10 @@ int run_gateway(const Config& cfg, const GatewayOptions& opts) {
   gateway.log_account(/*force=*/true);
   gateway.publish_status(StatusRunState::Running);
   const std::int64_t start = steady_now().ns;
+  SystemdNotifier systemd;
+  PlannedEnd planned_end("fastmm-gateway", opts.duration_ns, start, wall_now().ns);
+  planned_end.announce(systemd.active());
+  gateway.set_ends(planned_end.wall_ns());
   std::int64_t next_tick = start + 1'000'000'000;
   const std::int64_t status_every =
       cfg.status_interval_s(Logger::instance().to_file());  // [logging] status_interval_s
@@ -3985,12 +3995,12 @@ int run_gateway(const Config& cfg, const GatewayOptions& opts) {
   std::vector<pollfd> fds;
   // Under a Type=notify unit the strategies that need the gateway start now, with the socket
   // listening (deploy/fastmm-gateway.service).
-  SystemdNotifier systemd;
-  static_cast<void>(systemd.notify("READY=1\nSTATUS=serving"));
+  static_cast<void>(systemd.notify("READY=1\nSTATUS=serving" + planned_end.text()));
   while (g_gw_signal == 0) {
     const std::int64_t now = steady_now().ns;
     systemd.keep_alive(now);
-    if (opts.duration_ns > 0 && now - start >= opts.duration_ns) break;
+    if (planned_end.due(now)) break;
+    planned_end.remind(now);
     fds.clear();
     fds.push_back(pollfd{listen_fd, POLLIN, 0});
     gateway.poll_fds(fds);

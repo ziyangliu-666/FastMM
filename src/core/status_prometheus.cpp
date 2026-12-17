@@ -127,6 +127,10 @@ std::string format_status_prometheus(const StatusSnapshot& s, std::int64_t now_n
   e.gauge("fastmm_uptime_seconds",
           "wall-clock seconds since the session started",
           static_cast<double>(s.updated_ns - s.started_ns) * kNsToS);
+  if (s.ends_ns != 0 && s.state == StatusRunState::Running)
+    e.gauge("fastmm_ends_in_seconds",
+            "seconds until --duration ends the process; absent without one",
+            static_cast<double>(s.ends_ns - s.updated_ns) * kNsToS);
   e.gauge("fastmm_kill_active",
           "1 while the global kill switch is engaged",
           static_cast<double>(s.kill_flags & 1U));

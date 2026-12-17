@@ -109,6 +109,15 @@ TEST_CASE("core.status_prometheus: each scheduled window, open or not, and its n
   CHECK_FALSE(has(text, "fastmm_window_next_edge_seconds{window=\"cpi\""));
 }
 
+TEST_CASE("core.status_prometheus: the time left under --duration, only with one") {
+  StatusSnapshot s = sample();
+  CHECK_FALSE(has(format_status_prometheus(s, 61'000'000'000), "fastmm_ends_in_seconds"));
+  s.ends_ns = s.updated_ns + 90'000'000'000;
+  CHECK(has(format_status_prometheus(s, 61'000'000'000), "\nfastmm_ends_in_seconds 90\n"));
+  s.state = StatusRunState::Stopped;
+  CHECK_FALSE(has(format_status_prometheus(s, 61'000'000'000), "fastmm_ends_in_seconds"));
+}
+
 TEST_CASE("core.status_prometheus: estimated fills, those still pending and those forgotten") {
   StatusSnapshot s = sample();
   s.estimated_fills = 7;
@@ -314,8 +323,10 @@ TEST_CASE("core.status_prometheus: every metric the shipped alert rules use is e
   set_status_name(gw.venues[0].name, "sim");
   gw.gateway.attachment_count = 1;
   set_status_name(gw.gateway.attachments[0].engine, "mm");
+  StatusSnapshot engine = sample();
+  engine.ends_ns = 1;  // --duration
   const std::string exported =
-      format_status_prometheus(sample(), 61'500'000'000) + format_status_prometheus(gw, 1);
+      format_status_prometheus(engine, 61'500'000'000) + format_status_prometheus(gw, 1);
   std::set<std::string> names;
   for (std::size_t at = rules.find("fastmm_"); at != std::string::npos;
        at = rules.find("fastmm_", at + 1)) {

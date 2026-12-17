@@ -21,7 +21,7 @@ The file holds an 8-byte sequence counter, the fixed part of the snapshot (`Stat
 1. The writer makes the counter odd, writes the fixed part and the rows, then makes it even again.
 2. A reader copies them and keeps the copy when the counter was even and unchanged across it; otherwise it retries.
 
-`magic` (`0x315441545353464D`, "MFSSTAT1" little-endian) and `version` (currently 33) sit at the same offsets in every version. The layout is internal ([Public API](public-api.md)): read it with `fastmm-top` from the same build. Another version is refused:
+`magic` (`0x315441545353464D`, "MFSSTAT1" little-endian) and `version` (currently 34) sit at the same offsets in every version. The layout is internal ([Public API](public-api.md)): read it with `fastmm-top` from the same build. Another version is refused:
 
 ```text
 <file> was written by a different FastMM build (status segment version <n>, this fastmm-top reads version <m>)
@@ -35,6 +35,7 @@ The file holds an 8-byte sequence counter, the fixed part of the snapshot (`Stat
 | `pid` | u32 | process id of the writer |
 | `session_id` | u64 | the journal's session id |
 | `started_ns`, `updated_ns` | i64 | wall-clock start and last publish, ns since the epoch |
+| `ends_ns` | i64 | when `--duration` ends the process, ns since the epoch; 0 without one |
 | `state` | u8 | 0 starting, 1 running, 2 stopping, 3 stopped |
 | `dry_run` | u8 | 1 in `--dry-run` |
 | `venue_count` | u8 | entries used in `venues` |

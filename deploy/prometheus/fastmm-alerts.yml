@@ -5,8 +5,28 @@
 groups:
   - name: fastmm
     rules:
+      - alert: FastMMNoStatus
+        expr: fastmm_up == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }}: the exporter reads no status: the session never started, or fastmm-top is of another build than it (its stderr says which)"
+
+      - alert: FastMMStopped
+        expr: fastmm_state == 3
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }}: the session has ended and no other has started: its log ends with the reason and the exit code"
+
+      - alert: FastMMEndsSoon
+        expr: fastmm_ends_in_seconds < 3600
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }}: --duration ends the process in {{ $value | humanizeDuration }}; systemd's Restart=on-failure does not start it again"
+
       - alert: FastMMStatusStale
-        expr: fastmm_status_age_seconds > 5
+        expr: fastmm_status_age_seconds > 5 and fastmm_state != 3
         for: 15s
         labels: {severity: critical}
         annotations:

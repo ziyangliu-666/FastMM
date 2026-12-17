@@ -78,27 +78,15 @@ std::string fmt_ns(std::uint64_t ns) {
   return fmt::format("{:.2f} s", static_cast<double>(ns) / 1e9);
 }
 
-std::string fmt_duration_s(std::int64_t ns) {
-  const std::int64_t s = std::max<std::int64_t>(ns, 0) / 1'000'000'000;
-  if (s < 60) return fmt::format("{}s", s);
-  if (s < 3600) return fmt::format("{}m{:02}s", s / 60, s % 60);
-  return fmt::format("{}h{:02}m{:02}s", s / 3600, (s / 60) % 60, s % 60);
-}
-
 std::string_view name_of(const char* buf, std::size_t cap) {
   return std::string_view(buf, strnlen(buf, cap));
 }
 
-// "2026-11-30 01:30Z" of a UTC second (seconds shown when not zero).
-std::string utc_minute(std::int64_t s) {
-  const std::int64_t day = floor_div(s, 86'400);
-  const std::int64_t sod = s - day * 86'400;
-  const CivilDate c = civil_date(day);
-  if (sod % 60 != 0) {
-    return fmt::format(
-        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}Z", c.y, c.m, c.d, sod / 3600, sod / 60 % 60, sod % 60);
-  }
-  return fmt::format("{:04}-{:02}-{:02} {:02}:{:02}Z", c.y, c.m, c.d, sod / 3600, sod / 60 % 60);
+// "  ends 2026-11-30 01:30Z (in 3h02m00s)" while --duration has yet to end the process.
+std::string planned_end(const StatusSnapshot& s) {
+  if (s.ends_ns == 0 || s.state == StatusRunState::Stopped) return {};
+  return fmt::format(
+      "  ends {} (in {})", utc_text(s.ends_ns), duration_text(s.ends_ns - s.updated_ns));
 }
 
 // One line per [[windows]] window: open or not, and when that next changes.
@@ -112,8 +100,8 @@ void format_windows(std::string& out, const StatusSnapshot& s) {
     } else if (sw.next_edge_s != kNoEdge) {
       next = fmt::format("{} {} (in {})",
                          sw.open != 0 ? "closes" : "opens",
-                         utc_minute(sw.next_edge_s),
-                         fmt_duration_s(sw.next_edge_s * 1'000'000'000 - s.updated_ns));
+                         utc_text(sw.next_edge_s * 1'000'000'000),
+                         duration_text(sw.next_edge_s * 1'000'000'000 - s.updated_ns));
     }
     fmt::format_to(std::back_inserter(out),
                    "{}{}  {}  {}  {}\n",
@@ -188,7 +176,7 @@ void append_quotes(std::string& out, const StatusSnapshot& s, std::int64_t now_n
                                                money(q.working_qty_raw),
                                                q.working_orders),
           obstacle,
-          q.block_since_ns == 0 ? std::string("-") : fmt_duration_s(now_ns - q.block_since_ns),
+          q.block_since_ns == 0 ? std::string("-") : duration_text(now_ns - q.block_since_ns),
           note.empty() ? std::string_view("-") : note,
           budget,
           stuck ? reset(color) : "");
@@ -404,6 +392,23 @@ std::string format_status_rejects(const StatusRejectCount* entries, std::uint64_
   return out;
 }
 
+std::string utc_text(std::int64_t wall_ns) {
+  const std::int64_t s = floor_div(wall_ns, std::int64_t{1'000'000'000});
+  const std::int64_t day = floor_div(s, std::int64_t{86'400});
+  const std::int64_t sod = s - day * 86'400;
+  const CivilDate c = civil_date(day);
+  const std::string seconds = sod % 60 != 0 ? fmt::format(":{:02}", sod % 60) : std::string();
+  return fmt::format(
+      "{:04}-{:02}-{:02} {:02}:{:02}{}Z", c.y, c.m, c.d, sod / 3600, sod / 60 % 60, seconds);
+}
+
+std::string duration_text(std::int64_t ns) {
+  const std::int64_t s = std::max<std::int64_t>(ns, 0) / 1'000'000'000;
+  if (s < 60) return fmt::format("{}s", s);
+  if (s < 3600) return fmt::format("{}m{:02}s", s / 60, s % 60);
+  return fmt::format("{}h{:02}m{:02}s", s / 3600, (s / 60) % 60, s % 60);
+}
+
 std::string default_status_path(std::string_view engine_name) {
   return fmt::format("/dev/shm/fastmm-{}.status", engine_name);
 }
@@ -504,7 +509,7 @@ bool StatusReader::open(const std::string& path, std::string* error) {
   return true;
 }
 
-bool StatusReader::read(StatusSnapshot& out) const {
+bool StatusReader::read(StatusSnapshot& out) {
   if (seg_ == nullptr) return false;
   // The next session, or an upgraded one, has put its own file there.
   if (detail::replaced(path_, {dev_, ino_, static_cast<off_t>(bytes_)}) &&
@@ -606,12 +611,13 @@ std::string format_status(const StatusSnapshot& s, std::int64_t now_ns, bool col
     kill += fmt::format("  {}WINDOW {}{}", color ? "\x1b[33m" : "", open_windows, reset(color));
   }
   fmt::format_to(std::back_inserter(out),
-                 "state      {}{}{}{}  uptime={}  updated {:.1f}s ago\n\n",
+                 "state      {}{}{}{}  uptime={}{}  updated {:.1f}s ago\n\n",
                  paint(color, state),
                  state,
                  reset(color),
                  kill,
-                 fmt_duration_s(s.updated_ns - s.started_ns),
+                 duration_text(s.updated_ns - s.started_ns),
+                 planned_end(s),
                  static_cast<double>(std::max<std::int64_t>(age_ns, 0)) / 1e9);
   // A dry run's orders are on paper (live/paper_venue.hpp): what the engine would have sent.
   fmt::format_to(std::back_inserter(out),
@@ -1194,12 +1200,13 @@ std::string format_gateway_status(const StatusSnapshot& s, std::int64_t now_ns, 
   if (s.kill_latched != 0)
     kill += fmt::format("  {}LATCHED{}", color ? "\x1b[31m" : "", reset(color));
   fmt::format_to(it,
-                 "state      {}{}{}{}  uptime={}  updated {:.1f}s ago\n\n",
+                 "state      {}{}{}{}  uptime={}{}  updated {:.1f}s ago\n\n",
                  paint(color, state),
                  state,
                  reset(color),
                  kill,
-                 fmt_duration_s(s.updated_ns - s.started_ns),
+                 duration_text(s.updated_ns - s.started_ns),
+                 planned_end(s),
                  static_cast<double>(std::max<std::int64_t>(age_ns, 0)) / 1e9);
   fmt::format_to(it,
                  "account    net_pnl={} realized={} unrealized={} fees={} carried={} "
@@ -1242,7 +1249,7 @@ std::string format_gateway_status(const StatusSnapshot& s, std::int64_t now_ns, 
                    a.epoch,
                    name_of(a.engine, sizeof a.engine),
                    a.pid,
-                   fmt_duration_s(s.updated_ns - a.attached_ns),
+                   duration_text(s.updated_ns - a.attached_ns),
                    a.md_dropped,
                    refusals_text(a.refused),
                    owned_instruments(s, i));
@@ -1388,7 +1395,7 @@ std::string format_status_json(const StatusSnapshot& s) {
   auto it = std::back_inserter(out);
   fmt::format_to(it,
                  "{{\"kind\": \"engine\", \"version\": {}, \"pid\": {}, \"session_id\": {}, "
-                 "\"state\": \"{}\", "
+                 "\"state\": \"{}\", \"ends_ns\": {}, "
                  "\"engine\": {}, \"strategy\": {}, \"events\": {}, \"book_updates\": {}, "
                  "\"orders_sent\": {}, \"cancels_sent\": {}, \"replaces_sent\": {}, \"fills\": {}, "
                  "\"risk_rejects\": {}, \"venue_rejects\": {}, \"balance_withheld\": {}, "
@@ -1409,6 +1416,7 @@ std::string format_status_json(const StatusSnapshot& s) {
                  s.pid,
                  s.session_id,
                  to_string(s.state),
+                 s.ends_ns,
                  json_string(name_of(s.engine_name, sizeof s.engine_name)),
                  json_string(name_of(s.strategy, sizeof s.strategy)),
                  s.events,
@@ -1656,6 +1664,7 @@ std::string format_gateway_json(const StatusSnapshot& s) {
   fmt::format_to(it,
                  "{{\"kind\": \"gateway\", \"version\": {}, \"pid\": {}, \"state\": \"{}\", "
                  "\"gateway\": {}, \"dry_run\": {}, \"started_ns\": {}, \"updated_ns\": {}, "
+                 "\"ends_ns\": {}, "
                  "\"kill_active\": {}, \"kill_reason\": \"{}\", \"kill_latched\": {}, "
                  "\"account\": {{\"net_pnl\": {}, \"realized\": {}, \"unrealized\": {}, "
                  "\"fees\": {}, \"carried\": {}, \"gross_exposure\": {}, \"net_exposure\": {}, "
@@ -1668,6 +1677,7 @@ std::string format_gateway_json(const StatusSnapshot& s) {
                  s.dry_run != 0,
                  s.started_ns,
                  s.updated_ns,
+                 s.ends_ns,
                  g.kill_active != 0,
                  to_string(static_cast<KillReason>(s.kill_reason)),
                  s.kill_latched != 0,
