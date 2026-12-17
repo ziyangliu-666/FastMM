@@ -133,9 +133,10 @@ static int run(int argc, char** argv) {
       }
     }
     std::string frame;
+    const bool have = reader.is_open() && reader.read(snap);
     // A writer of another build: its layout differs, so say so instead of waiting silently.
     const std::uint32_t version = reader.segment_version();
-    if (reader.is_open() && reader.read(snap)) {
+    if (have) {
       frame = json ? fastmm::format_status_json(snap)
                    : fastmm::format_status(snap, fastmm::wall_now().ns, color);
       // The process behind a session that still runs, from /proc: what the host did to it.

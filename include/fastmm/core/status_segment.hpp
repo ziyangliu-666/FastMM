@@ -15,6 +15,8 @@
 #include "fastmm/core/reject_counters.hpp"
 #include "fastmm/core/transfer_lane.hpp"
 
+#include <sys/types.h>
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -539,8 +541,9 @@ void set_status_rejects(StatusRejectCount* dst, const RejectCounts& c);
 // the same configuration and so the same name.
 [[nodiscard]] std::string default_gateway_status_path(std::string_view engine_name);
 
-// One writer (fastmm-live's control thread). The file is created or truncated on open and left in
-// place on close, so a monitor can still show the final "stopped" snapshot.
+// One writer (fastmm-live's control thread). open() puts a new file at the path (a reader of the
+// one before keeps it, whole, until it looks again) and close() leaves it there, so a monitor can
+// still show the final "stopped" snapshot.
 class StatusWriter {
  public:
   StatusWriter() noexcept = default;
@@ -573,8 +576,9 @@ class StatusReader {
   [[nodiscard]] bool open(const std::string& path, std::string* error);
   [[nodiscard]] bool is_open() const noexcept { return seg_ != nullptr; }
   // A consistent copy, or false if the writer kept it busy for all retries or the file does not
-  // hold a compatible snapshot. The tables are resized to the rows the writer published.
-  [[nodiscard]] bool read(StatusSnapshot& out) const;
+  // hold a compatible snapshot. The tables are resized to the rows the writer published. Follows
+  // the path: once another session has put its file there, that one is opened and read.
+  [[nodiscard]] bool read(StatusSnapshot& out);
   // The version of the status segment in the open file, 0 if it holds none (not yet published or
   // not a status file). Differs from kStatusVersion when a writer of another build owns the file.
   // After open() refused a file because it holds a segment of another version, that version.
@@ -585,6 +589,9 @@ class StatusReader {
   struct Segment;
   const Segment* seg_ = nullptr;
   std::size_t bytes_ = 0;
+  std::string path_;  // the file mapped, and which one it was
+  dev_t dev_ = 0;
+  ino_t ino_ = 0;
   std::uint32_t refused_version_ = 0;
 };
 

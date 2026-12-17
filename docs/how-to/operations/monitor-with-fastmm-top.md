@@ -139,7 +139,7 @@ An engine thread with involuntary switches is being preempted by another task on
 curl -s http://127.0.0.1:9109/metrics | head
 ```
 
-A scrape reads the status file in `fastmm-top`'s process and never reaches `fastmm-live`. The exporter serves one request at a time and answers `fastmm_up 0` while no session publishes.
+A scrape reads the status file in `fastmm-top`'s process and never reaches `fastmm-live`. The exporter serves one request at a time and answers `fastmm_up 0` while it can read no snapshot, and says why on stderr. A session that restarts is picked up by itself; after an upgrade restart the exporter too, from the same build.
 
 It listens on `127.0.0.1` by default. `--metrics 0.0.0.0:9109` or `--metrics '[::]:9109'` exposes it on the network, with no authentication or TLS.
 

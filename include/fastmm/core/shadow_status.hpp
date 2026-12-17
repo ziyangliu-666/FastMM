@@ -4,6 +4,8 @@
 // sequence counter, like the session's own status file (status_segment.hpp), which it sits beside:
 // a reader copies the snapshot and keeps it when the counter was even and unchanged across the
 // copy. The shadow writes it from its own process; the session never touches it.
+#include <sys/types.h>
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -99,7 +101,7 @@ class ShadowStatusWriter {
   ~ShadowStatusWriter();
   ShadowStatusWriter(const ShadowStatusWriter&) = delete;
   ShadowStatusWriter& operator=(const ShadowStatusWriter&) = delete;
-  // Creates or truncates the file; false fills `error`.
+  // Puts a new file at the path; false fills `error`.
   [[nodiscard]] bool open(const std::string& path, std::string* error);
   void write(const ShadowStatus& s) noexcept;
 
@@ -117,11 +119,15 @@ class ShadowStatusReader {
   // False: no such file, or one of another build's layout.
   [[nodiscard]] bool open(const std::string& path);
   [[nodiscard]] bool is_open() const noexcept { return map_ != nullptr; }
-  [[nodiscard]] bool read(ShadowStatus& out) const noexcept;
+  // Follows the path: once a newer fastmm-shadow has put its file there, that one is read.
+  [[nodiscard]] bool read(ShadowStatus& out);
+  void close() noexcept;
 
  private:
   const void* map_ = nullptr;
-  std::size_t len_ = 0;
+  std::string path_;
+  dev_t dev_ = 0;
+  ino_t ino_ = 0;
 };
 
 // The section fastmm-top draws under the session's status.

@@ -160,6 +160,34 @@ TEST_CASE("core.status_segment: missing, short and foreign files are rejected") 
   std::remove(foreign.c_str());
 }
 
+TEST_CASE("core.status_segment: a reader follows the path to the next session's file") {
+  // The next session has another instrument table, larger or smaller, so another file size. The
+  // file a reader has mapped is neither cut (a read past the end is SIGBUS) nor left stale.
+  const std::string path = tmp_path("next-session.status");
+  std::string err;
+  StatusReader r;
+  StatusSnapshot got;
+  std::uint64_t session = 0;
+  for (const std::uint32_t rows : {4U, 4000U, 4U}) {
+    INFO(rows);
+    StatusWriter w;
+    REQUIRE_MESSAGE(w.open(path, &err, StatusTables{rows, rows, 0}), err);
+    if (!r.is_open()) REQUIRE_MESSAGE(r.open(path, &err), err);
+    StatusSnapshot s = sample();
+    s.session_id = ++session;
+    s.quotes.resize(rows);
+    s.perps.resize(rows);
+    w.publish(s);
+    REQUIRE(r.read(got));
+    CHECK(got.session_id == session);
+    CHECK(got.quotes.size() == rows);
+    CHECK(got.perps.size() == rows);
+  }
+  std::remove(path.c_str());
+  REQUIRE(r.read(got));  // the last snapshot, while nothing has replaced it
+  CHECK(got.session_id == session);
+}
+
 TEST_CASE("core.status_segment: the dashboard shows state, engine, latency and venues") {
   StatusSnapshot s = sample();
   std::string frame = format_status(s, s.updated_ns + 500'000'000, false);

@@ -17,6 +17,7 @@
 
 #include <cerrno>
 #include <charconv>
+#include <cstdio>
 #include <cstring>
 #include <string_view>
 
@@ -149,6 +150,7 @@ void MetricsServer::serve(const std::string& status_path,
   ShadowStatusReader shadow_reader;
   ShadowStatus shadow;
   std::string request(kRequestMax, '\0');
+  std::string said;  // why the last scrape got no snapshot, as logged
   while (stop.load() == 0) {
     pollfd p{fd_, POLLIN, 0};
     const int ready = ::poll(&p, 1, kPollMs);
@@ -172,7 +174,20 @@ void MetricsServer::serve(const std::string& status_path,
       const std::string shadow_text = shadow_reader.read(shadow)
                                           ? shadow_status_prometheus(shadow, wall_now().ns)
                                           : std::string();
-      if (reader.is_open() && reader.read(snapshot))
+      const bool have = reader.is_open() && reader.read(snapshot);
+      // Why not goes to stderr, once: a session upgraded under this exporter looks the same to a
+      // scraper as one that is down.
+      if (have) {
+        error.clear();
+      } else if (const std::uint32_t v = reader.segment_version(); v != 0 && v != kStatusVersion) {
+        error = status_version_mismatch(v);
+      } else if (error.empty()) {
+        error = "nothing published yet";
+      }
+      if (error != said && !error.empty())
+        std::fprintf(stderr, "fastmm-top: %s: %s\n", status_path.c_str(), error.c_str());
+      said = error;
+      if (have)
         respond(client,
                 "200 OK",
                 "text/plain; version=0.0.4; charset=utf-8",

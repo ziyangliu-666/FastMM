@@ -1,5 +1,7 @@
 #include "fastmm/core/shadow_status.hpp"
 
+#include "shared_file.hpp"
+
 #include <fmt/format.h>
 
 #include <fcntl.h>
@@ -99,25 +101,9 @@ ShadowStatusWriter::~ShadowStatusWriter() {
 }
 
 bool ShadowStatusWriter::open(const std::string& path, std::string* error) {
-  const int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-  if (fd < 0) {
-    if (error != nullptr) *error = std::strerror(errno);
-    return false;
-  }
   len_ = sizeof(Segment);
-  if (::ftruncate(fd, static_cast<off_t>(len_)) != 0) {
-    if (error != nullptr) *error = std::strerror(errno);
-    ::close(fd);
-    return false;
-  }
-  void* p = ::mmap(nullptr, len_, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-  ::close(fd);
-  if (p == MAP_FAILED) {
-    if (error != nullptr) *error = std::strerror(errno);
-    return false;
-  }
-  map_ = p;
-  return true;
+  map_ = detail::map_new_file(path, len_, error);
+  return map_ != nullptr;
 }
 
 void ShadowStatusWriter::write(const ShadowStatus& s) noexcept {
@@ -131,10 +117,16 @@ void ShadowStatusWriter::write(const ShadowStatus& s) noexcept {
 }
 
 ShadowStatusReader::~ShadowStatusReader() {
-  if (map_ != nullptr) ::munmap(const_cast<void*>(map_), len_);
+  close();
+}
+
+void ShadowStatusReader::close() noexcept {
+  if (map_ != nullptr) ::munmap(const_cast<void*>(map_), sizeof(Segment));
+  map_ = nullptr;
 }
 
 bool ShadowStatusReader::open(const std::string& path) {
+  close();
   const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
   if (fd < 0) return false;
   struct stat st {};
@@ -146,12 +138,17 @@ bool ShadowStatusReader::open(const std::string& path) {
   ::close(fd);
   if (p == MAP_FAILED) return false;
   map_ = p;
-  len_ = sizeof(Segment);
+  path_ = path;
+  dev_ = st.st_dev;
+  ino_ = st.st_ino;
   return true;
 }
 
-bool ShadowStatusReader::read(ShadowStatus& out) const noexcept {
+bool ShadowStatusReader::read(ShadowStatus& out) {
   if (map_ == nullptr) return false;
+  if (detail::replaced(path_, {dev_, ino_, static_cast<off_t>(sizeof(Segment))}) &&
+      !open(std::string(path_)))
+    return false;
   const auto* seg = static_cast<const Segment*>(map_);
   for (int attempt = 0; attempt < 64; ++attempt) {
     const std::uint64_t a = seg->seq.load(std::memory_order_acquire);

@@ -1,5 +1,7 @@
 #include "fastmm/core/status_segment.hpp"
 
+#include "shared_file.hpp"
+
 #include "fastmm/core/capacity.hpp"
 #include "fastmm/core/engine_runner.hpp"
 #include "fastmm/core/enums.hpp"
@@ -421,22 +423,8 @@ bool StatusWriter::open(const std::string& path, std::string* error, StatusTable
     tables = {n, n, 0};
   }
   const std::size_t bytes = segment_bytes(tables.quotes, tables.perps, tables.positions);
-  const int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-  if (fd < 0) {
-    if (error != nullptr) *error = errno_text("open");
-    return false;
-  }
-  if (::ftruncate(fd, static_cast<off_t>(bytes)) != 0) {
-    if (error != nullptr) *error = errno_text("ftruncate");
-    ::close(fd);
-    return false;
-  }
-  void* p = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-  ::close(fd);
-  if (p == MAP_FAILED) {
-    if (error != nullptr) *error = errno_text("mmap");
-    return false;
-  }
+  void* p = detail::map_new_file(path, bytes, error);
+  if (p == nullptr) return false;
   seg_ = new (p) Segment();  // zeroed file: a valid, empty layout
   seg_->quote_room = tables.quotes;
   seg_->perp_room = tables.perps;
@@ -502,6 +490,7 @@ bool StatusReader::open(const std::string& path, std::string* error) {
     return false;
   }
   void* p = ::mmap(nullptr, static_cast<std::size_t>(size), PROT_READ, MAP_SHARED, fd, 0);
+  const detail::FileId id = detail::file_id(fd);
   ::close(fd);
   if (p == MAP_FAILED) {
     if (error != nullptr) *error = errno_text("mmap");
@@ -509,11 +498,18 @@ bool StatusReader::open(const std::string& path, std::string* error) {
   }
   seg_ = static_cast<const Segment*>(p);
   bytes_ = static_cast<std::size_t>(size);
+  path_ = path;
+  dev_ = id.dev;
+  ino_ = id.ino;
   return true;
 }
 
 bool StatusReader::read(StatusSnapshot& out) const {
   if (seg_ == nullptr) return false;
+  // The next session, or an upgraded one, has put its own file there.
+  if (detail::replaced(path_, {dev_, ino_, static_cast<off_t>(bytes_)}) &&
+      !open(std::string(path_), nullptr))
+    return false;
   const auto* base = reinterpret_cast<const std::byte*>(seg_);
   for (int attempt = 0; attempt < 1000; ++attempt) {
     const std::uint64_t s1 = seg_->seq.load(std::memory_order_acquire);

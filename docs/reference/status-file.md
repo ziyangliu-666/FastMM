@@ -10,7 +10,7 @@
 | Other path, none | `--status <path>`, `--no-status` | the same flags |
 | Writer | the control thread | the main thread |
 
-- The writer creates or truncates the file at start-up and rewrites the snapshot every 250 ms.
+- The writer puts a new file in place of the old one at start-up (created as `<file>.new`, then renamed) and rewrites the snapshot every 250 ms.
 - The engine refreshes the counters and latencies every `[engine] latency_publish_ms` (default 1 s).
 - The file stays after exit; the last snapshot shows `stopped` and the final numbers.
 
