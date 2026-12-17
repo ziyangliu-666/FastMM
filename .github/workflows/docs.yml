@@ -54,10 +54,10 @@ jobs:
           cache-dependency-path: docs/requirements.txt
 
       - name: doxygen (the C++ reference)
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends doxygen
-          doxygen --version
+        uses: ./.github/actions/setup
+        with:
+          packages: --no-install-recommends doxygen
+          cpm: "false"
 
       - run: pip install --requirement docs/requirements.txt
 

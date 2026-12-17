@@ -1,0 +1,47 @@
+name: set up a build
+description: >-
+  Installs apt packages, restores the CPM source cache and, when `ccache-key` is given, a ccache
+  entry that the end of the job saves.
+inputs:
+  packages:
+    description: apt packages, separated by spaces
+    required: true
+  cpm:
+    description: restore the CPM source cache (CPM_SOURCE_CACHE)
+    default: "true"
+  ccache-key:
+    description: name of the ccache entry; none without it
+    default: ""
+  ccache-size:
+    default: 1G
+  ccache-save:
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - name: install packages
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      # The runner image's Microsoft source is not needed and answers 403 at times, which fails the
+      # update; the retries cover a mirror that is down for a moment.
+      run: |
+        sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
+        for try in 1 2 3; do
+          if sudo apt-get -o Acquire::Retries=3 update && sudo apt-get install -y $PACKAGES; then
+            exit 0
+          fi
+          sleep $((try * 15))
+        done
+        exit 1
+    - uses: actions/cache@v4
+      if: inputs.cpm == 'true'
+      with:
+        path: ~/.cache/CPM
+        key: cpm-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/CPM.cmake') }}
+    - uses: hendrikmuhs/ccache-action@v1.2
+      if: inputs.ccache-key != ''
+      with:
+        key: ${{ inputs.ccache-key }}
+        max-size: ${{ inputs.ccache-size }}
+        save: ${{ inputs.ccache-save }}

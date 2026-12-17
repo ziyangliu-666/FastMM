@@ -1,10 +1,10 @@
 name: CI
-# Pushes and pull requests run lint, the gcc build without LTO and its tests (sharded over four
-# runners, one of which builds examples/external-project against an install), the benchmark budgets
-# on an LTO build, Autobahn and the Python wheel; a push that only changes documentation or the
+# Pushes and pull requests run lint, the gcc build without LTO and its tests (four runners, each
+# building what its tests need), the benchmark budgets on an LTO build, Autobahn and the Python
+# wheel; a push that only changes documentation or the
 # site's build (mkdocs.yml, tools/mkdocs_*) runs lint alone. Weekly and on manual dispatch ("Run
 # workflow") the full set adds the LTO gcc build with every test and the external project,
-# clang-tidy, the sanitizer builds, the clang build, the optional codecs and the Docker smoke test.
+# clang-tidy, the sanitizer builds, the clang build and the Docker smoke test.
 # Runners: 4 vCPUs, 16 GB (public repository).
 on:
   push:
@@ -49,8 +49,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: install tools
-        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update && sudo apt-get install -y clang-format-18
+      - uses: ./.github/actions/setup
+        with:
+          packages: clang-format-18
+          cpm: "false"
       - name: clang-format
         run: CLANG_FORMAT=clang-format-18 ./scripts/format.sh --check
       - name: generated SBE flyweights are up to date
@@ -81,12 +83,9 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: install tools
-        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update && sudo apt-get install -y clang-tidy-18 ninja-build libssl-dev && cmake --version
-      - uses: actions/cache@v4
+      - uses: ./.github/actions/setup
         with:
-          path: ~/.cache/CPM
-          key: cpm-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/CPM.cmake') }}
+          packages: clang-tidy-18 ninja-build libssl-dev
       - name: configure (compile_commands.json)
         run: cmake --preset debug -DFASTMM_BUILD_BENCH=OFF
       - name: clang-tidy (bugprone-* and performance-*, the checks that fail the job)
@@ -100,53 +99,62 @@ jobs:
     if: needs.plan.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    # The gcc build of pushes and pull requests: the release-nolto preset (no LTO, so 96 executables
-    # link in seconds), built on four runners that each run a quarter of the work. The integration
-    # tests run one at a time (RUN_SERIAL), which on one runner takes 8 min; the two longest groups
-    # get a runner each. The shards' ctest filters together select every test of the preset.
+    # The gcc build of pushes and pull requests: the release-nolto preset (no LTO, so an executable
+    # links in a second) with the optional codecs, FIX and MDP3. A change to a common header leaves
+    # nothing in ccache, and the whole build then takes a runner 40 minutes; so each shard builds the
+    # targets its tests need, a little over half of the tree. The integration tests run one at a time
+    # (RUN_SERIAL) and take two shards. The filters together select every test of the preset: `rest`
+    # takes what no other shard names, and a suite none of them builds fails there as NOT_BUILT.
     name: gcc ${{ matrix.shard }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - shard: unit
-            tests: -E '^integration\.(gateway|recovery|xmm)'
           - shard: integration-gateway
-            tests: -R '^integration\.gateway'
-          - shard: integration-recovery-xmm
-            tests: -R '^integration\.(recovery|xmm)'
-          - shard: external-project
-            tests: ""
+            targets: fastmm_integration_tests bench/all
+            tests: -R '^(integration\.gateway|bench\.)'
+          - shard: integration
+            targets: fastmm_integration_tests fastmm-replay fastmm-sim-itch
+            tests: -R '^integration\.' -E '^integration\.gateway'
+          - shard: engine
+            targets: >-
+              fastmm_backtest_tests fastmm_codecs_tests fastmm_hotpath_tests fastmm_net_tests
+              fastmm_strategies_tests fastmm_venues_tests
+            tests: -R '^(backtest|codecs|hotpath|net|strategies|venues)\.'
+          - shard: rest
+            targets: >-
+              apps/all examples/cpp/all examples/quickstart/all src/codecs/all src/live/all
+              src/research/all fastmm_config_tests fastmm_core_tests fastmm_docs_tests
+              fastmm_modules_tests fastmm_research_tests fastmm_sim_tests fastmm_store_tests
+              fastmm_xdp_tests fastmm_test_module_backtest fastmm_test_module_conflict
+              fastmm_test_module_live
+            tests: >-
+              -E '^((backtest|bench|codecs|hotpath|integration|net|strategies|venues)\.|fastmm_(backtest|codecs|hotpath|integration|net|strategies|venues)_tests_NOT_BUILT)'
     steps:
       - uses: actions/checkout@v4
-      - name: install
-        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update && sudo apt-get install -y g++-13 ninja-build libssl-dev ccache && cmake --version
-      - uses: hendrikmuhs/ccache-action@v1.2
+      - uses: ./.github/actions/setup
         with:
-          key: gcc-nolto
-          max-size: 1G
-          # One shard saves the cache for every shard (and autobahn), from main only.
-          save: ${{ matrix.shard == 'unit' && github.event_name != 'pull_request' }}
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cache/CPM
-          key: cpm-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/CPM.cmake') }}
+          packages: g++-13 ninja-build libssl-dev ccache
+          ccache-key: gcc-nolto-${{ matrix.shard }}
+          ccache-size: 500M
+          ccache-save: ${{ github.event_name != 'pull_request' }}
       - name: configure
-        run: cmake --preset release-nolto -DCMAKE_CXX_COMPILER=g++-13 -DFASTMM_WERROR=ON
+        run: >-
+          cmake --preset release-nolto -DCMAKE_CXX_COMPILER=g++-13 -DFASTMM_WERROR=ON
+          -DFASTMM_CODEC_FIX=ON -DFASTMM_CODEC_MDP3=ON
       - name: build
         # -k 0: report every compile error in one run instead of stopping at the first one
-        run: cmake --build --preset release-nolto -j$(nproc) -- -k 0
+        run: cmake --build --preset release-nolto -j$(nproc) --target ${{ matrix.targets }} -- -k 0
       - name: docs (command-line reference is up to date)
-        if: matrix.shard == 'unit'
+        if: matrix.shard == 'rest'
         run: python3 tools/docs_cli_help.py --check --bin build/release-nolto/bin
       - name: test
-        if: matrix.tests != ''
         # Includes the labels examples (quick start, C++ examples), tutorial (its unit test, C++
         # backtest and scripts/docs/tutorial.sh up to the simulated exchange on a free port) and
         # docs (strategy API doc test, public headers compile alone).
-        run: ctest --preset release-nolto -j$(nproc) ${{ matrix.tests }}
+        run: ctest --preset release-nolto -j$(nproc) --no-tests=error ${{ matrix.tests }}
       - name: install + external project
-        if: matrix.shard == 'external-project'
+        if: matrix.shard == 'rest'
         # examples/external-project against the install prefix: strategy lists, a synthetic backtest,
         # 15 s of live trading against fastmm-sim-exchange, a verified replay of that journal.
         run: |
@@ -167,29 +175,26 @@ jobs:
     # --slack 0.10, scripts/bench.sh + check_budgets.py).
     steps:
       - uses: actions/checkout@v4
-      - name: install
-        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update && sudo apt-get install -y g++-13 ninja-build libssl-dev ccache
-      - uses: hendrikmuhs/ccache-action@v1.2
+      - uses: ./.github/actions/setup
         with:
-          key: bench-lto
-          max-size: 2G
-          save: ${{ github.event_name != 'pull_request' }}
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cache/CPM
-          key: cpm-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/CPM.cmake') }}
+          packages: g++-13 ninja-build libssl-dev ccache
+          ccache-key: bench-lto
+          ccache-size: 2G
+          ccache-save: ${{ github.event_name != 'pull_request' }}
       - name: configure
-        run: cmake --preset release -DCMAKE_CXX_COMPILER=g++-13 -DFASTMM_WERROR=ON
+        run: >-
+          cmake --preset release -DCMAKE_CXX_COMPILER=g++-13 -DFASTMM_WERROR=ON
+          -DFASTMM_CODEC_FIX=ON -DFASTMM_CODEC_MDP3=ON
       - name: build the benchmarks
         run: >-
           cmake --build --preset release -j$(nproc) --target bench_book bench_risk bench_oms
-          bench_quote_manager bench_logger bench_journal bench_codecs_nasdaq bench_tick_to_order
-          -- -k 0
+          bench_quote_manager bench_logger bench_journal bench_codecs_nasdaq bench_codecs_fix
+          bench_codecs_mdp3 bench_tick_to_order -- -k 0
       - name: benchmark budgets (subset)
         run: |
           mkdir -p bench/results/ci
           for b in bench_book bench_risk bench_oms bench_quote_manager bench_logger bench_journal \
-                   bench_codecs_nasdaq; do
+                   bench_codecs_nasdaq bench_codecs_fix bench_codecs_mdp3; do
             ./build/release/bin/bench/$b --benchmark_min_time=0.1s --benchmark_repetitions=3 \
               --benchmark_out_format=json --benchmark_out="bench/results/ci/$b.json"
           done
@@ -218,16 +223,11 @@ jobs:
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
-      - name: install
-        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update && sudo apt-get install -y ${{ matrix.pkgs }} ninja-build libssl-dev ccache && cmake --version
-      - uses: hendrikmuhs/ccache-action@v1.2
+      - uses: ./.github/actions/setup
         with:
-          key: ${{ matrix.name }}
-          max-size: 3G
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cache/CPM
-          key: cpm-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/CPM.cmake') }}
+          packages: ${{ matrix.pkgs }} ninja-build libssl-dev ccache
+          ccache-key: ${{ matrix.name }}
+          ccache-size: 3G
       - name: free disk for the sanitizer build
         if: contains(matrix.preset, 'asan')
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc && df -h /
@@ -248,43 +248,6 @@ jobs:
           cmake --install build/release --prefix build/install
           CXX=${{ matrix.cxx }} JOBS=$(nproc) ./scripts/ci-external-project.sh build/release build/install build/external-project
 
-  optional-codecs:
-    needs: plan
-    if: needs.plan.outputs.full == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    # FIX 4.4 and CME MDP 3.0 have no venue behind them yet, so the default build leaves them out
-    # (docs/reference/codecs/fix.md, cme-mdp3.md). This job is the one that compiles and tests
-    # them, and runs their benchmarks against bench/ci_budget.toml.
-    steps:
-      - uses: actions/checkout@v4
-      - name: install
-        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update && sudo apt-get install -y g++-13 ninja-build libssl-dev ccache
-      - uses: hendrikmuhs/ccache-action@v1.2
-        with:
-          key: optional-codecs
-          max-size: 2G
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cache/CPM
-          key: cpm-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/CPM.cmake') }}
-      - name: configure
-        run: >-
-          cmake --preset release -DCMAKE_CXX_COMPILER=g++-13 -DFASTMM_WERROR=ON
-          -DFASTMM_CODEC_FIX=ON -DFASTMM_CODEC_MDP3=ON
-      - name: build
-        run: cmake --build --preset release -j$(nproc) -- -k 0
-      - name: test
-        run: ctest --preset release -j$(nproc) -R '^(codecs|hotpath|bench)\.'
-      - name: benchmark budgets (FIX, MDP3)
-        run: |
-          mkdir -p bench/results/ci
-          for b in bench_codecs_fix bench_codecs_mdp3; do
-            ./build/release/bin/bench/$b --benchmark_min_time=0.1s --benchmark_repetitions=3 \
-              --benchmark_out_format=json --benchmark_out="bench/results/ci/$b.json"
-          done
-          python3 tools/check_budgets.py bench/results/ci --slack 2 --hosted
-
   autobahn:
     needs: plan
     if: needs.plan.outputs.code == 'true'
@@ -295,16 +258,11 @@ jobs:
     # case fails the job; the JSON and HTML reports are uploaded either way.
     steps:
       - uses: actions/checkout@v4
-      - name: install
-        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update && sudo apt-get install -y g++-13 ninja-build libssl-dev ccache
-      - uses: hendrikmuhs/ccache-action@v1.2
+      - uses: ./.github/actions/setup
         with:
-          key: gcc-nolto
-          save: false
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cache/CPM
-          key: cpm-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/CPM.cmake') }}
+          packages: g++-13 ninja-build libssl-dev ccache
+          ccache-key: gcc-nolto-engine
+          ccache-save: "false"
       - name: configure
         run: cmake --preset release-nolto -DCMAKE_CXX_COMPILER=g++-13 -DFASTMM_WERROR=ON
       - name: build
@@ -356,16 +314,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
-      - name: install
-        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update && sudo apt-get install -y g++-13 ninja-build ccache && python -m pip install --upgrade pip
-      - uses: hendrikmuhs/ccache-action@v1.2
+      - uses: ./.github/actions/setup
         with:
-          key: python-wheel
-          save: ${{ github.event_name != 'pull_request' }}
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cache/CPM
-          key: cpm-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/CPM.cmake') }}
+          packages: g++-13 ninja-build ccache
+          ccache-key: python-wheel
+          ccache-save: ${{ github.event_name != 'pull_request' }}
       - name: wheel (scikit-build-core, FASTMM_BUILD_NET=OFF)
         run: CXX=g++-13 pip wheel . -w dist --no-deps -v
       - name: install wheel + test deps
@@ -390,10 +343,10 @@ jobs:
     # hendrikmuhs/ccache-action saves a new entry per run, named by the time. The repository's
     # caches are capped at 10 GB, evicted least recently used first, and an entry nobody reads for
     # 7 days goes too: the pushes' copies and the week between two scheduled runs left the weekly
-    # jobs (build-test, optional-codecs) with no cache, and a cold gcc-asan build alone takes 50-70
+    # jobs (build-test) with no cache, and a cold gcc-asan build alone takes 50-70
     # minutes. This job keeps only the newest entry of each key on the ref, and on every push to
     # main reads the weekly jobs' entries so they last to the next scheduled run.
-    needs: [lint, clang-tidy, gcc, bench-budgets, build-test, optional-codecs, autobahn, docker, python]
+    needs: [lint, clang-tidy, gcc, bench-budgets, build-test, autobahn, docker, python]
     if: always() && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -401,7 +354,7 @@ jobs:
       actions: write
     strategy:
       matrix:
-        key: [gcc-release, gcc-asan, clang-release, clang-tsan, optional-codecs]
+        key: [gcc-release, gcc-asan, clang-release, clang-tsan]
     steps:
       - name: keep the weekly entry
         uses: actions/cache/restore@v4

@@ -9,11 +9,9 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update && sudo apt-get install -y g++-13 ninja-build libssl-dev && cmake --version
-      - uses: actions/cache@v4
+      - uses: ./.github/actions/setup
         with:
-          path: ~/.cache/CPM
-          key: cpm-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/CPM.cmake') }}
+          packages: g++-13 ninja-build libssl-dev
       - name: bench (release, portable flags; hosted runners are noisy)
         run: CPM_SOURCE_CACHE=~/.cache/CPM ./scripts/bench.sh --preset release --cpu 1 --min-time 0.2s
       - name: compare to baseline (advisory)
