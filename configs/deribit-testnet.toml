@@ -74,7 +74,7 @@ enabled = true
 
 [[instruments]]
 venue = "deribit"
-symbol = "BTC-25DEC26-76000-C"
+symbol = "BTC-24SEP27-48000-C"
 base = "BTC"
 quote = "BTC"
 asset_class = "option"
@@ -82,13 +82,13 @@ tick = "0.0001"
 lot = "0.1"
 contract_multiplier = "1"
 option_type = "call"
-strike = "76000"
-expiry = "2026-12-25T08:00:00Z"
+strike = "48000"
+expiry = "2027-09-24T08:00:00Z"
 enabled = true
 
 [[instruments]]
 venue = "deribit"
-symbol = "BTC-25DEC26-76000-P"
+symbol = "BTC-24SEP27-48000-P"
 base = "BTC"
 quote = "BTC"
 asset_class = "option"
@@ -96,13 +96,13 @@ tick = "0.0001"
 lot = "0.1"
 contract_multiplier = "1"
 option_type = "put"
-strike = "76000"
-expiry = "2026-12-25T08:00:00Z"
+strike = "48000"
+expiry = "2027-09-24T08:00:00Z"
 enabled = true
 
 [[instruments]]
 venue = "deribit"
-symbol = "BTC-25DEC26-78000-C"
+symbol = "BTC-24SEP27-50000-C"
 base = "BTC"
 quote = "BTC"
 asset_class = "option"
@@ -110,8 +110,8 @@ tick = "0.0001"
 lot = "0.1"
 contract_multiplier = "1"
 option_type = "call"
-strike = "78000"
-expiry = "2026-12-25T08:00:00Z"
+strike = "50000"
+expiry = "2027-09-24T08:00:00Z"
 enabled = true
 
 [strategy]

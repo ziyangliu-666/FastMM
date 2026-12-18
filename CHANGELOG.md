@@ -147,6 +147,7 @@ All notable changes are recorded here (Keep a Changelog format).
 ### Fixed
 - core: a timer beyond the wheel's horizon fires at the poll that reaches its expiry, not the next.
 - venues: the orders a cancel-all on order-channel loss takes out end in the engine when its replies are in, not at the reconnect.
+- configs: `deribit-testnet.toml` trades the 24 September 2027 options; its December 2026 ones expire.
 
 ## [0.14.0] - 2026-11-19
 

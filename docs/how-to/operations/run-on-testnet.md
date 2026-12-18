@@ -123,7 +123,7 @@ The sandbox lists fewer products than production, and its thin books do not foll
 
 Create an account on <https://test.deribit.com> and an API key under Account, API. Its client id and secret go into `FASTMM_DERIBIT_CLIENT_ID` and `FASTMM_DERIBIT_CLIENT_SECRET`.
 
-- Instruments expire. The config quotes `BTC-25DEC26-*` options with `options_mm`; after that date reference data fails to load (exit 4). Replace the `[[instruments]]` with names from `public/get_instruments?currency=BTC&kind=option`.
+- Instruments expire. The config quotes `BTC-24SEP27-*` options with `options_mm`; after that date reference data fails to load (exit 4). Replace the `[[instruments]]` with names from `public/get_instruments?currency=BTC&kind=option`.
 - `stale_ms = 15000` and `dead_ms = 35000` sit above the 10 s heartbeat.
 - Set `matching_engine_rate` and `matching_engine_burst` to your account tier.
 - Option prices are in BTC, so the `[risk]` notional limits are BTC amounts.
