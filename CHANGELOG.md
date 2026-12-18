@@ -14,6 +14,7 @@ All notable changes are recorded here (Keep a Changelog format).
 - store: a store opened by this version does not open in 0.14.
 
 ### Added
+- backtest: the summary says why orders were rejected or refused by `[risk]`.
 - core: `InstrumentRules` events change an instrument's tick, lot, limits or trading status live.
 - core: an instrument the venue does not trade is sent nothing, cancels included, until it trades.
 - core: an instrument that trades again has its venue reconcile before quoting resumes.

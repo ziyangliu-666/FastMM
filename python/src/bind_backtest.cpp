@@ -18,6 +18,7 @@
 #include "fastmm/backtest/shadow.hpp"
 #include "fastmm/backtest/sweep.hpp"
 #include "fastmm/backtest/synthetic_source.hpp"
+#include "fastmm/core/reject_counters.hpp"
 
 #include <pybind11/stl.h>
 
@@ -220,6 +221,10 @@ py::dict engine_dict(const RunnerStats& s) {
   d["replaces_sent"] = s.replaces_sent;
   d["fills"] = s.fills;
   d["risk_rejects"] = s.risk_rejects;
+  py::dict by_reason;
+  for (const auto& [reason, n] : nonzero_rejects(s.risk_rejects_by_reason))
+    by_reason[py::str(std::string(to_string(reason)))] = n;
+  d["risk_rejects_by_reason"] = by_reason;
   d["journal_overflows"] = s.journal_overflows;
   d["transport_full"] = s.transport_full;
   d["timers_fired"] = s.timers_fired;
@@ -807,6 +812,7 @@ void bind_backtest(py::module_& m) {
           "stats",
           [](const BacktestResult& r) {
             py::dict d = metrics_dict(r.metrics);
+            d["risk_rejects"] = r.engine.risk_rejects;
             d["kill_reason"] =
                 r.killed() ? py::object(py::str(std::string(to_string(r.engine.kill_reason))))
                            : py::object(py::none());
@@ -815,7 +821,9 @@ void bind_backtest(py::module_& m) {
             return d;
           },
           "Every summary metric: PnL / volume / inventory in quote or base units (float), "
-          "counts and latency percentiles (int, ns); kill_reason and kill_at_s (seconds after "
+          "counts and latency percentiles (int, ns); rejects by the venue and risk_rejects by the "
+          "[risk] checks (their reasons are in engine_stats()['risk_rejects_by_reason']); "
+          "kill_reason and kill_at_s (seconds after "
           "the start) when the kill switch stopped the run, else None.")
       .def(
           "markouts",

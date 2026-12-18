@@ -456,3 +456,47 @@ def test_a_run_the_kill_switch_did_not_stop_says_nothing(example_config):
     assert result.stats()["kill_reason"] is None and result.stats()["kill_at_s"] is None
     assert "stopped" not in result.summary_table()
     assert json.loads(result.summary_json())["kill_reason"] is None
+
+
+def test_the_summary_says_why_orders_were_refused(example_config):
+    cfg = example_config.copy()
+    cfg.duration_s = 2
+    clean = fastmm.run_backtest(cfg, data="synthetic")
+    assert "refused by [risk]" not in clean.summary_table()
+    r = fastmm.run_backtest(cfg, data="synthetic", params={"quote_qty": 1000.0, "max_inventory": 0})
+    n = r.stats()["risk_rejects"]
+    assert n > 0 and r.stats()["orders"] == 0
+    reasons = r.engine_stats()["risk_rejects_by_reason"]
+    assert sum(reasons.values()) == n
+    line = next(ln for ln in r.summary_table().splitlines() if "refused by [risk]" in ln)
+    assert line.split(maxsplit=3)[3] == f"{n} ({', '.join(f'{k} {v}' for k, v in reasons.items())})"
+
+
+def test_the_summary_says_why_the_venue_rejected(example_config):
+    class Crosses(fastmm.Strategy):
+        def on_book(self, ctx, inst, book):
+            if book.valid:
+                ctx.set_quotes(inst, [(book.best_ask[0], 0.001)], [])
+
+    cfg = example_config.copy()
+    cfg.clear_params()
+    cfg.duration_s = 2
+    r = fastmm.run_backtest(cfg, data="synthetic", strategy=Crosses)
+    n = r.stats()["rejects"]
+    assert n > 0
+    assert f"{n} (post-only would cross {n})" in r.summary_table()
+
+
+def test_a_matching_fill_that_takes_the_whole_level_has_a_mid():
+    class Tight(fastmm.Strategy):
+        def on_book(self, ctx, inst, book):
+            if book.valid:
+                ctx.set_quotes(inst, [(book.mid - 1.0, 0.00001)], [(book.mid + 1.0, 0.00001)])
+
+    cfg = fastmm.BacktestConfig.single_instrument("BTCUSDT", tick="0.01", lot="0.00001")
+    cfg.duration_s = 10
+    cfg.fill_model = "matching"
+    r = fastmm.run_backtest(cfg, data="synthetic", strategy=Tight)
+    assert len(r.fills["mid"]) > 20
+    assert (r.fills["mid"] > 0).all()
+    assert r.stats()["capture_fills"] == r.stats()["fills"]

@@ -106,6 +106,22 @@ std::vector<std::string> moved_assets(const BacktestTreasury& t) {
   }
   return out;
 }
+
+// " (post-only would cross 12, invalid price or size 3)"; empty without rejects.
+std::string venue_reject_causes(const sim::SimTransportStats& t) {
+  std::string s;
+  const auto add = [&](std::string_view cause, std::uint64_t n) {
+    if (n != 0) fmt::format_to(std::back_inserter(s), "{}{} {}", s.empty() ? "" : ", ", cause, n);
+  };
+  add("post-only would cross", t.rejects_post_only);
+  add("invalid price or size", t.rejects_invalid);
+  add("insufficient balance", t.rejects_balance);
+  add("rate limit", t.rejects_rate_limit);
+  add("duplicate id", t.rejects_duplicate);
+  add("price levels full", t.rejects_level_full);
+  add("other", t.rejects_other);
+  return s.empty() ? s : " (" + s + ")";
+}
 }  // namespace
 
 std::string BacktestResult::summary_table() const {
@@ -144,7 +160,12 @@ std::string BacktestResult::summary_table() const {
           : fmt::format("{:.4f}", m.max_drawdown));
   row("fills (maker / taker)", fmt::format("{} ({} / {})", m.fills, m.maker_fills, m.taker_fills));
   row("orders / cancels / replaces", fmt::format("{} / {} / {}", m.orders, m.cancels, m.replaces));
-  row("rejects", fmt::format("{}", m.rejects));
+  row("rejects", fmt::format("{}{}", m.rejects, venue_reject_causes(transport)));
+  if (engine.risk_rejects != 0) {
+    row("refused by [risk]",
+        fmt::format(
+            "{} ({})", engine.risk_rejects, format_reject_counts(engine.risk_rejects_by_reason)));
+  }
   row("fills per order", fmt::format("{:.4f}", m.fill_ratio));
   row("spread captured (bps)", fmt::format("{:.3f}", m.spread_captured_bps));
   row("realized spread (bps of notional)",
