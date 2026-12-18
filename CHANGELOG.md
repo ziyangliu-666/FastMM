@@ -7,7 +7,7 @@ All notable changes are recorded here (Keep a Changelog format).
 ### Breaking changes
 - live: the gateway protocol is version 9 (63 venues, room for 8192 known executions); strategies and gateway run from the same build.
 - core: the journal format is version 7 (the trading status in the instrument table, `InstrumentList` records); 0.14 does not read it.
-- apps: the status file is version 33 (63 venue rows; `kill_flags`, `venue_kills` and `reduce_only_venues` are 64-bit); run `fastmm-top` from the same build as `fastmm-live`.
+- apps: the status file is version 34 (63 venue rows; `kill_flags`, `venue_kills` and `reduce_only_venues` are 64-bit; `ends_ns`); run `fastmm-top` from the same build as `fastmm-live`.
 - core: `EngineLiveStats` has no quote or perp table; `IEngineRunner::live_quotes` and `live_perps` return them.
 - python: the hot hook ABI is version 4; hooks cached for version 3 are compiled again.
 - store: schema 16, migrated in place after a copy to `<path>.v15.bak`; its old fills have NULL decision columns.
@@ -125,6 +125,9 @@ All notable changes are recorded here (Keep a Changelog format).
 - bench: `BM_TickToOrder_SimCold/<KiB>` times tick to order after the core's caches and branch predictors were cleared.
 - bench: `bench_json` times the USDⓈ-M bookTicker and the general path of both bookTickers.
 
+- live: the status, `fastmm-ctl status` and Prometheus (`fastmm_ends_in_seconds`) show when `--duration` ends the process, and the log warns before it.
+- deploy: alerts for a session that stopped, one that ends within the hour and an exporter that reads no status.
+- store: a store records the oldest version that reads it, so `fastmm-pnl` and `fastmm.store` open a newer one that only added columns.
 ### Changed
 - venues: the Binance Spot and USDⓈ-M parsers decode a bookTicker in Binance's own layout without simdjson, 115 to 65 ns and 133 to 92 ns.
 - core: `[[windows]]` and `[engine] base_flows` are engine services (`core/service.hpp`) that reach the engine through `Engine::Kernel`.
@@ -147,6 +150,10 @@ All notable changes are recorded here (Keep a Changelog format).
 - store: the limit history keys a factor change `factor.<NAME>.max_net` (was `underlying.<BASE>.max_net`).
 
 ### Fixed
+- core: a restarted session puts a new status file in place, so a running `fastmm-top` follows it instead of crashing on a shorter one or reading nothing.
+- live: a kill state that could not be written (a full disk) is tried again until it is on disk.
+- live: a control reply over 64 KiB arrives whole; one too long for a datagram is cut and says so.
+- codecs: the MDP3 codec compiles again.
 - core: a timer beyond the wheel's horizon fires at the poll that reaches its expiry, not the next.
 - venues: the orders a cancel-all on order-channel loss takes out end in the engine when its replies are in, not at the reconnect.
 - deploy: the systemd units do not restart `fastmm-live` after exit 9.
