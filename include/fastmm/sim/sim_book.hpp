@@ -75,9 +75,13 @@ class SimBook {
     const Levels& v = levels(s);
     return v.empty() ? nullptr : &v.back();
   }
+  // The best level with quantity: during a match the level just traded out is still there, empty.
   [[nodiscard]] Level best_level(Side s) const noexcept {
-    const PriceLevel* l = best(s);
-    return l == nullptr ? Level{} : Level{l->price, l->qty};
+    const Levels& v = levels(s);
+    for (std::size_t i = v.size(); i > 0; --i) {
+      if (!v[i - 1].qty.is_zero()) return Level{v[i - 1].price, v[i - 1].qty};
+    }
+    return Level{};
   }
 
   // Index of the first level at-or-better than `price` scanning from the worst (front).

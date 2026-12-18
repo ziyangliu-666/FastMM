@@ -142,6 +142,31 @@ TEST_CASE("sim.matching: resting limit orders build the book, best at top, updat
   CHECK(f.rec.count(Event::Book) == 4);
 }
 
+TEST_CASE("sim.matching: the top of book during a fill skips the level it emptied") {
+  struct TopAtFill final : MatchingSink {
+    const MatchingEngine* me = nullptr;
+    MatchingEngine::TopOfBook top;
+    void on_ack(const SimOrder&, Timestamp) override {}
+    void on_reject(const NewOrder&, RejectReason, Timestamp) override {}
+    void on_cancel(const SimOrder&, CancelReason, Timestamp) override {}
+    void on_cancel_reject(AccountId, ClientOrderId, InstrumentId, Timestamp) override {}
+    void on_fill(const SimOrder&, const SimOrder&, Price, Qty, Timestamp) override {
+      top = me->top_of_book(InstrumentId{0});
+    }
+    void on_book_change(InstrumentId, Side, Price, Qty, std::uint64_t) override {}
+    void on_trade(InstrumentId, Price, Qty, Side, std::uint64_t, Timestamp) override {}
+  } sink;
+  Fixture f;
+  sink.me = &f.me;
+  f.me.set_sink(&sink);
+  f.submit(0, Side::Buy, "100.00", "1");
+  f.submit(1, Side::Buy, "100.10", "2");
+  f.submit(0, Side::Sell, "100.40", "4");
+  f.submit(0, Side::Sell, "100.10", "2");  // takes all of 100.10
+  CHECK(sink.top.bid == Level{px("100.00"), qt("1")});
+  CHECK(sink.top.ask == Level{px("100.40"), qt("4")});
+}
+
 TEST_CASE("sim.matching: price-time priority and partial fills at one level") {
   Fixture f;
   f.submit(0, Side::Sell, "101", "2");  // id 1, first in queue

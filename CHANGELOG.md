@@ -154,6 +154,7 @@ All notable changes are recorded here (Keep a Changelog format).
 - live: a kill state that could not be written (a full disk) is tried again until it is on disk.
 - live: a control reply over 64 KiB arrives whole; one too long for a datagram is cut and says so.
 - codecs: the MDP3 codec compiles again.
+- sim: under `matching`, a fill that took its whole price level has a venue mid; it was left out of the spread capture and the markouts.
 - core: a timer beyond the wheel's horizon fires at the poll that reaches its expiry, not the next.
 - venues: the orders a cancel-all on order-channel loss takes out end in the engine when its replies are in, not at the reconnect.
 - deploy: the systemd units do not restart `fastmm-live` after exit 9.
