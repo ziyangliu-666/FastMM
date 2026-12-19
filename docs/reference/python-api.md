@@ -38,7 +38,7 @@ r = fastmm.run_backtest(cfg, data="synthetic", strategy=SkewMM, params={"quote_q
 r.strategy, r.outbound_sha256, r.stats()["net_pnl"]
 ```
 
-`fastmm.run_backtest(config, data=None, strategy=None, params=None)`:
+`fastmm.run_backtest(config, data=None, strategy=None, params=None)`, where `config` is a `BacktestConfig` or the path of its TOML file:
 
 | `strategy=` | Runs |
 |---|---|

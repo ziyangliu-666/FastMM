@@ -15,6 +15,7 @@ All notable changes are recorded here (Keep a Changelog format).
 
 ### Added
 - python: `@fastmm.hot` on `on_trade`, with `ctx.trade_side`, `trade_price` and `trade_qty`.
+- python: `run_backtest`, `sweep` and `walk_forward` take the path of a TOML file as the config.
 - backtest: a sweep does not wake a hot strategy without `on_trade` for trades.
 - backtest: the summary says why orders were rejected or refused by `[risk]`.
 - core: `InstrumentRules` events change an instrument's tick, lot, limits or trading status live.

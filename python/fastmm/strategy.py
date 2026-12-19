@@ -22,6 +22,7 @@ import functools
 import inspect
 import math
 import operator
+import os
 import re
 import warnings
 from decimal import Decimal
@@ -477,6 +478,17 @@ def _accepts(fn: Any, nargs: int) -> bool:
 StrategyArg = Union[None, str, Type[Strategy], Strategy]
 
 
+ConfigArg = Union["BacktestConfig", str, "os.PathLike[str]"]
+
+
+def _config(config: Any) -> "BacktestConfig":
+    """A BacktestConfig as it is, or the one the TOML file at a path gives."""
+    if isinstance(config, _core.BacktestConfig):
+        return config
+    if isinstance(config, (str, os.PathLike)):
+        return _core.BacktestConfig.from_toml(os.fspath(config))
+    raise TypeError("config must be a fastmm.BacktestConfig or the path of its TOML file, got "
+                    f"{type(config).__name__}")
 def _instance(strategy: Any) -> Strategy:
     if isinstance(strategy, type) and issubclass(strategy, Strategy):
         return strategy()
@@ -522,17 +534,23 @@ def _named(config: "BacktestConfig", strategy: Any) -> Any:
         cls = resolve_strategy(strategy)
         return strategy if cls is None else cls
     return strategy
+        if cls is None and strategy not in _core.strategies():
+            raise ValueError(f"unknown strategy '{strategy}': neither a registered C++ strategy "
+                             f"({', '.join(_core.strategies())}) nor 'module:Class'; pass a Python "
+                             "strategy as its class")
 
 
-def run_backtest(config: "BacktestConfig", data: Any = None, strategy: StrategyArg = None,
+def run_backtest(config: ConfigArg, data: Any = None, strategy: StrategyArg = None,
                  params: Optional[Mapping[str, Any]] = None, *,
-                 hot_cache: bool = True, slow_delay_ms: float = 0,
+                 hot_cache: bool = True, jit: bool = True, slow_delay_ms: float = 0,
                  max_param_age_ms: Optional[int] = None, fills_capacity: Optional[int] = None,
                  recent_rows: int = 4096) -> "BacktestResult":
     """Run one backtest.
 
     data: None (config.source / config.path), 'synthetic', a .fmj or .csv path, or a dict of numpy
     columns (see docs/python.md).
+    config: a BacktestConfig, or the path of a TOML file for BacktestConfig.from_toml.
+
 
     strategy: None (config.strategy), a registered C++ strategy name, a ``module:Class`` name
     (imported, as ``fastmm run`` does), a fastmm.Strategy subclass (a fresh instance per run) or an
@@ -545,6 +563,10 @@ def run_backtest(config: "BacktestConfig", data: Any = None, strategy: StrategyA
 
     C++ strategies run with the GIL released. A Python strategy holds the GIL for the whole run;
     a hook that raises stops the run and raises StrategyError (original exception as __cause__,
+    jit: False runs @fastmm.hot methods as plain Python instead of compiling them. They send the
+    same orders, more slowly, and print(), breakpoint() and tracebacks work: a hook that
+    raises gives a StrategyError with the exception as its __cause__.
+
     partial result as .result). KeyboardInterrupt and SystemExit from a hook propagate unchanged,
     with the partial result as .result. Hot hooks run with the GIL released; a failing hot hook
     trips the kill switch and raises StrategyError with .status, .fail_code and .kill_reason.
@@ -559,6 +581,7 @@ def run_backtest(config: "BacktestConfig", data: Any = None, strategy: StrategyA
     """
     strategy = _named(config, strategy)
     if strategy is None or isinstance(strategy, str):
+    config = _config(config)
         if params:
             config = config.copy()
             for key, value in params.items():
@@ -580,17 +603,14 @@ def run_backtest(config: "BacktestConfig", data: Any = None, strategy: StrategyA
     instance._fastmm_used = True
     if spec is not None:
         return _run_hot(config, data, instance, name, spec, hot_cache, slow_delay_ms,
-                        max_param_age_ms, fills_capacity, recent_rows)
+                        max_param_age_ms, fills_capacity, recent_rows, jit)
     result, error = _core._run_strategy(config, data, instance, name, list(hooks),
                                         instance.param_values())
     if error is None:
         return result
     exc, hook, now_ns, events = error
     if not isinstance(exc, Exception):  # KeyboardInterrupt, SystemExit
-        try:
-            exc.result = result
-        except AttributeError:  # pragma: no cover
-            pass
+        _attach_result(exc, result)
         raise exc
     raise StrategyError(
         f"{name}.{hook} raised {type(exc).__name__}: {exc} (engine time {now_ns} ns, "
@@ -600,6 +620,13 @@ def run_backtest(config: "BacktestConfig", data: Any = None, strategy: StrategyA
 
 def _max_param_age_ms(config: "BacktestConfig", spec: "_hot_decl.HotSpec",
                       override: Optional[int]) -> int:
+def _attach_result(exc: BaseException, result: "BacktestResult") -> None:
+    try:
+        exc.result = result  # type: ignore[attr-defined]
+    except AttributeError:  # pragma: no cover
+        pass
+
+
     from ._slow import decl as slow_decl
 
     if override is not None:

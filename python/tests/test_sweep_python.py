@@ -10,7 +10,7 @@ import sys
 import pytest
 
 import fastmm
-from conftest import REPO
+from conftest import EXAMPLE_TOML, FIXTURE_FMJ, REPO
 
 sys.path.insert(0, str(REPO / "examples" / "python" / "strategies"))
 
@@ -228,3 +228,18 @@ def test_grid_forms_and_setting_errors(example_config):
         fastmm.sweep(cfg, {"queue_conservatism": [2]}, data="synthetic")
     with pytest.raises(TypeError, match="metric"):
         fastmm.walk_forward(cfg, GRID, folds=1, data="synthetic", metric=3)
+
+
+def test_a_config_can_be_a_path():
+    a = fastmm.run_backtest(EXAMPLE_TOML, data=FIXTURE_FMJ)
+    b = fastmm.run_backtest(fastmm.BacktestConfig.from_toml(EXAMPLE_TOML), data=FIXTURE_FMJ)
+    assert a.outbound_sha256 == b.outbound_sha256
+    [(_, c)] = fastmm.sweep(str(EXAMPLE_TOML), [{}], data=FIXTURE_FMJ)
+    assert c.outbound_sha256 == a.outbound_sha256
+    with pytest.raises(TypeError, match="config must be a fastmm.BacktestConfig or the path"):
+        fastmm.run_backtest({"seed": 1})
+
+
+def test_an_unknown_strategy_name_lists_the_known_ones(example_config):
+    with pytest.raises(ValueError, match=r"unknown strategy 'Mine'.*basic_mm.*as its class"):
+        fastmm.run_backtest(example_config, strategy="Mine")

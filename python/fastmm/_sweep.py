@@ -11,9 +11,30 @@ from __future__ import annotations
 
 import multiprocessing
 import os
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 from . import _core
+from .strategy import (
+    Strategy,
+    _config,
+    _named,
+    _run_hot_points as _run_hot,
+    run_backtest,
+)
+
+if TYPE_CHECKING:  # pragma: no cover
+    from ._core import BacktestResult
 
 # A grid {name: [values]}, every combination, or a list of points [{name: value}].
 Grid = Union[Mapping[str, Sequence[Any]], Sequence[Mapping[str, Any]]]
@@ -33,8 +54,6 @@ def _set_job(job: Tuple[Any, Any, type, List[Tuple[Dict[str, Any], Any]], bool])
 def _strategy_class(config: Any, strategy: Any) -> Optional[type]:
     """None for a registered strategy name (or None naming one), the class for a fastmm.Strategy
     class or a ``module:Class`` name."""
-    from .strategy import Strategy, _named
-
     strategy = _named(config, strategy)
     if strategy is None or isinstance(strategy, str):
         return None
@@ -71,8 +90,6 @@ def _split(cfg: Any, point: Mapping[str, Any]) -> Tuple[Any, Dict[str, Any]]:
 
 def _run_one(cfg: Any, data: Any, cls: type, point: Dict[str, Any], window: Any,
              summary_only: bool) -> Any:
-    from .strategy import run_backtest
-
     if window is not None:
         data = _core._TimeSlice(data, window[0], window[1])
     cfg, params = _split(cfg, point)
@@ -110,9 +127,10 @@ def _run_points(config: Any, data: Any, cls: type, tasks: List[Tuple[Dict[str, A
 
 
 def sweep(config: Any, grid: Grid, data: Any = None, strategy: Any = None, threads: int = 0,
-          verify: int = 0, summary_only: bool = False) -> List[Tuple[Dict[str, Any], Any]]:
-    """Parameter sweep. grid: {name: [values]}, every combination, or a list of points
-    [{name: value}]. A name is a strategy parameter or one of the settings latency_fixed_us,
+          verify: int = 0,
+          summary_only: bool = False) -> List[Tuple[Dict[str, Any], "BacktestResult"]]:
+    """Parameter sweep. config: as in run_backtest. grid: {name: [values]}, every combination, or a
+    list of points [{name: value}]. A name is a strategy parameter or one of the settings latency_fixed_us,
     latency_jitter_us, latency_md_us, latency_md_jitter_us, p_drop, queue_conservatism,
     maker_fee_bps and taker_fee_bps, set as the BacktestConfig attribute of that name. Returns
     [(point, BacktestResult)] in the points' order, a grid's first name varying slowest.
@@ -132,6 +150,7 @@ def sweep(config: Any, grid: Grid, data: Any = None, strategy: Any = None, threa
     summary_only: each result keeps its metrics, counts and markouts but not its fills, equity
     bars and orders.
     """
+    config = _config(config)
     cls = _strategy_class(config, strategy)
     if cls is None:
         out = _core.sweep(config, grid, data, strategy, threads, summary_only)
@@ -154,16 +173,12 @@ def _shares_passes(config: Any, cls: type) -> bool:
 
 def _run_hot_points(config: Any, data: Any, cls: type, points: List[Dict[str, Any]],
                     threads: int, summary_only: bool) -> List[Any]:
-    from .strategy import _run_hot_points as run
-
     cfg = _point_config(config)
-    return run([_split(cfg, p) for p in points], data, cls, threads, summary_only)
+    return _run_hot([_split(cfg, p) for p in points], data, cls, threads, summary_only)
 
 
 def _verify(config: Any, data: Any, strategy: Any, out: List[Tuple[Dict[str, Any], Any]],
             n: int, summary_only: bool) -> None:
-    from .strategy import run_backtest
-
     if n <= 0 or not out:
         return
     for k in range(min(n, len(out))):
@@ -192,6 +207,7 @@ def walk_forward(config: Any, grid: Grid, folds: int, data: Any = None, metric: 
     fill_model='l2_queue' for folds > 1. grid, strategy, threads and summary_only are as in
     fastmm.sweep, each fold's points sharing their passes as a sweep's do.
     """
+    config = _config(config)
     cls = _strategy_class(config, strategy)
     if cls is None:
         return _core.walk_forward(config, grid, folds, data, metric, strategy, threads,
