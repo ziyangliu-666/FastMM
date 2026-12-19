@@ -26,7 +26,7 @@ What to run on a first deploy, what to check each day, and what to do when somet
 
     Add `isolcpus`, `nohz_full` and `rcu_nocbs` for the engine and network cores to the kernel command line yourself, and reboot.
 
-4. Install `deploy/fastmm-live.service` ([Deploy](deploy.md#run-under-systemd)). It restarts after a crash or exit 4, not after exit 2, 3, 5, 6 or 7. Add an `ExecStopPost=` that alerts on `$EXIT_STATUS` in {5, 6, 7}.
+4. Install `deploy/fastmm-live.service` ([Deploy](deploy.md#run-under-systemd)). It restarts after a crash or exit 4, not after exit 2, 3 or 5 to 9. Add an `ExecStopPost=` that alerts on `$EXIT_STATUS` in {5, 6, 7, 9}.
 5. Copy the `[engine]` table from `configs/profiles/production-latency.toml` into your config and set `cpu` and `net_cpus` to your isolated cores. Take nothing else from that file: the rest is simulator configuration with literal passwords.
 6. Size `[risk]` to the account. Every limit is off by default. A session with keys exits 3 without `max_loss` and one of `max_position` or `max_order_notional`.
 7. Give the session an account of its own. It cancels every open order it does not know on its symbols at start-up and after a reconnect ([`cancel_unknown`](../../reference/configuration.md#engine)).
@@ -114,14 +114,7 @@ A crash is any stop that did not log `shutdown took <n> ms (cancel_all ok)`: `ki
 
 Under the shipped unit a crash restarts the process. The new session restores the position from the store, replays the venue's executions since the last stored fill, and cancels the dead process's orders on first connect ([What survives a restart](running-in-production.md#restarts)).
 
-Until then the old orders rest, unless the venue's dead man's switch cancels them:
-
-| Venue | Setting | Default |
-|---|---|---|
-| Binance USDⓈ-M | `dead_mans_switch_ms` | 60 s |
-| Bybit | `dead_mans_switch_s` | off |
-| Deribit | `cancel_on_disconnect` | on |
-| Binance Spot | none | |
+Until then the old orders rest, unless the [venue's own switch](../../reference/venues/connector-behaviour.md#dead-mans-switch) cancels them.
 
 When the session does not restart by itself:
 
@@ -185,12 +178,3 @@ By default the epoch file, kill file and store all live under `runs/`. Losing th
 
 4. Use the `fastmm-top` and `fastmm-replay` of the same build. A replay with a different binary is not expected to match ([Determinism](../../explanation/determinism.md)).
 5. Keep the rolled-back session's journals: they are its only execution record.
-
-## Compatibility
-
-| Artefact | Versioned by | Rule |
-|---|---|---|
-| Journal (`.fmj`) | format version in the header, now 5 | the tools read 1 to 5; pre-v2 journals carry no config or engine clock and replay only as what-if runs |
-| Status file | magic number and version | `fastmm-top` refuses a file from another version |
-| Configuration | none | an unknown key or a wrong type is an error |
-| Public API | breaking changes listed in the CHANGELOG until 1.0 | [Public API and header tiers](../../reference/public-api.md) |

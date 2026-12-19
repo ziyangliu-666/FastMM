@@ -79,5 +79,5 @@ A `[risk]` limit is off when it is `0` or missing ([Configuration](../../referen
 - [ ] You have done a kill-switch drill with this config: a keyed session with open orders, Ctrl-C, the line `shutdown took <n> ms (cancel_all ok)` ([Reading the last lines](kill-switch-and-shutdown.md#reading-the-last-lines)), and no open orders left at the venue.
 - [ ] After every stop, the venue's open-orders page shows no orders, even after `cancel_all ok`. The shutdown sends one cancel-all per subscribed instrument; `ok` does not cover other instruments, orders accepted after the request, or a `--dry-run`, which skips it.
 - [ ] You know where the venue's own "cancel all" is on its website, and you have read [When cancel_all failed](kill-switch-and-shutdown.md#when-cancel_all-failed).
-- [ ] `[engine] on_kill` is set, and whatever starts `fastmm-live` or `python -m fastmm run` alerts on exit codes 5, 6 and 7. The shipped systemd unit does not restart them ([Deploy](deploy.md#run-under-systemd)).
+- [ ] `[engine] on_kill` is set, and whatever starts `fastmm-live` or `python -m fastmm run` alerts on exit codes 5, 6, 7 and 9. The shipped systemd unit does not restart them ([Deploy](deploy.md#run-under-systemd)).
 - [ ] Someone watches the first live session from start to finish.

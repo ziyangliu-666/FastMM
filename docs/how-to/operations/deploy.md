@@ -4,8 +4,8 @@ Each release ships in three forms with the same version ([Versions and compatibi
 
 | Form | Holds | Use it for |
 |---|---|---|
-| `fastmm-<version>-x86_64.tar.gz` | `fastmm-live`, `fastmm-gateway`, `fastmm-ctl`, `fastmm-top`, `fastmm-pnl`, `fastmm-replay`, `fastmm-sim-exchange`, `fastmm-sim-itch`, the simulator configs, the systemd units, the Prometheus alert rules | a host that runs C++ strategies |
-| `ghcr.io/ziyangliu-666/fastmm:<version>` | the same programs without the simulator, non-root | a container host |
+| `fastmm-<version>-x86_64.tar.gz` | `fastmm-live`, `fastmm-gateway`, `fastmm-sentinel`, `fastmm-ctl`, `fastmm-top`, `fastmm-pnl`, `fastmm-replay`, `fastmm-shadow`, `fastmm-sim-exchange`, `fastmm-sim-itch`, the simulator configs, the systemd units, the Prometheus alert rules | a host that runs C++ strategies |
+| `ghcr.io/ziyangliu-666/fastmm:<version>` | `fastmm-live`, `fastmm-gateway`, `fastmm-ctl`, `fastmm-top`, `fastmm-pnl`, `fastmm-replay`; non-root | a container host |
 | `pip install "fastmm-engine[live]"` | the engine as a Python package | strategies written in [Python](../../python.md) |
 
 The tarball and the image are built for x86-64-v2. The tarball needs glibc 2.28 or newer and nothing else, so it runs on Ubuntu 20.04, Debian 10, RHEL 8, Amazon Linux 2023 and later. Neither holds your own strategy: a C++ strategy is linked into your own `fastmm-live` build ([Register a strategy](../strategies/register-a-strategy.md)).
@@ -67,7 +67,7 @@ journalctl -u fastmm-live -f
 /opt/fastmm/bin/fastmm-top --name <engine name>
 ```
 
-`journalctl` shows the lines at `[logging] mirror_level` and above; `[logging] file` takes the full log for a rotation you own. Journal files grow without a cap ([The journal](running-in-production.md#the-journal)). A latched `max_loss` trip is cleared with `sudo rm /var/lib/fastmm/runs/<engine name>.kill`.
+`journalctl` shows the lines at `[logging] mirror_level` and above; `[logging] file` takes the full log for a rotation you own. Journals are kept until you set a cap or a retention ([The journal](running-in-production.md#the-journal)). A latched `max_loss` trip is cleared with `sudo rm /var/lib/fastmm/runs/<engine name>.kill`.
 
 ### What the unit sets
 
@@ -76,7 +76,7 @@ journalctl -u fastmm-live -f
 | `Type=notify`, `TimeoutStartSec=180` | the process sends `READY=1` once it trades or waits as a standby, so `systemctl start` reports a failed start. Reference data and account queries come first; raise the timeout for a config that loads more |
 | `WatchdogSec=30` | the control loop sends `WATCHDOG=1`; a process silent for 30 s is killed and restarted like a crash. A strategy hook that hangs is caught sooner by `[engine] stall_ms`, which cancels every order and exits 5 ([Engine stall](kill-switch-and-shutdown.md#engine-stall)) |
 | `Restart=on-failure` | a crash, `kill -9` included, or exit 4 restarts after 2 s. The new session restores the position and cancels the orders the dead one left ([Restarts](running-in-production.md#restarts)) |
-| `RestartPreventExitStatus=2 3 5 6 7 8` | 2 and 3 need a config fix; 5, 6 and 7 need a human; 8 means another process holds the instance lock. A latched kill switch exits 6 at every start ([Errors and exit codes](../../reference/errors.md)) |
+| `RestartPreventExitStatus=2 3 5 6 7 8 9` | 2 and 3 need a config fix; 5, 6 and 7 need a human; 8 means another process holds the instance lock; 9 that the state to carry over [needs a decision](runbook.md#a-start-refuses-the-state-it-carries-over). A latched kill switch exits 6 at every start ([Errors and exit codes](../../reference/errors.md)) |
 | `StartLimitBurst=5` | five starts in ten minutes end a crash loop |
 | `TimeoutStopSec=90` | SIGTERM pulls the quotes and cancels every order over REST before exit ([Kill switch and shutdown](kill-switch-and-shutdown.md)) |
 | `LimitMEMLOCK=infinity` | lets `[engine] lock_memory = true` call `mlockall()`; drop it when `lock_memory` is off |
@@ -109,7 +109,7 @@ docker run --rm --name fastmm \
 
 The image runs as uid 10001 under `tini`, which forwards signals. It holds no simulator, test certificates or configuration.
 
-`--stop-timeout 90` gives the cancel-all the same time as the systemd unit. Do not restart a container that exited with 2, 3, 5, 6 or 7. Docker's restart policies cannot exclude exit codes, so use `--restart no`, or an orchestrator that restarts only on a signal or exit 4.
+`--stop-timeout 90` gives the cancel-all the same time as the systemd unit. Do not restart a container that exited with any code but 4. Docker's restart policies cannot exclude exit codes, so use `--restart no`, or an orchestrator that restarts only on a signal or exit 4.
 
 Other programs run through the same entrypoint by name:
 

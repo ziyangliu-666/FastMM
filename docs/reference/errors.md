@@ -22,7 +22,7 @@ Each program defines its own exit codes. `1` from `fastmm-live` means the proces
 | 8 | another process holds `[engine] instance_lock`, or `--takeover` failed: the holder refused, did not answer, or kept the lock past `handoff_timeout_ms` | nothing started | no: another session trades this engine ([hand over](../how-to/operations/hand-over-a-session.md)) |
 | 9 | the carried-over state is gone or wrong: `[engine] epoch_file` is missing while the store holds sessions, or the newest session booked executions twice | nothing started | no: [a start refuses the state it carries over](../how-to/operations/runbook.md#a-start-refuses-the-state-it-carries-over) |
 
-The systemd unit does not restart after 5, 6, 7 or 9 ([Deploy](../how-to/operations/deploy.md#run-under-systemd)). What a restart carries over: [Run in production](../how-to/operations/running-in-production.md#restarts).
+The systemd unit restarts only after a crash or exit 4 ([Deploy](../how-to/operations/deploy.md#run-under-systemd)). What a restart carries over: [Run in production](../how-to/operations/running-in-production.md#restarts).
 
 `fastmm-gateway` uses codes 0, 2, 3, 4, 5 and 6 with the same meanings. Code 3 also covers an invalid `[gateway]` limit; 6 is a latched `[gateway] max_loss` trip at start.
 
@@ -145,7 +145,7 @@ During the pause a requote cancels the side's resting order instead of replacing
 | 4 | `JournalOverflow` | global | yes | `[engine] journal_ring_bytes`, and disk write throughput |
 | 5 | `AllVenuesKilled` | global | yes | each venue's own kill reason |
 | 6 | `VenueFatal` | one venue | when it is the last venue | the key, its permissions and its environment |
-| 7 | `VenueHardStop` | one venue | when it is the last venue | a Binance 418 IP ban; terminal until the process restarts |
+| 7 | `VenueHardStop` | one venue | when it is the last venue | an IP ban: which processes on the host used the request limit |
 | 8 | `OrderRingOverflow` | global | no, it always shuts down (exit 5) | `[engine] order_ring_bytes`, engine thread pinning |
 | 9 | `StrategyError` | global | yes | a Python hot hook raised, called `ctx.fail` or produced a non-finite value |
 | 10 | `FeedLost` | one venue | when it is the last venue | a `nasdaq_itch` feed that cannot rebuild its books |
@@ -169,7 +169,7 @@ During the pause a requote cancels the side's resting order instead of replacing
 | 3 | `ResyncClock` | fetches the venue's server time and recomputes the offset (a no-op on Deribit) |
 | 4 | `Reconcile` | requests the venue's open orders |
 | 5 | `DisableInstrument` | the configured tick, lot or minimum is wrong for that symbol |
-| 6 | `HardStop` | stops REST until the process restarts, and trips the venue's kill switch with `VenueHardStop` |
+| 6 | `HardStop` | stops REST, on Binance until the ban ends and elsewhere until the process restarts, and trips the venue's kill switch with `VenueHardStop` |
 | 7 | `Fatal` | disables order entry and trips the venue's kill switch with `VenueFatal` |
 
 ## Journal errors

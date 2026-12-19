@@ -10,8 +10,9 @@ libstdc++ and libgcc are linked in.
 | `fastmm-sentinel` | cancels an engine's orders from another host when its lease runs out |
 | `fastmm-ctl` | commands to a running engine or gateway |
 | `fastmm-top` | live dashboard of a session |
-| `fastmm-pnl` | P&L from a journal |
+| `fastmm-pnl` | fills, orders, positions and PnL from the store |
 | `fastmm-replay` | replays a journal |
+| `fastmm-shadow` | runs a parameter sweep over a live session's journal as it is written |
 | `fastmm-sim-exchange` | Binance Spot-compatible simulated exchange |
 | `fastmm-sim-itch` | Nasdaq-style ITCH/OUCH simulator |
 
