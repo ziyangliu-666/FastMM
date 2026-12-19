@@ -58,6 +58,11 @@ def _fixed(raw: np.ndarray) -> np.ndarray:
     return raw.astype(np.float64) * FIXED_SCALE
 
 
+def _mid_or_nan(raw: np.ndarray) -> np.ndarray:
+    """Like _fixed, with 0 (that side of the venue's book was empty, or no mark) mapped to NaN."""
+    return np.where(raw == 0, np.nan, _fixed(raw))
+
+
 def _time(ns: np.ndarray) -> np.ndarray:
     return ns.astype("datetime64[ns]")
 
@@ -86,9 +91,9 @@ def fills_frame(result: BacktestResult) -> pd.DataFrame:
             "fee": _fixed(f["fee"]),
             "liquidity": _categorical(pd, f["liquidity"].astype(np.int64), LIQUIDITY_NAMES),
             "cl_ord_id": f["cl_ord_id"].copy(),
-            "mid": _fixed(f["mid"]),
-            "best_bid": _fixed(f["best_bid"]),
-            "best_ask": _fixed(f["best_ask"]),
+            "mid": _mid_or_nan(f["mid"]),
+            "best_bid": _mid_or_nan(f["best_bid"]),
+            "best_ask": _mid_or_nan(f["best_ask"]),
             # NaN where the fill model does not track a queue position (raw -1).
             "queue_ahead": np.where(
                 f["queue_ahead"] < 0, np.nan, f["queue_ahead"].astype(np.float64) * FIXED_SCALE
@@ -101,11 +106,10 @@ def fills_frame(result: BacktestResult) -> pd.DataFrame:
     df["signed_qty"] = sign * df["qty"]
     # Spread capture: what the quote earned against the mid it was filled at.
     df["capture"] = df["signed_qty"] * (df["mid"] - df["price"])
-    for key in sorted(k for k in f if k.startswith(MARKOUT_PREFIX)):
-        ns = int(key[len(MARKOUT_PREFIX) : -2])
-        mid_h = f[key]
+    horizons = sorted(int(k[len(MARKOUT_PREFIX) : -2]) for k in f if k.startswith(MARKOUT_PREFIX))
+    for ns in horizons:
         # 0 means the run ended before the horizon: excluded, not marked at the last mid.
-        marked = np.where(mid_h > 0, mid_h.astype(np.float64) * FIXED_SCALE, np.nan)
+        marked = _mid_or_nan(f[f"{MARKOUT_PREFIX}{ns}ns"])
         df[f"mid_{_horizon_label(ns)}"] = marked
         df[f"markout_{_horizon_label(ns)}"] = df["signed_qty"] * (marked - df["price"])
     return df

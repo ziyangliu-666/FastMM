@@ -144,7 +144,7 @@ Some metrics can be empty:
 
 Each markout horizon has the buckets `total`, `buy`, `sell`, `maker`, `taker` and `instrument`. A bucket holds `markout`, `capture` and `adverse_selection` in quote currency and in bps of notional, and counts the fills that could not be marked in `excluded_past_end` and `excluded_no_mid`.
 
-`r.fills` adds `best_bid`, `best_ask`, `queue_ahead` and one `markout_mid_<ns>ns` column per horizon. `queue_ahead` is -1 when the fill model has no queue position, and a mid is 0 where the fill could not be marked ([Backtesting](explanation/backtesting.md)).
+`r.fills` adds `best_bid`, `best_ask`, `queue_ahead` and one `markout_mid_<ns>ns` column per horizon. `best_bid`, `best_ask` and `mid` are 0, NaN in `to_pandas()`, when that side of the venue's book was empty. `queue_ahead` is -1 when the fill model has no queue position, and a mid is 0 where the fill could not be marked ([Backtesting](explanation/backtesting.md)).
 
 ### Names in each output
 
