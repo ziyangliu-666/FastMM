@@ -9,7 +9,7 @@ import numpy as np
 
 from .. import _core
 
-VERSION = 4
+VERSION = 5
 BOOK_DEPTH = 10
 QUOTE_LEVELS = 8
 QUOTE_CONTEXT = 4
@@ -75,6 +75,11 @@ CTX_DTYPE = np.dtype(
         ("context_set", "u1"),
         ("quote_context_bid", "f8", (QUOTE_CONTEXT,)),
         ("quote_context_ask", "f8", (QUOTE_CONTEXT,)),
+        ("trade_price", "f8"),
+        ("trade_qty", "f8"),
+        ("trade_price_raw", "i8"),
+        ("trade_qty_raw", "i8"),
+        ("trade_side", "i4"),
     ],
     align=True,
 )

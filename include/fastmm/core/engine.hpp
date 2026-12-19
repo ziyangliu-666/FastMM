@@ -7724,6 +7724,14 @@ class Engine {
     while (e != mark.raw && loss(e + step) >= share) e += (mark.raw - e + step) / 2;
     return e;
   }
+  // A strategy whose hooks are chosen at run time says which of its hooks do something.
+  [[nodiscard]] bool strategy_wants_trades() const noexcept {
+    if constexpr (requires { strategy_.wants_trades(); }) {
+      return strategy_.wants_trades();
+    } else {
+      return true;
+    }
+  }
   // md_interest() after a step, for an engine that follows a market.
   FASTMM_FORCE_INLINE void update_interest() noexcept {
     if (market_ != nullptr) update_market_interest();
@@ -7756,7 +7764,7 @@ class Engine {
           (n.lo != MdInterest::kBelow || n.hi != MdInterest::kAbove) &&
           !own_box(static_cast<std::uint32_t>(i), n.lo, n.hi, n))
         n.every_book = true;
-      n.trades = w.on && has_hook(Hook::Trade);
+      n.trades = w.on && has_hook(Hook::Trade) && strategy_wants_trades();
       n.tickers = w.on && (has_hook(Hook::BookTicker) || has_hook(Hook::OptionTicker));
       MdInterest::Instrument& o = interest_.inst[i];
       if (n.every_book == o.every_book && n.lo == o.lo && n.hi == o.hi && n.trades == o.trades &&

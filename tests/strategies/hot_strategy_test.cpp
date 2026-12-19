@@ -98,6 +98,15 @@ std::int32_t capture_book(std::uint8_t*, fastmm_hot_ctx*, fastmm_hot_book* b) {
   return FASTMM_HOT_OK;
 }
 
+fastmm_hot_ctx g_ctx{};
+
+std::int32_t capture_ctx(std::uint8_t*, fastmm_hot_ctx* c, fastmm_hot_book* b) {
+  ++g_calls;
+  g_ctx = *c;
+  g_book = *b;
+  return FASTMM_HOT_OK;
+}
+
 std::int64_t state_of(const HotStrategy& s) {
   std::int64_t count = 0;
   std::memcpy(&count, s.record(InstrumentId{0}) + 8, sizeof count);
@@ -219,4 +228,28 @@ TEST_CASE("hot strategy: the level arrays are copied only with book_depth") {
     CHECK(g_book.bid_px_raw[0] == (depth ? g_book.best_bid_raw : 0));
     CHECK(g_book.ask_px[0] == (depth ? 100.02 : 0.0));
   }
+}
+
+TEST_CASE(
+    "hot strategy: on_trade gets the trade and the book, and only a program with it is woken") {
+  Harness h;
+  HotProgram p = program(&capture_ctx);
+  REQUIRE(h.strategy().attach(p, h.engine().instruments()));
+  CHECK_FALSE(h.strategy().wants_trades());
+  p.hooks[static_cast<std::size_t>(HotHook::Trade)] = &capture_ctx;
+  REQUIRE(h.strategy().attach(p, h.engine().instruments()));
+  CHECK(h.strategy().wants_trades());
+  h.book("100.00", "100.02");
+  CHECK(g_ctx.trade_qty_raw == 0);
+  g_calls = 0;
+  h.trade(*Price::from_decimal("100.02"), *Qty::from_decimal("0.5"), Side::Sell);
+  CHECK(g_calls == 1);
+  CHECK(g_ctx.trade_side == 1);
+  CHECK(g_ctx.trade_price == 100.02);
+  CHECK(g_ctx.trade_price_raw == Price::from_decimal("100.02")->raw);
+  CHECK(g_ctx.trade_qty == 0.5);
+  CHECK(g_ctx.trade_qty_raw == Qty::from_decimal("0.5")->raw);
+  CHECK(g_book.best_bid_raw == Price::from_decimal("100.00")->raw);
+  h.book("100.01", "100.03");
+  CHECK(g_ctx.trade_qty_raw == 0);
 }

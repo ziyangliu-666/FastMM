@@ -8,8 +8,8 @@
 // function pointer and turns the intents in ctx into one set_quotes or pull_quotes call. There is
 // no Python object, GIL, allocation or virtual call on that path.
 //
-// Hooks run per instrument: on_book for the instrument that changed, on_fill for the fill's
-// instrument, on_quoting for every instrument, on_connection for every instrument of the venue, and
+// Hooks run per instrument: on_book and on_trade for the message's instrument, on_fill for the
+// fill's, on_quoting for every instrument, on_connection for every instrument of the venue, and
 // each timer hook for every instrument when its timer fires. A hook that returns a non-zero status,
 // or a float level that cannot be converted, stops the strategy: every hook is disabled, the global
 // kill switch trips with KillReason::StrategyError (which pulls the quotes and cancels the working
@@ -69,7 +69,8 @@ enum class HotHook : std::uint8_t {
   Quoting = 2,
   Connection = 3,
   Params = 4,
-  Count = 5
+  Trade = 5,
+  Count = 6
 };
 
 [[nodiscard]] constexpr std::string_view to_string(HotHook h) noexcept {
@@ -84,6 +85,8 @@ enum class HotHook : std::uint8_t {
       return "on_connection";
     case HotHook::Params:
       return "on_params";
+    case HotHook::Trade:
+      return "on_trade";
     case HotHook::Count:
       break;
   }
@@ -360,6 +363,25 @@ class HotStrategy {
   template <class Ctx>
   void on_trade(Ctx& ctx, InstrumentId id, const TradeMsg& t) noexcept {
     if (FASTMM_UNLIKELY(slow_ != nullptr)) slow_trade(ctx, id, t);
+    const fastmm_hot_fn fn = hooks_[static_cast<std::size_t>(HotHook::Trade)];
+    if (fn == nullptr) return;
+    fastmm_hot_ctx& c = cx_;
+    c.trade_side = !t.has_aggressor() ? -1 : t.aggressor == Side::Buy ? 0 : 1;
+    c.trade_price_raw = t.price.raw;
+    c.trade_qty_raw = t.qty.raw;
+    c.trade_price = to_f(t.price.raw);
+    c.trade_qty = to_f(t.qty.raw);
+    call(ctx, id, ctx.book(id), fn, static_cast<std::int32_t>(HotHook::Trade), -1);
+    c.trade_side = 0;
+    c.trade_price_raw = 0;
+    c.trade_qty_raw = 0;
+    c.trade_price = 0.0;
+    c.trade_qty = 0.0;
+  }
+  // Whether on_trade does anything: a run that shares its market data is not woken by trades
+  // otherwise (Engine::md_interest).
+  [[nodiscard]] bool wants_trades() const noexcept {
+    return program_.hooks[static_cast<std::size_t>(HotHook::Trade)] != nullptr || slow_ != nullptr;
   }
 
   // Engine thread: writes the message's (field, raw value) pairs into the parameter block of its

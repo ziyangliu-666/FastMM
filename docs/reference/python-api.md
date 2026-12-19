@@ -294,7 +294,7 @@ A class with `@fastmm.hot` methods is compiled by Numba in nopython mode. The en
 
 | Declaration | Meaning |
 |---|---|
-| `@fastmm.hot` on `on_book`, `on_fill`, `on_quoting`, `on_connection` or `on_params` | an event hook |
+| `@fastmm.hot` on `on_book`, `on_trade`, `on_fill`, `on_quoting`, `on_connection` or `on_params` | an event hook |
 | `@fastmm.hot(every="100ms")` on any other name | a timer hook, at most 16; units `ns`, `us`, `ms`, `s`, `m`, `h` |
 | `fastmm.Param(default, min=, max=, doc=)` | a parameter, typed, parsed and validated as in [Parameters](#parameters) |
 | `fastmm.State(default, doc="")` | a per-instrument bool, int64 or float the hooks read and write; it starts at the default and keeps its value between calls |
@@ -305,6 +305,7 @@ Every hot hook takes `(self, ctx, book)` and runs once per instrument:
 | Hook | Runs for |
 |---|---|
 | `on_book` | the instrument whose book changed |
+| `on_trade` | the instrument of a public trade |
 | `on_fill` | the fill's instrument, after position and fees are updated |
 | `on_quoting` | every instrument, when quoting is enabled or disabled |
 | `on_connection` | every instrument of the venue whose connection changed |
@@ -339,6 +340,7 @@ The hot `ctx` has no execution view: no `own_qty`, `queue_ahead` or order times.
 | `fill_side`, `fill_maker`, `fill_price`, `fill_qty` | in `on_fill`: `fastmm.BUY` (0) or `fastmm.SELL` (1), 1 for a maker fill, price and quantity with `_raw` fields; 0 in other hooks |
 
 | Method | Intent |
+| `trade_side`, `trade_price`, `trade_qty` | in `on_trade`: the aggressor, `fastmm.BUY`, `fastmm.SELL` or -1 when the venue names none, price and quantity with `_raw` fields; 0 in other hooks |
 |---|---|
 | `quote(bid_px, ask_px, qty)` | replace the ladder with one level per side |
 | `bid(px, qty)`, `ask(px, qty)` | append a level; levels after the eighth per side are dropped |

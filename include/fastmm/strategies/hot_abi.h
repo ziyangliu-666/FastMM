@@ -19,7 +19,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define FASTMM_HOT_ABI_VERSION 4
+#define FASTMM_HOT_ABI_VERSION 5
 
 #define FASTMM_HOT_BOOK_DEPTH 10   /* book levels per side a hook can read */
 #define FASTMM_HOT_QUOTE_LEVELS 8  /* quote levels per side a hook can write (kMaxQuoteLevels) */
@@ -102,6 +102,12 @@ typedef struct fastmm_hot_ctx {
   uint8_t context_set; /* FASTMM_HOT_CONTEXT_* */
   double quote_context_bid[FASTMM_HOT_QUOTE_CONTEXT];
   double quote_context_ask[FASTMM_HOT_QUOTE_CONTEXT];
+  /* inputs, on_trade: the public trade */
+  double trade_price;
+  double trade_qty;
+  int64_t trade_price_raw;
+  int64_t trade_qty_raw;
+  int32_t trade_side; /* the aggressor: 0 buy, 1 sell, -1 when the venue names none */
 } fastmm_hot_ctx;
 
 typedef struct fastmm_hot_book {
@@ -141,8 +147,8 @@ typedef int32_t (*fastmm_hot_fn)(uint8_t* self, fastmm_hot_ctx* ctx, fastmm_hot_
 #define FASTMM_HOT_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
 #endif
 
-/* Layout of ABI version 4 (x86-64 System V). */
-FASTMM_HOT_STATIC_ASSERT(sizeof(fastmm_hot_ctx) == 752, "fastmm_hot_ctx size");
+/* Layout of ABI version 5 (x86-64 System V). */
+FASTMM_HOT_STATIC_ASSERT(sizeof(fastmm_hot_ctx) == 792, "fastmm_hot_ctx size");
 FASTMM_HOT_STATIC_ASSERT(offsetof(fastmm_hot_ctx, tick) == 16, "fastmm_hot_ctx.tick");
 FASTMM_HOT_STATIC_ASSERT(offsetof(fastmm_hot_ctx, fill_price) == 80, "fastmm_hot_ctx.fill_price");
 FASTMM_HOT_STATIC_ASSERT(offsetof(fastmm_hot_ctx, action) == 112, "fastmm_hot_ctx.action");
@@ -159,6 +165,8 @@ FASTMM_HOT_STATIC_ASSERT(offsetof(fastmm_hot_ctx, quote_context_bid) == 688,
                          "fastmm_hot_ctx.quote_context_bid");
 FASTMM_HOT_STATIC_ASSERT(offsetof(fastmm_hot_ctx, quote_context_ask) == 720,
                          "fastmm_hot_ctx.quote_context_ask");
+FASTMM_HOT_STATIC_ASSERT(offsetof(fastmm_hot_ctx, trade_price) == 752,
+                         "fastmm_hot_ctx.trade_price");
 
 FASTMM_HOT_STATIC_ASSERT(sizeof(fastmm_hot_book) == 744, "fastmm_hot_book size");
 FASTMM_HOT_STATIC_ASSERT(offsetof(fastmm_hot_book, n_bids) == 12, "fastmm_hot_book.n_bids");

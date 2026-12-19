@@ -131,10 +131,10 @@ def test_params_and_state_share_one_namespace():
 
 
 def test_hot_hook_names_signatures_and_periods():
-    with pytest.raises(TypeError, match="applies to on_book, on_fill, on_quoting, on_connection"):
-        class Trade(Strategy):
+    with pytest.raises(TypeError, match="applies to on_book, on_trade, on_fill, on_quoting"):
+        class Ticker(Strategy):
             @fastmm.hot
-            def on_trade(self, ctx, book):
+            def on_book_ticker(self, ctx, book):
                 pass
 
     with pytest.raises(TypeError, match=r"wrong signature; a hot hook is on_book\(self, ctx, book\)"):
@@ -746,3 +746,26 @@ def test_strategy_overrides_reach_a_hot_strategy_as_they_reach_cpp(tmp_path):
     assert hot.outbound_sha256 == cpp.outbound_sha256
     base = fastmm.run_backtest(plain, data="synthetic", strategy="basic_mm")
     assert base.outbound_sha256 != cpp.outbound_sha256
+
+
+# ---- on_trade ----------------------------------------------------------------------------------------
+
+class Tape(Strategy):
+    """Quotes around the last trade, and lets quiet_book skip every book update."""
+
+    half = Param(1.0, min=0.0)
+
+    @fastmm.hot
+    def on_book(self, ctx, book):
+        ctx.quiet_book(0.0, 1e9)
+
+    @fastmm.hot
+    def on_trade(self, ctx, book):
+        ctx.quote(ctx.trade_price - self.half, ctx.trade_price + self.half, 0.001)
+
+
+def test_sweeps_wake_a_strategy_for_its_trades(example_config):
+    cfg = _synthetic(example_config, 10, "l2_queue")
+    points = fastmm.sweep(cfg, {"half": [1.0, 2.0, 4.0]}, data="synthetic", strategy=Tape,
+                          verify=3)
+    assert all(r.stats()["orders"] > 20 for _, r in points)

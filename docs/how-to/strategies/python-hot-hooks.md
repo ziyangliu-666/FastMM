@@ -16,7 +16,7 @@ To build the package from a checkout instead: [Install from source](../../gettin
 |---|---|
 | a parameter | `fastmm.Param` |
 | a per-instrument value kept between calls | `fastmm.State` |
-| a hook: `on_book`, `on_fill`, `on_quoting`, `on_connection`, `on_params` | `@fastmm.hot` |
+| a hook: `on_book`, `on_trade`, `on_fill`, `on_quoting`, `on_connection`, `on_params` | `@fastmm.hot` |
 | a timer | `@fastmm.hot(every="100ms")` |
 
 Each hook takes `(self, ctx, book)`. Plain Python that changes the parameters goes in slow methods ([Run slow methods beside hot hooks](python-slow-methods.md)).

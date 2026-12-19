@@ -20,7 +20,8 @@ from .._slow import decl as _slow_decl
 from .._install import FROM_SOURCE
 from . import abi
 
-EVENT_HOOKS: Tuple[str, ...] = ("on_book", "on_fill", "on_quoting", "on_connection", "on_params")
+EVENT_HOOKS: Tuple[str, ...] = ("on_book", "on_trade", "on_fill", "on_quoting", "on_connection",
+                                "on_params")
 MAX_PARAMS = 256  # the journal's parameter table (kMaxParams); one update carries abi.MAX_FIELDS
 # Names that Strategy.publish(inst=None, **values) needs for itself.
 RESERVED_NAMES = frozenset({"publish", "inst"})
@@ -94,9 +95,9 @@ class HotHook:
 
 
 def hot(fn: Optional[Callable[..., Any]] = None, *, every: Optional[str] = None) -> Any:
-    """Marks a strategy method as a hot hook: ``@fastmm.hot`` for on_book, on_fill, on_quoting and
-    on_connection, ``@fastmm.hot(every="100ms")`` for a timer hook. Every hot hook takes
-    ``(self, ctx, book)``."""
+    """Marks a strategy method as a hot hook: ``@fastmm.hot`` for on_book, on_trade, on_fill,
+    on_quoting, on_connection and on_params, ``@fastmm.hot(every="100ms")`` for a timer hook. Every
+    hot hook takes ``(self, ctx, book)``."""
     if fn is None:
         if every is not None:
             parse_period(every)  # report a bad period at the decorator
