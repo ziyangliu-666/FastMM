@@ -189,7 +189,7 @@ How the points run depends on the strategy and the fill model:
 | `fastmm.Strategy` with `@fastmm.hot` hooks | shared passes, as above | one backtest per point in worker processes |
 | `fastmm.Strategy` with plain hooks | one backtest per point in worker processes | the same |
 
-Worker processes fork from the calling one, so a class defined in a script or a notebook works. Without `fork`, on Windows, the points run in the calling process:
+Worker processes fork from the calling one, so a class defined in a script or a notebook works. A point whose strategy fails raises `StrategyError`, with the point in the message and in `.point`. Without `fork`, on Windows, the points run in the calling process:
 
 ```python
 points = fastmm.sweep(cfg, {"half_spread_bps": [1.0, 2.0, 4.0]}, data="synthetic",

@@ -194,6 +194,7 @@ struct HotRun {
   std::unique_ptr<HotParamTable> table;
   std::string meta;
   py::object slow;  // None, or the slow tier's settings and runner (GIL)
+  bool warm_up;
   std::unique_ptr<bt::BacktestSession> session;
   std::unique_ptr<IEngineRunner> runner;
   HotStrategy* strategy = nullptr;
@@ -215,7 +216,8 @@ struct HotRun {
         table(
             std::make_unique<HotParamTable>(py_hot::param_fields_from(prog), program.param_bytes)),
         meta(std::move(metadata)),
-        slow(std::move(slow_settings)) {
+        slow(std::move(slow_settings)),
+        warm_up(py_hot::wants_warm_up(prog)) {
     slow_run.error = py::none();
   }
 
@@ -248,7 +250,7 @@ struct HotRun {
         g_hot_calls.store(e->strategy().calls(), std::memory_order_relaxed);
       return e->stopped() || e->strategy().slow_failed();
     };
-    strategy->warm_up(engine->instruments());
+    if (warm_up) strategy->warm_up(engine->instruments());
   }
 
   // The slow tier: a channel, parameter updates at simulated times and the runner's wake-ups.
@@ -590,19 +592,20 @@ void bind_hot(py::module_& m) {
         const std::string p = fspath(path);
         const HotProgram hot = py_hot::program_from(program, false);  // a replay drains the journal
         const HotParamTable table(py_hot::param_fields_from(program), hot.param_bytes);
+        const bool warm_up = py_hot::wants_warm_up(program);
         bt::ReplayOptions opt;
         opt.verify = verify;
         opt.param_updates = param_updates;
         bt::ReplayStrategy strategy;
         strategy.name = name;
         strategy.schema = &table.schema();
-        strategy.make = [&hot](RunnerDeps& deps) -> std::unique_ptr<IEngineRunner> {
+        strategy.make = [&hot, warm_up](RunnerDeps& deps) -> std::unique_ptr<IEngineRunner> {
           auto* backend = static_cast<sim::ReplayBackend*>(deps.backend);
           std::unique_ptr<IEngineRunner> r = backend->template make_runner<HotStrategy>(deps);
           auto* er = static_cast<EngineRunner<HotReplayEngine, HotStrategy>*>(r.get());
           if (!er->strategy().attach(hot, er->engine().instruments()))
             throw std::invalid_argument("fastmm: invalid hot program");
-          er->strategy().warm_up(er->engine().instruments());
+          if (warm_up) er->strategy().warm_up(er->engine().instruments());
           return r;
         };
         bt::ReplayResult res;

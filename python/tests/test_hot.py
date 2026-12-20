@@ -750,6 +750,31 @@ def test_strategy_overrides_reach_a_hot_strategy_as_they_reach_cpp(tmp_path):
 
 # ---- on_trade ----------------------------------------------------------------------------------------
 
+def test_on_trade_gets_the_trades_a_plain_strategy_gets(example_config):
+    cfg = _synthetic(example_config, 10)
+    seen = []
+
+    class Listener(Strategy):
+        def on_trade(self, ctx, inst, trade):
+            seen.append((ctx.now_ns, trade.price_raw, trade.qty_raw, trade.aggressor))
+
+    got = []
+
+    class Hot(Strategy):
+        @fastmm.hot
+        def on_trade(self, ctx, book):
+            got.append((ctx.now_ns, ctx.trade_price_raw, ctx.trade_qty_raw, ctx.trade_side))
+            assert ctx.trade_price == ctx.trade_price_raw / 1e8
+
+        @fastmm.hot
+        def on_book(self, ctx, book):
+            assert ctx.trade_qty_raw == 0
+
+    fastmm.run_backtest(cfg, data="synthetic", strategy=Listener)
+    fastmm.run_backtest(cfg, data="synthetic", strategy=Hot, jit=False)
+    assert len(seen) > 20 and got == seen
+
+
 class Tape(Strategy):
     """Quotes around the last trade, and lets quiet_book skip every book update."""
 

@@ -20,11 +20,16 @@ closure, which Numba cannot cache), so the IR is available on every run.
 
 from __future__ import annotations
 
+import ast
 import contextlib
+import difflib
 import hashlib
+import inspect
 import math
 import os
 import re
+import shutil
+import textwrap
 import time
 import types as pytypes
 from pathlib import Path
@@ -42,7 +47,7 @@ from numba.extending import overload, overload_method
 from .. import _core
 from . import abi
 from . import meta
-from .decl import HotCompileError, HotSpec
+from .decl import CTX_METHODS, HotCompileError, HotSpec
 
 CTX_TYPE = numba.from_dtype(abi.CTX_DTYPE)
 BOOK_TYPE = numba.from_dtype(abi.BOOK_DTYPE)
@@ -389,9 +394,34 @@ def _what(expr: Any, typ: Any, typemap: Mapping[str, Any]) -> Optional[str]:
     return None
 
 
+def _place(filename: str, line: int) -> str:
+    path = os.path.relpath(filename)
+    return f"{filename if path.startswith('..') else path}:{line}"
+
+
 def _where(loc: Any) -> str:
-    path = os.path.relpath(loc.filename)
-    return f"{loc.filename if path.startswith('..') else path}:{loc.line}"
+    return _place(loc.filename, loc.line)
+
+
+def _typed_functions(dispatcher: Any) -> Iterator[Any]:
+    """The type annotations of `dispatcher`'s compiled overloads and of the njit functions they
+    call. A function loaded from the cache has none."""
+    seen = set()
+    stack = list(dispatcher.overloads.values())
+    while stack:
+        ann = stack.pop(0).type_annotation
+        if not hasattr(ann, "blocks") or id(ann) in seen:  # None or a stub when loaded from cache
+            continue
+        seen.add(id(ann))
+        yield ann
+        for block in ann.blocks.values():
+            for expr in block.find_exprs(op="call"):
+                func = ann.typemap.get(expr.func.name)
+                sig = ann.calltypes.get(expr)
+                if isinstance(func, types.Dispatcher) and sig is not None:
+                    callee = func.dispatcher.overloads.get(sig.args)
+                    if callee is not None:
+                        stack.append(callee)
 
 
 def allocation_sites(dispatcher: Any, limit: int = 3) -> List[str]:
@@ -400,36 +430,77 @@ def allocation_sites(dispatcher: Any, limit: int = 3) -> List[str]:
     from numba.core import ir
 
     out: List[str] = []
-    seen = set()
-    stack = list(dispatcher.overloads.values())
-    while stack and len(out) < limit:
-        ann = stack.pop(0).type_annotation
-        if not hasattr(ann, "blocks") or id(ann) in seen:  # None or a stub when loaded from cache
-            continue
-        seen.add(id(ann))
+    for ann in _typed_functions(dispatcher):
         for block in ann.blocks.values():
             for stmt in block.body:
+                what = None
                 if isinstance(stmt, ir.Print):
-                    site = f"prints at {_where(stmt.loc)}"
-                    if site not in out:
-                        out.append(site)
-                    continue
-                if not (isinstance(stmt, ir.Assign) and isinstance(stmt.value, ir.Expr)):
-                    continue
-                expr = stmt.value
-                what = _what(expr, ann.typemap.get(stmt.target.name), ann.typemap)
-                if what is not None:
-                    site = f"{what} at {_where(stmt.loc)}"
-                    if site not in out:
-                        out.append(site)
-                elif expr.op == "call":
-                    func = ann.typemap.get(expr.func.name)
-                    sig = ann.calltypes.get(expr)
-                    if isinstance(func, types.Dispatcher) and sig is not None:
-                        callee = func.dispatcher.overloads.get(sig.args)
-                        if callee is not None:
-                            stack.append(callee)
+                    what = "prints"
+                elif isinstance(stmt, ir.Assign) and isinstance(stmt.value, ir.Expr):
+                    what = _what(stmt.value, ann.typemap.get(stmt.target.name), ann.typemap)
+                if what is not None and f"{what} at {_where(stmt.loc)}" not in out:
+                    out.append(f"{what} at {_where(stmt.loc)}")
+        if len(out) >= limit:
+            break
     return out[:limit]
+
+
+def _truncating_writes(dispatcher: Any, record: Any) -> List[Tuple[str, str]]:
+    """(field, location) of each write of a float to an int64 field of the `self` record, which
+    Numba compiles into a silent truncation."""
+    from numba.core import ir
+
+    out: List[Tuple[str, str]] = []
+    for ann in _typed_functions(dispatcher):
+        for block in ann.blocks.values():
+            for stmt in block.body:
+                if (isinstance(stmt, ir.SetAttr) and ann.typemap.get(stmt.target.name) == record
+                        and isinstance(record.typeof(stmt.attr), types.Integer)
+                        and isinstance(ann.typemap.get(stmt.value.name), types.Float)):
+                    out.append((stmt.attr, _where(stmt.loc)))
+    return out
+
+
+def _unknown_field(spec: HotSpec, fn: Any, name: str) -> str:
+    """What to do about a field no record has: Numba reports its bare name. The source of the hook
+    and of the helpers it calls says where it is read and on which record."""
+    fields = {
+        "self": [n for n, _ in spec.fields()],
+        "ctx": [*(abi.CTX_DTYPE.names or ()), *sorted(CTX_METHODS)],
+        "book": list(abi.BOOK_DTYPE.names or ()),
+    }
+    where, owner = "", ""
+    pending, seen = [fn], set()
+    while pending and not where:
+        f = pending.pop(0)
+        if id(f) in seen:
+            continue
+        seen.add(id(f))
+        pending.extend(meta.reachable(f)[0])
+        try:
+            lines, first = inspect.getsourcelines(f)
+            tree = ast.parse(textwrap.dedent("".join(lines)))
+        except (OSError, TypeError, SyntaxError):  # no source (exec, REPL)
+            continue
+        roles = dict(zip(f.__code__.co_varnames, fields)) if f is fn else {n: n for n in fields}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr == name:
+                base = node.value.id if isinstance(node.value, ast.Name) else ""
+                owner = roles.get(base, "")
+                if owner and name in fields[owner]:
+                    continue
+                where = _place(f.__code__.co_filename, first + node.lineno - 1) + ": "
+                break
+    names = fields[owner] if owner else [n for ns in fields.values() for n in ns]
+    close = difflib.get_close_matches(name, names, n=1)
+    text = f"{where}{owner or 'a record'} has no '{name}'"
+    if close:
+        text += f"; did you mean '{close[0]}'?"
+    elif owner in ("self", ""):
+        text += (". In a hot hook self holds the class's fastmm.Param and "
+                 "fastmm.State fields only: declare a value kept between calls as State, make a "
+                 "constant a module global and a helper method a numba.njit function")
+    return text
 
 
 def _explain(symbol: str) -> str:
@@ -570,71 +641,87 @@ class CompiledHot:
         # boundscheck=False exists to measure the cost of the checks (bench/python).
         self.spec = spec
         self.options = dict(JIT_OPTIONS, boundscheck=boundscheck)
-        self.dtype, self.param_bytes = spec.record_dtype()
+        self.dtype, _ = spec.record_dtype()
+        self.timer_names = list(spec.timers)
         self.cfuncs: Dict[str, Any] = {}
         self.seconds: Dict[str, float] = {}
         self.cache_hits: Dict[str, int] = {}
         self.cache = cache
-        self.timer_names = list(spec.timers)
         record_t = numba.from_dtype(self.dtype)
         sig = types.int32(types.CPointer(record_t), types.CPointer(CTX_TYPE),
                           types.CPointer(BOOK_TYPE))
         with _compile_settings(spec, cache, boundscheck):
-            for name, hook in {**spec.hooks, **spec.timers}.items():
-                self._compile(name, hook.fn, sig, cache)
+            try:
+                for name, hook in {**spec.hooks, **spec.timers}.items():
+                    self._compile(name, hook.fn, sig, record_t)
+            except HotCompileError:
+                # Numba has cached what it compiled before a check refused it. Without the cache
+                # the next run compiles again, and has the typed IR that the messages come from.
+                if cache:
+                    shutil.rmtree(class_cache_dir(spec, boundscheck), ignore_errors=True)
+                raise
         self.book_depth = uses_book_depth([h.fn for h in {**spec.hooks, **spec.timers}.values()])
 
-    def _compile(self, name: str, fn: Any, sig: Any, cache: bool) -> None:
+    def _compile(self, name: str, fn: Any, sig: Any, record_t: Any) -> None:
         where = f"{self.spec.qualname}.{name}"
         t0 = time.perf_counter()
         try:
             try:
-                user = njit(cache=cache, **self.options)(fn)
+                user = njit(cache=self.cache, **self.options)(fn)
             except RuntimeError as e:  # no source file to key a cache on (REPL, exec)
                 if "cannot cache" not in str(e):
                     raise
                 user = njit(**self.options)(fn)
             entry = cfunc(sig, error_model="python")(_make_entry(user))
+        except KeyError as e:  # Numba's Record type: no such field
+            raise HotCompileError(f"fastmm: {where} does not compile: "
+                                  f"{_unknown_field(self.spec, fn, str(e.args[0]))}") from None
         except (NumbaError, UnsupportedBytecodeError) as e:  # the latter is no NumbaError
+            text = str(e)
+            for record, short in ((record_t, "self"), (CTX_TYPE, "ctx"), (BOOK_TYPE, "book")):
+                text = text.replace(str(record), short)  # else each is a page of fields
             raise HotCompileError(f"fastmm: {where} does not compile in Numba nopython mode:\n"
-                                  f"{e}") from None
+                                  f"{text}") from None
         bad = disallowed_calls(entry.inspect_llvm())
         if bad:
-            try:
-                sites = allocation_sites(user)
-                if not sites and cache:  # loaded from the cache: no typed IR, so compile it again
-                    fresh = njit(**self.options)(fn)
-                    for args in user.signatures:
-                        fresh.compile(args)
-                    sites = allocation_sites(fresh)
-            except Exception:  # noqa: BLE001 - the locations are a courtesy; the symbols suffice
-                sites = []
+            sites = allocation_sites(user)
             if sites:
                 calls = ", ".join(bad[:3]) + (f" and {len(bad) - 3} more" if len(bad) > 3 else "")
                 raise HotCompileError(
                     f"fastmm: {where} is rejected by the IR check: it {'; '.join(sites)}. Hot "
-                    f"hooks may not allocate, print or use Python objects (it calls {calls}).")
+                    f"hooks may not allocate, print or use Python objects (it calls {calls}). "
+                    "run_backtest(..., jit=False) runs them as plain Python, where print() works.")
             detail = "; ".join(f"{s} ({_explain(s)})" for s in bad)
             raise HotCompileError(f"fastmm: {where} is rejected by the IR check: it calls {detail}. "
                                   "Hot hooks may not allocate, print or use Python objects.")
+        for field, at in _truncating_writes(user, record_t):
+            raise HotCompileError(
+                f"fastmm: {where} writes a float to the int field '{field}' at {at}, which would "
+                f"drop its fraction. Declare it with a float default, State(0.0), or write "
+                "int(...).")
         self.seconds[name] = time.perf_counter() - t0
         self.cache_hits[name] = sum(user.stats.cache_hits.values())
         self.cfuncs[name] = entry
 
     def program(self, instance: Any) -> Dict[str, Any]:
         """The dict fastmm._core._run_hot_strategy takes."""
-        return {
-            "hooks": {n: self.cfuncs[n].address for n in self.spec.hooks},
-            "timers": [(self.cfuncs[n].address, self.spec.timers[n].period_ns)
-                       for n in self.timer_names],
-            "record": self.spec.initial_record(instance),
-            "param_bytes": self.param_bytes,
-            "book_depth": self.book_depth,
-            "param_fields": meta.param_fields(self.spec),
-            "quote_context_names": [str(n) for n in getattr(type(instance),
-                                                            "quote_context_names", ())],
-        }
+        return program(self.spec, instance, {n: c.address for n, c in self.cfuncs.items()},
+                       self.book_depth)
 
+
+def program(spec: HotSpec, instance: Any, addresses: Mapping[str, int],
+            book_depth: bool) -> Dict[str, Any]:
+    """What py_hot::program_from (python/src/hot_program.hpp) reads: `addresses` holds the function
+    pointer of each hook and timer hook."""
+    return {
+        "hooks": {n: addresses[n] for n in spec.hooks},
+        "timers": [(addresses[n], h.period_ns) for n, h in spec.timers.items()],
+        "record": spec.initial_record(instance),
+        "param_bytes": spec.record_dtype()[1],
+        "book_depth": book_depth,
+        "param_fields": meta.param_fields(spec),
+        "quote_context_names": [str(n) for n in getattr(type(instance), "quote_context_names", ())],
+    }
 
 
 def compiled(cls: type, spec: HotSpec, cache: bool) -> CompiledHot:
@@ -644,6 +731,16 @@ def compiled(cls: type, spec: HotSpec, cache: bool) -> CompiledHot:
         store[cache] = CompiledHot(spec, cache)
         type.__setattr__(cls, "_fastmm_hot_compiled", store)
     return store[cache]
+
+
+def hooks(cls: type, spec: HotSpec, cache: bool, jit: bool) -> Any:
+    """The class's hooks for one run, compiled (CompiledHot) or, with jit=False, as plain Python
+    (PlainHot): program(instance) is what the engine takes."""
+    if jit:
+        return compiled(cls, spec, cache)
+    from .plain import PlainHot
+
+    return PlainHot(spec)
 
 
 # ---- run -----------------------------------------------------------------------------------------------
@@ -657,13 +754,19 @@ _WHAT = {
 
 def run(config: Any, data: Any, instance: Any, name: str, spec: HotSpec, cache: bool,
         params: Mapping[str, str], strategy_meta: str = "",
-        slow: Optional[Dict[str, Any]] = None) -> Tuple[Any, Optional[Dict[str, Any]], int]:
+        slow: Optional[Dict[str, Any]] = None,
+        jit: bool = True) -> Tuple[Any, Optional[Dict[str, Any]], int]:
     """(result, error, hook calls); error is None or a dict describing the failure. The error of
     the slow tier, when there is one, is in `slow["error"]` (the exception) and `slow["failure"]`
-    (the failure code) afterwards."""
-    program = compiled(type(instance), spec, cache).program(instance)
-    out = _core._run_hot_strategy(config, data, name, dict(params), program, strategy_meta, slow)
-    return _outcome(type(instance), spec, cache, out, slow)
+    (the failure code) afterwards. jit=False runs the hooks as plain Python (plain.py)."""
+    hot = hooks(type(instance), spec, cache, jit)
+    out = _core._run_hot_strategy(config, data, name, dict(params), hot.program(instance),
+                                  strategy_meta, slow)
+    result, error, calls = _outcome(spec, out, slow)
+    if error is not None and not jit and hot.error is not None:
+        error["exception"] = hot.error
+        error["what"] = f"raised {type(hot.error).__name__}: {hot.error}"
+    return result, error, calls
 
 
 def run_many(configs: Sequence[Any], data: Any, instances: Sequence[Any], name: str,
@@ -677,11 +780,10 @@ def run_many(configs: Sequence[Any], data: Any, instances: Sequence[Any], name: 
     outs = _core._sweep_hot_strategy(list(configs), data, name, [dict(p) for p in params],
                                      [hot.program(i) for i in instances], strategy_meta,
                                      list(slows), threads, summary_only)
-    return [_outcome(type(i), spec, cache, out, slow)
-            for i, out, slow in zip(instances, outs, slows)]
+    return [_outcome(spec, out, slow) for out, slow in zip(outs, slows)]
 
 
-def _outcome(cls: type, spec: HotSpec, cache: bool, out: Tuple[Any, ...],
+def _outcome(spec: HotSpec, out: Tuple[Any, ...],
              slow: Optional[Dict[str, Any]]) -> Tuple[Any, Optional[Dict[str, Any]], int]:
     result, error, calls, slow_error, failure, events = out
     if slow is not None:
@@ -691,10 +793,9 @@ def _outcome(cls: type, spec: HotSpec, cache: bool, out: Tuple[Any, ...],
     if error is None:
         return result, None, calls
     status, code, hook, timer, at_ns, events, kill_reason, symbol = error
-    hook_name = hook or compiled(cls, spec, cache).timer_names[timer]
     what = _WHAT.get(status, f"returned status {status}")
     if status == abi.FAILED:
         what = f"called ctx.fail({code})"
-    return result, {"hook": hook_name, "status": status, "fail_code": code, "now_ns": at_ns,
-                    "events": events, "kill_reason": kill_reason, "what": what,
+    return result, {"hook": hook or list(spec.timers)[timer], "status": status, "fail_code": code,
+                    "now_ns": at_ns, "events": events, "kill_reason": kill_reason, "what": what,
                     "symbol": symbol}, calls

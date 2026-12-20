@@ -12,7 +12,19 @@ import inspect
 import math
 import textwrap
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    Generic,
+    List,
+    Mapping,
+    Optional,
+    Tuple,
+    TypeVar,
+    overload,
+)
 
 import numpy as np
 
@@ -94,6 +106,10 @@ class HotHook:
         return f"<fastmm.hot{every} {self.fn.__qualname__}>"
 
 
+@overload
+def hot(fn: Callable[..., Any]) -> HotHook: ...
+@overload
+def hot(*, every: str) -> Callable[[Callable[..., Any]], HotHook]: ...
 def hot(fn: Optional[Callable[..., Any]] = None, *, every: Optional[str] = None) -> Any:
     """Marks a strategy method as a hot hook: ``@fastmm.hot`` for on_book, on_trade, on_fill,
     on_quoting, on_connection and on_params, ``@fastmm.hot(every="100ms")`` for a timer hook. Every
@@ -107,11 +123,14 @@ def hot(fn: Optional[Callable[..., Any]] = None, *, every: Optional[str] = None)
     return HotHook(fn, None)
 
 
-class State:
+T = TypeVar("T", bool, int, float)
+
+
+class State(Generic[T]):
     """A per-instrument value that hot hooks read and write and that persists between calls. The
     type comes from the default: bool, int (int64) or float."""
 
-    def __init__(self, default: Any, *, doc: str = "") -> None:
+    def __init__(self, default: T, *, doc: str = "") -> None:
         if isinstance(default, (bool, np.bool_)):
             self.code = "?"
             default = bool(default)
@@ -133,8 +152,13 @@ class State:
     def __set_name__(self, owner: type, name: str) -> None:
         self.name = name
 
-    def __get__(self, obj: Any, objtype: Any = None) -> "State":
-        return self
+    if TYPE_CHECKING:  # pragma: no cover - in a hook, self.<name> is the value
+        @overload
+        def __get__(self, obj: None, objtype: Any = None) -> "State[T]": ...
+        @overload
+        def __get__(self, obj: object, objtype: Any = None) -> T: ...
+        def __get__(self, obj: Any, objtype: Any = None) -> Any: ...
+        def __set__(self, obj: object, value: T) -> None: ...
 
     def __repr__(self) -> str:
         return f"State({self.default!r}, doc={self.doc!r})"

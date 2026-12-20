@@ -54,7 +54,8 @@ def journal_meta(cls: type, params: Mapping[str, str], max_param_age_ms: int) ->
 
 def replay(journal: Any, strategy: type, *, verify: bool = True,
            config: "Optional[BacktestConfig]" = None, params: Optional[Mapping[str, Any]] = None,
-           param_updates: bool = True, hot_cache: bool = True) -> ReplayResult:
+           param_updates: bool = True, hot_cache: bool = True,
+           jit: bool = True) -> ReplayResult:
     """Replay a journal recorded with a Python hot strategy.
 
     The engine consumes the journal's inputs, ParamUpdate messages included, with `strategy`'s hot
@@ -63,9 +64,11 @@ def replay(journal: Any, strategy: type, *, verify: bool = True,
     configuration's [strategy.params]; `params` overrides them. max_param_age_ms is the recorded one.
     `config` defaults to the configuration the journal embeds. A different class, hot-hook source,
     fastmm or numba version, `params` or `param_updates=False` makes it a what-if replay:
-    ReplayResult.what_if is True and the reasons are listed."""
+    ReplayResult.what_if is True and the reasons are listed. jit=False runs the hooks as plain
+    Python, as in run_backtest, and raises StrategyError for the exception a hook raises: the one
+    that stopped the recorded session, say."""
     from .._hot import compiler, meta
-    from ..strategy import Strategy
+    from ..strategy import Strategy, StrategyError
 
     if not (isinstance(strategy, type) and issubclass(strategy, Strategy)):
         raise TypeError("fastmm.replay takes a fastmm.Strategy subclass")
@@ -124,9 +127,15 @@ def replay(journal: Any, strategy: type, *, verify: bool = True,
     if not param_updates:
         reasons.append("ParamUpdate messages skipped (param_updates=False)")
 
-    program = compiler.compiled(strategy, spec, hot_cache).program(instance)
-    d = _core._replay_hot_strategy(path, config, strategy.strategy_name(), program, verify,
-                                   param_updates)
+    hot = compiler.hooks(strategy, spec, hot_cache, jit)
+    d = _core._replay_hot_strategy(path, config, strategy.strategy_name(), hot.program(instance),
+                                   verify, param_updates)
+    if not jit and hot.error is not None:
+        if not isinstance(hot.error, Exception):  # KeyboardInterrupt, bdb.BdbQuit
+            raise hot.error
+        raise StrategyError(f"{strategy.strategy_name()}.{hot.failed_hook} raised "
+                            f"{type(hot.error).__name__}: {hot.error}", hook=hot.failed_hook,
+                            status=compiler.abi.EXCEPTION) from hot.error
     return ReplayResult(
         ok=bool(d["ok"]), outbound_sha256=d["outbound_sha256"],
         recorded_sha256=d["recorded_sha256"], outbound_messages=int(d["outbound_messages"]),

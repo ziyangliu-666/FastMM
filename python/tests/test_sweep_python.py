@@ -230,6 +230,35 @@ def test_grid_forms_and_setting_errors(example_config):
         fastmm.walk_forward(cfg, GRID, folds=1, data="synthetic", metric=3)
 
 
+class FailsWhenWide(fastmm.Strategy):
+    half = fastmm.Param(1.0)
+
+    def on_book(self, ctx, inst, book):
+        if self.half > 5.0:
+            raise ValueError("too wide")
+
+
+def test_a_failing_point_is_named(example_config):
+    pytest.importorskip("numba")
+
+    class HotFailsWhenWide(fastmm.Strategy):
+        half = fastmm.Param(1.0)
+
+        @fastmm.hot
+        def on_book(self, ctx, book):
+            if self.half > 5.0:
+                ctx.fail(3)
+
+    cfg = example_config.copy()
+    cfg.clear_params()
+    cfg.duration_s = 2
+    cfg.fill_model = "l2_queue"
+    for cls, threads in ((FailsWhenWide, 2), (FailsWhenWide, 1), (HotFailsWhenWide, 0)):
+        with pytest.raises(fastmm.StrategyError, match=r"^at the point \{'half': 9\.0\}: py:") as ei:
+            fastmm.sweep(cfg, {"half": [1.0, 9.0]}, data="synthetic", strategy=cls, threads=threads)
+        assert ei.value.point == {"half": 9.0}
+
+
 def test_a_config_can_be_a_path():
     a = fastmm.run_backtest(EXAMPLE_TOML, data=FIXTURE_FMJ)
     b = fastmm.run_backtest(fastmm.BacktestConfig.from_toml(EXAMPLE_TOML), data=FIXTURE_FMJ)

@@ -7,6 +7,7 @@
 //   record        bytes: one `self` record, the parameter block first
 //   param_bytes   size of the parameter block
 //   book_depth    optional bool
+//   warm_up       optional bool, backtests and replays: false skips the warm-up
 //   param_fields  optional [{name, type ("int", "double", "bool"), offset, raw_offset, min, max,
 //                 default, doc}] (fastmm._hot.meta.param_fields)
 #include "fastmm/strategies/hot_abi.h"
@@ -64,6 +65,12 @@ inline std::vector<HotParamField> param_fields_from(const py::dict& program) {
     out.push_back(std::move(field));
   }
   return out;
+}
+
+// Whether to call each hook once on scratch data before the run: not for hooks that are plain
+// Python, whose calls would show (fastmm/_hot/plain.py).
+inline bool wants_warm_up(const py::dict& program) {
+  return !program.contains("warm_up") || program["warm_up"].cast<bool>();
 }
 
 inline HotProgram program_from(const py::dict& program, bool stop_on_error) {

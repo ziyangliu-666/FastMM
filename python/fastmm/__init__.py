@@ -54,6 +54,7 @@ from ._core import (
     strategies,
 )
 from ._hot.decl import HotCompileError, State, hot
+from ._hot.views import HotBook, HotContext
 from ._slow.decl import every
 from ._slow.replay import ReplayResult, replay
 from ._shadow import shadow
@@ -80,7 +81,9 @@ from .strategy import (
 __all__ = [
     "BUY",
     "FIXED_SCALE",
+    "HotBook",
     "HotCompileError",
+    "HotContext",
     "LIQUIDITY_UNKNOWN",
     "MAKER",
     "SELL",

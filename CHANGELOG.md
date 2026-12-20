@@ -10,12 +10,17 @@ All notable changes are recorded here (Keep a Changelog format).
 - apps: the status file is version 34 (63 venue rows; `kill_flags`, `venue_kills` and `reduce_only_venues` are 64-bit; `ends_ns`); run `fastmm-top` from the same build as `fastmm-live`.
 - core: `EngineLiveStats` has no quote or perp table; `IEngineRunner::live_quotes` and `live_perps` return them.
 - python: the hot hook ABI is version 5; hooks cached for version 3 are compiled again.
+- python: a hot hook that writes a float to an int `State` field raises `HotCompileError`; it dropped the fraction before.
 - store: schema 16, migrated in place after a copy to `<path>.v15.bak`; its old fills have NULL decision columns.
 - store: a store opened by this version does not open in 0.14.
 
 ### Added
 - python: `@fastmm.hot` on `on_trade`, with `ctx.trade_side`, `trade_price` and `trade_qty`.
+- python: `run_backtest(..., jit=False)` and `replay(..., jit=False)` run hot hooks as plain Python, with `print()`, `breakpoint()` and tracebacks.
+- python: `fastmm.HotContext` and `fastmm.HotBook` annotate the arguments of a hot hook.
 - python: `run_backtest`, `sweep` and `walk_forward` take the path of a TOML file as the config.
+- python: a hot hook that reads an unknown name says where, and which name is close.
+- python: the `StrategyError` of a sweep names the point that failed.
 - backtest: a sweep does not wake a hot strategy without `on_trade` for trades.
 - backtest: the summary says why orders were rejected or refused by `[risk]`.
 - core: `InstrumentRules` events change an instrument's tick, lot, limits or trading status live.

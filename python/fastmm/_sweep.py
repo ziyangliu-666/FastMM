@@ -27,6 +27,7 @@ from typing import (
 from . import _core
 from .strategy import (
     Strategy,
+    StrategyError,
     _config,
     _named,
     _run_hot_points as _run_hot,
@@ -93,7 +94,12 @@ def _run_one(cfg: Any, data: Any, cls: type, point: Dict[str, Any], window: Any,
     if window is not None:
         data = _core._TimeSlice(data, window[0], window[1])
     cfg, params = _split(cfg, point)
-    result = run_backtest(cfg, data, strategy=cls, params=params)
+    try:
+        result = run_backtest(cfg, data, strategy=cls, params=params)
+    except StrategyError as e:
+        e.point = dict(point)
+        e.args = (f"at the point {e.point}: {e}",)
+        raise
     return _core._summary_only(result) if summary_only else result
 
 
@@ -174,7 +180,7 @@ def _shares_passes(config: Any, cls: type) -> bool:
 def _run_hot_points(config: Any, data: Any, cls: type, points: List[Dict[str, Any]],
                     threads: int, summary_only: bool) -> List[Any]:
     cfg = _point_config(config)
-    return _run_hot([_split(cfg, p) for p in points], data, cls, threads, summary_only)
+    return _run_hot([_split(cfg, p) for p in points], data, cls, threads, summary_only, points)
 
 
 def _verify(config: Any, data: Any, strategy: Any, out: List[Tuple[Dict[str, Any], Any]],

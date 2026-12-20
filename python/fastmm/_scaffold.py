@@ -538,6 +538,8 @@ def main():
     parser.add_argument("--config", default=HERE / "config.toml", help="default: config.toml")
     parser.add_argument("--data", default="synthetic",
                         help="a recorded .fmj journal or a CSV (default: the synthetic market)")
+    parser.add_argument("--no-jit", action="store_true",
+                        help="run the hooks as plain Python: print() and breakpoint() work in them")
     args = parser.parse_args()
 
     cfg = fastmm.BacktestConfig.from_toml(args.config)
@@ -556,7 +558,7 @@ def main():
                   f"{stats['spread_capture_bps']:>11.3f}")
         return
 
-    result = fastmm.run_backtest(cfg, data=args.data, strategy=@NAME_CLASS@)
+    result = fastmm.run_backtest(cfg, data=args.data, strategy=@NAME_CLASS@, jit=not args.no_jit)
     print(result.summary_table())
     stats = result.stats()
     # A passive quoter captures the spread by construction; read it against fees and markouts.
@@ -606,6 +608,7 @@ spread pays at your fees.
 | A different quote | `requote` in `strategy.py`, and the `Param` defaults beside it |
 | Tighter limits | `[risk]` in `config.toml` |
 | Real market data | `backtest.py --data` with a `.fmj` journal or a CSV |
+| A look inside a hook | `print()` in it, and `python backtest.py --no-jit` |
 
 ## Live on the simulated exchange
 

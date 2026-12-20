@@ -327,6 +327,8 @@ Without numba it raises `ImportError` naming the `hot` extra and [Install from s
 
 ### ctx
 
+`fastmm.HotContext` and `fastmm.HotBook` name the types of `ctx` and `book` for an editor or a type checker: `def on_book(self, ctx: fastmm.HotContext, book: fastmm.HotBook)`.
+
 The hot `ctx` has no execution view: no `own_qty`, `queue_ahead` or order times. A strategy that needs them runs as a plain `Strategy`.
 
 | Field | Meaning |
@@ -338,9 +340,9 @@ The hot `ctx` has no execution view: no `own_qty`, `queue_ahead` or order times.
 | `reduce_only` | 1 while [reduce-only mode](../how-to/operations/operate-a-running-session.md#reduce-only-mode) holds the instrument: an order that adds to the position is refused |
 | `home`, `pieces` | the instrument's home account in its pool as a venue id (255: none), and the number of other accounts that hold it ([Homes](strategy-api.md#homes)) |
 | `fill_side`, `fill_maker`, `fill_price`, `fill_qty` | in `on_fill`: `fastmm.BUY` (0) or `fastmm.SELL` (1), 1 for a maker fill, price and quantity with `_raw` fields; 0 in other hooks |
+| `trade_side`, `trade_price`, `trade_qty` | in `on_trade`: the aggressor, `fastmm.BUY`, `fastmm.SELL` or -1 when the venue names none, price and quantity with `_raw` fields; 0 in other hooks |
 
 | Method | Intent |
-| `trade_side`, `trade_price`, `trade_qty` | in `on_trade`: the aggressor, `fastmm.BUY`, `fastmm.SELL` or -1 when the venue names none, price and quantity with `_raw` fields; 0 in other hooks |
 |---|---|
 | `quote(bid_px, ask_px, qty)` | replace the ladder with one level per side |
 | `bid(px, qty)`, `ask(px, qty)` | append a level; levels after the eighth per side are dropped |
@@ -396,7 +398,8 @@ Hooks use Numba's nopython subset: numbers, the fields and methods above, loops,
 - Bounds checks are on: an index outside an array raises `IndexError`.
 - Python's error model applies: a division by zero raises `ZeroDivisionError`.
 - Helpers are compiled with bounds checks when a hook first calls them.
-- A hook Numba cannot compile raises `HotCompileError` with the hook's name and Numba's message.
+- A hook Numba cannot compile raises `HotCompileError` with the hook's name and Numba's message. A name that `self`, `ctx` or `book` does not have is reported with its line and the closest name.
+- A float written to an int `State` field raises `HotCompileError`: declare the field with a float default, or convert with `int()`.
 
 Before a run, FastMM scans the LLVM IR of each hook and the helpers it calls. Anything other than an LLVM intrinsic, a libm function or `NRT_MemInfo_call_dtor` raises `fastmm.HotCompileError`, a `TypeError`:
 
@@ -405,6 +408,12 @@ fastmm: Allocates.on_book is rejected by the IR check: it creates an array at st
 ```
 
 The message names the hook, the symbols, and the allocating or printing line when Numba's typed IR shows it. This rejects arrays, lists, strings, `print` and Python objects. Calls through ctypes or cffi function pointers are not detected and are not supported.
+
+### Hooks as plain Python
+
+`run_backtest(..., jit=False)` runs the hot hooks without compiling them. They send the same orders, and `print()` and `breakpoint()` work in them. A 10-minute run of the synthetic market takes about 1.6 times as long. A hook that raises gives a `StrategyError` with the exception as its `__cause__`.
+
+`fastmm.replay(journal, MyMM, jit=False)` does the same with a recorded session and raises the exception that stopped it.
 
 ### Running and errors
 
@@ -427,7 +436,7 @@ No hook runs again and the kill switch trips with `StrategyError`: quotes pulled
 | `symbol` | the instrument the failing call ran for |
 | `now_ns`, `events`, `result` | engine time, engine events and the partial `BacktestResult` |
 
-Numba keeps neither the type nor the message of the exception.
+Numba keeps neither the type nor the message of the exception; [`jit=False`](#hooks-as-plain-python) shows both.
 
 ### Numba cache
 
@@ -587,7 +596,7 @@ A slow method that raises, or a full fills ring, ends the run after that event, 
 
 ### Replay
 
-`fastmm.replay(journal, MyMM, verify=True, config=None, params=None, param_updates=True)` replays a journal from a backtest with `config.journal_out` or from a live session.
+`fastmm.replay(journal, MyMM, verify=True, config=None, params=None, param_updates=True, jit=True)` replays a journal from a backtest with `config.journal_out` or from a live session.
 
 - The engine consumes the recorded inputs, parameter updates included, with `MyMM`'s hot hooks. Slow methods do not run.
 - Parameters start at the recorded values and `max_param_age_ms` is the recorded one.

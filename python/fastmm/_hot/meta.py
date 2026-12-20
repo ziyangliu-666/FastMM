@@ -48,7 +48,7 @@ def _source(fn: Any) -> bytes:
 _PLAIN = (bool, int, float, complex, str, bytes, type(None))
 
 
-def _reachable(fn: Any) -> tuple:
+def reachable(fn: Any) -> tuple:
     """(helpers, constants) of `fn`: the Python functions of the numba.njit functions it names in
     its globals or closure, directly or as an attribute of a module global (``lib.helper``), and the
     plain values (numbers, strings, tuples of them) of the globals it reads, which Numba freezes
@@ -95,7 +95,7 @@ def hot_source_sha256(spec: HotSpec) -> str:
     pending = [h.fn for h in hooks.values()]
     while pending:
         fn = pending.pop()
-        found, values = _reachable(fn)
+        found, values = reachable(fn)
         for name, value in values.items():
             constants[f"{fn.__module__}:{name}"] = value
         for helper in found:

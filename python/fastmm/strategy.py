@@ -134,8 +134,8 @@ class StrategyError(RuntimeError):
     def __init__(self, message: str, result: "Optional[BacktestResult]" = None,
                  hook: str = "", now_ns: int = 0, events: int = 0, status: int = 0,
                  fail_code: int = 0, kill_reason: str = "", slow_failure: str = "",
-                 symbol: str = "") -> None:
-        super().__init__(message)
+                 symbol: str = "", point: Optional[Mapping[str, Any]] = None) -> None:
+        super().__init__(message if point is None else f"at the point {dict(point)}: {message}")
         self.result = result
         self.hook = hook
         self.now_ns = now_ns
@@ -149,6 +149,8 @@ class StrategyError(RuntimeError):
         self.symbol = symbol
         # Slow methods: "exception" or "fills overflow" when the slow tier stopped the run.
         self.slow_failure = slow_failure
+        # In a sweep or walk-forward: the point that failed.
+        self.point = point
 
 
 # ---- parameters ----------------------------------------------------------------------------------
@@ -476,8 +478,6 @@ def _accepts(fn: Any, nargs: int) -> bool:
 # ---- running -------------------------------------------------------------------------------------
 
 StrategyArg = Union[None, str, Type[Strategy], Strategy]
-
-
 ConfigArg = Union["BacktestConfig", str, "os.PathLike[str]"]
 
 
@@ -489,6 +489,8 @@ def _config(config: Any) -> "BacktestConfig":
         return _core.BacktestConfig.from_toml(os.fspath(config))
     raise TypeError("config must be a fastmm.BacktestConfig or the path of its TOML file, got "
                     f"{type(config).__name__}")
+
+
 def _instance(strategy: Any) -> Strategy:
     if isinstance(strategy, type) and issubclass(strategy, Strategy):
         return strategy()
@@ -532,12 +534,12 @@ def _named(config: "BacktestConfig", strategy: Any) -> Any:
         return cls
     if isinstance(strategy, str):
         cls = resolve_strategy(strategy)
-        return strategy if cls is None else cls
-    return strategy
         if cls is None and strategy not in _core.strategies():
             raise ValueError(f"unknown strategy '{strategy}': neither a registered C++ strategy "
                              f"({', '.join(_core.strategies())}) nor 'module:Class'; pass a Python "
                              "strategy as its class")
+        return strategy if cls is None else cls
+    return strategy
 
 
 def run_backtest(config: ConfigArg, data: Any = None, strategy: StrategyArg = None,
@@ -547,10 +549,10 @@ def run_backtest(config: ConfigArg, data: Any = None, strategy: StrategyArg = No
                  recent_rows: int = 4096) -> "BacktestResult":
     """Run one backtest.
 
-    data: None (config.source / config.path), 'synthetic', a .fmj or .csv path, or a dict of numpy
-    columns (see docs/python.md).
     config: a BacktestConfig, or the path of a TOML file for BacktestConfig.from_toml.
 
+    data: None (config.source / config.path), 'synthetic', a .fmj or .csv path, or a dict of numpy
+    columns (see docs/python.md).
 
     strategy: None (config.strategy), a registered C++ strategy name, a ``module:Class`` name
     (imported, as ``fastmm run`` does), a fastmm.Strategy subclass (a fresh instance per run) or an
@@ -561,12 +563,12 @@ def run_backtest(config: ConfigArg, data: Any = None, strategy: StrategyArg = No
     hot_cache: for a strategy with @fastmm.hot methods, whether compiled hooks are kept in
     FastMM's Numba cache directory; False compiles every hook afresh.
 
-    C++ strategies run with the GIL released. A Python strategy holds the GIL for the whole run;
-    a hook that raises stops the run and raises StrategyError (original exception as __cause__,
     jit: False runs @fastmm.hot methods as plain Python instead of compiling them. They send the
     same orders, more slowly, and print(), breakpoint() and tracebacks work: a hook that
     raises gives a StrategyError with the exception as its __cause__.
 
+    C++ strategies run with the GIL released. A Python strategy holds the GIL for the whole run;
+    a hook that raises stops the run and raises StrategyError (original exception as __cause__,
     partial result as .result). KeyboardInterrupt and SystemExit from a hook propagate unchanged,
     with the partial result as .result. Hot hooks run with the GIL released; a failing hot hook
     trips the kill switch and raises StrategyError with .status, .fail_code and .kill_reason.
@@ -579,9 +581,9 @@ def run_backtest(config: ConfigArg, data: Any = None, strategy: StrategyArg = No
     rows per instrument that ctx.recent() keeps. A slow method that raises, or a full fills ring,
     stops the run and raises StrategyError with .slow_failure.
     """
+    config = _config(config)
     strategy = _named(config, strategy)
     if strategy is None or isinstance(strategy, str):
-    config = _config(config)
         if params:
             config = config.copy()
             for key, value in params.items():
@@ -618,8 +620,6 @@ def run_backtest(config: ConfigArg, data: Any = None, strategy: StrategyArg = No
         result=result, hook=hook, now_ns=now_ns, events=events) from exc
 
 
-def _max_param_age_ms(config: "BacktestConfig", spec: "_hot_decl.HotSpec",
-                      override: Optional[int]) -> int:
 def _attach_result(exc: BaseException, result: "BacktestResult") -> None:
     try:
         exc.result = result  # type: ignore[attr-defined]
@@ -627,6 +627,8 @@ def _attach_result(exc: BaseException, result: "BacktestResult") -> None:
         pass
 
 
+def _max_param_age_ms(config: "BacktestConfig", spec: "_hot_decl.HotSpec",
+                      override: Optional[int]) -> int:
     from ._slow import decl as slow_decl
 
     if override is not None:
@@ -642,14 +644,14 @@ def _attach_result(exc: BaseException, result: "BacktestResult") -> None:
 def _run_hot(config: "BacktestConfig", data: Any, instance: Strategy, name: str,
              spec: "_hot_decl.HotSpec", cache: bool, slow_delay_ms: float,
              max_param_age_ms: Optional[int], fills_capacity: Optional[int],
-             recent_rows: int) -> "BacktestResult":
+             recent_rows: int, jit: bool) -> "BacktestResult":
     from ._hot import compiler  # imports numba
 
     config, param_values, metadata, slow, runner = _hot_prepare(
         config, instance, spec, slow_delay_ms, max_param_age_ms, fills_capacity, recent_rows)
     try:
         result, error, _calls = compiler.run(config, data, instance, name, spec, cache,
-                                             param_values, metadata, slow)
+                                             param_values, metadata, slow, jit)
     except Exception as e:
         _raise_on_start(name, [runner], e)
         raise
@@ -657,9 +659,11 @@ def _run_hot(config: "BacktestConfig", data: Any, instance: Strategy, name: str,
 
 
 def _run_hot_points(points: List[Tuple["BacktestConfig", Dict[str, Any]]], data: Any, cls: type,
-                    threads: int, summary_only: bool = False) -> List["BacktestResult"]:
+                    threads: int, summary_only: bool,
+                    labels: List[Mapping[str, Any]]) -> List["BacktestResult"]:
     """A fresh instance of a hot strategy class per point, (config, params), every point in one
-    pass over the data (bt::run_multiverse), each with the result run_backtest gives it."""
+    pass over the data (bt::run_multiverse), each with the result run_backtest gives it. labels:
+    the points as the caller wrote them, for the errors."""
     from ._hot import compiler  # imports numba
 
     spec = cls._fastmm_hot
@@ -691,8 +695,8 @@ def _run_hot_points(points: List[Tuple["BacktestConfig", Dict[str, Any]]], data:
     except Exception as e:
         _raise_on_start(name, runners, e)
         raise
-    return [_hot_finish(name, result, error, slow, runner, 0)
-            for (result, error, _calls), slow, runner in zip(outs, slows, runners)]
+    return [_hot_finish(name, result, error, slow, runner, 0, label)
+            for (result, error, _calls), slow, runner, label in zip(outs, slows, runners, labels)]
 
 
 def _hot_prepare(config: "BacktestConfig", instance: Strategy, spec: "_hot_decl.HotSpec",
@@ -744,18 +748,25 @@ def _raise_on_start(name: str, runners: List[Any], e: Exception) -> None:
 
 def _hot_finish(name: str, result: "BacktestResult", error: Optional[Dict[str, Any]],
                 slow: Optional[Dict[str, Any]], runner: Any,
-                slow_delay_ms: float) -> "BacktestResult":
+                slow_delay_ms: float,
+                point: Optional[Mapping[str, Any]] = None) -> "BacktestResult":
     """The result of a hot strategy's run, or StrategyError when a hook or the slow tier failed."""
     if runner is not None:
         result._set_slow_methods(runner.timing_rows())
     if error is not None:
+        exc = error.get("exception")
+        if exc is not None and not isinstance(exc, Exception):  # KeyboardInterrupt, bdb.BdbQuit
+            _attach_result(exc, result)
+            raise exc
+        if exc is None and error["status"] == 1:
+            error["what"] += " (run_backtest(..., jit=False) shows it)"
         raise StrategyError(
             f"{name}.{error['hook']} {error['what']} on {error['symbol']} (engine time "
             f"{error['now_ns']} ns, after {error['events']} engine events); kill switch tripped: "
             f"{error['kill_reason']}",
             result=result, hook=error["hook"], now_ns=error["now_ns"], events=error["events"],
             status=error["status"], fail_code=error["fail_code"],
-            kill_reason=error["kill_reason"], symbol=error["symbol"])
+            kill_reason=error["kill_reason"], symbol=error["symbol"], point=point) from exc
     if slow is None or runner is None:
         return result
 
@@ -764,16 +775,13 @@ def _hot_finish(name: str, result: "BacktestResult", error: Optional[Dict[str, A
     if exc is not None:
         method = runner.failed_method or "a slow method"
         if not isinstance(exc, Exception):  # KeyboardInterrupt, SystemExit
-            try:
-                exc.result = result
-            except AttributeError:  # pragma: no cover
-                pass
+            _attach_result(exc, result)
             raise exc
         raise StrategyError(
             f"{name}.{method} raised {type(exc).__name__}: {exc} (engine time {runner.now_ns} ns, "
             f"after {events} engine events); the slow tier stopped the run",
             result=result, hook=method, now_ns=runner.now_ns, events=events,
-            slow_failure="exception") from exc
+            slow_failure="exception", point=point) from exc
     if slow["failure"] != 0:
         from ._slow import abi as slow_abi
 
@@ -784,7 +792,7 @@ def _hot_finish(name: str, result: "BacktestResult", error: Optional[Dict[str, A
                       "larger fills_capacity")
         raise StrategyError(
             f"{name}: the slow tier failed ({what}){detail}; the run stopped after {events} engine "
-            "events", result=result, events=events, slow_failure=what)
+            "events", result=result, events=events, slow_failure=what, point=point)
     try:
         runner.stop(result.end_ts)
     except Exception as e:

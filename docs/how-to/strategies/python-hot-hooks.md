@@ -134,11 +134,21 @@ committed           57d502a4fd56cab3111935782609cde38c56bead7841aa6df4aaf2a3f77a
 identical
 ```
 
+## Debug a hook
+
+Compiled hooks cannot print, and Numba drops the message of an exception. `jit=False` runs the same hooks as plain Python, where `print()`, `breakpoint()` and tracebacks work:
+
+```python
+fastmm.run_backtest(cfg, data="synthetic", strategy=MyMm, jit=False)
+```
+
 ## Fix what the checks report
 
 | Error | Cause |
 |---|---|
 | `TypeError` when the class is defined | a plain `fastmm.Strategy` hook in the class, a wrong hook name or signature, a name declared twice, or an assignment to a parameter |
+| `HotCompileError: ... strategy.py:12: self has no 'qyt'; did you mean 'qty'?` | a misspelt name, or a value that is not declared as `Param` or `State` |
+| `HotCompileError: ... writes a float to the int field 'last' ...` | `State(0)` holds an int; declare `State(0.0)` |
 | `HotCompileError: ... does not compile in Numba nopython mode` | code outside Numba's nopython subset; Numba's message follows, with the line |
 | `HotCompileError: ... is rejected by the IR check: it creates a list at strategy.py:21 ...` | an array, list, dict, string, `print` or Python object in the hook or a helper, at that line when it is named |
 | `StrategyError` with `status == 1` | the hook raised, for example an index outside an array or a division by zero |
