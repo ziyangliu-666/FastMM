@@ -120,7 +120,7 @@ backtest my_mm  seed=1  md_events=7129  steps=7694  wall=0.01s
   outbound messages / sha256     ... / ...
 
 where the PnL came from (quote currency, 2160.60 traded notional)
-  gross spread capture                 0.0005  +0.004 bps of 1320.60, over the 23 of 37 fills that had a venue mid
+  gross spread capture                 0.0007  +0.003 bps of 2160.60, mid at the fill
   fees paid                           -2.1606
   = net                               -2.1594
   ...

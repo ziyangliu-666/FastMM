@@ -111,20 +111,20 @@ markout per fill (mid at fill + horizon vs the fill price; bps of notional)
   net pnl                        -27.0083
   fills (maker / taker)          467 (467 / 0)
   realized spread (bps of notional) 0.002
-  maker fills at / inside / behind / through 78.4% / 0.0% / 0.0% / 0.0%
+  maker fills at / inside / behind / through 78.4% / 21.4% / 0.0% / 0.0%
   orders filled / sent           456 / 762 (59.8%)
   queue ahead at fill p50/p90    n/a (the matching fill model has no queue position)
 
 where the PnL came from (quote currency, 27014.99 traded notional)
-  gross spread capture                 0.0046  +0.002 bps of 20974.79, over the 366 of 467 fills that had a venue mid
-  mid drift after the fills            0.0021  adverse selection + the open inventory, marked at the final mid
+  gross spread capture                 0.0050  +0.002 bps of 26894.99, over the 465 of 467 fills that had a venue mid
+  mid drift after the fills            0.0017  adverse selection + the open inventory, marked at the final mid
   fees paid                          -27.0150
   = net                              -27.0083
 
 markout per fill (mid at fill + horizon vs the fill price; bps of notional)
   horizon     markout     mo bps    capture    cap bps    adv.sel    fills past end   no mid
-  1s           0.0053     0.0026     0.0044     0.0022    -0.0004      351        9      107
-  10s          0.0040     0.0024     0.0037     0.0022    -0.0002      295       80       92
+  1s           0.0060     0.0023     0.0049     0.0019    -0.0004      450        9        8
+  10s          0.0053     0.0024     0.0041     0.0019    -0.0006      381       80        6
 ```
 
 Neither strategy has a measurable gross edge. They capture 0.008 and 0.002 bps of traded notional against a 10 bps maker fee, so both pay three to four orders of magnitude more in fees than they earn. Their markouts are within rounding of their capture, as the random-walk mid guarantees; near-zero adverse selection here says nothing about live.

@@ -56,8 +56,8 @@ backtest first_mm  seed=7  md_events=18478  steps=20023  wall=0.01s
   outbound messages / sha256     1078 / f29af3d82986f7e18291c51a7d46503cf3097cfff09a22f2068e1f60c29f5deb
 ...
 where the PnL came from (quote currency, 27014.99 traded notional)
-  gross spread capture                 0.0046  +0.002 bps of 20974.79, over the 366 of 467 fills that had a venue mid
-  mid drift after the fills            0.0021  adverse selection + the open inventory, marked at the final mid
+  gross spread capture                 0.0050  +0.002 bps of 26894.99, over the 465 of 467 fills that had a venue mid
+  mid drift after the fills            0.0017  adverse selection + the open inventory, marked at the final mid
   fees paid                          -27.0150
   = net                              -27.0083
 ...
