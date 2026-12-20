@@ -43,7 +43,7 @@ The quotes earn 0.9 bps of spread but pay 10 bps in fees, so the run loses money
 The backtest writes its fills, orders and equity curve to `runs/backtest/`. Two more commands sweep a parameter and draw the report:
 
 ```bash
-python backtest.py --sweep half_spread_bps=0.005,0.01,0.02,0.05   # every value in one pass
+python backtest.py --sweep half_spread_bps=0.5,1,1.5,2   # every value in one pass
 fastmm report runs/backtest                                       # runs/backtest/report.html
 ```
 

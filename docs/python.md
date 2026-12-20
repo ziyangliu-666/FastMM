@@ -84,6 +84,8 @@ An array source takes these columns, each 1-D, C-contiguous, aligned and native-
 | `price`, `qty` | int64 raw 1e-8, or float64 | |
 | `seq` | uint64, optional | |
 
+Snapshot rows that follow each other with one `ts` form one snapshot, both sides. Book ticker rows call `on_book_ticker` and leave the book as it is: top-of-book data goes in as one snapshot of two rows per update.
+
 A wrong dtype raises `TypeError` and a strided slice `ValueError`; nothing is copied. `fastmm.load_csv(path)` reads a CSV into int64 columns, with the same outbound hash as running the file by path.
 
 The GIL is released while a C++ strategy or hot hooks run, so several runs can proceed in Python threads. A strategy with plain hooks holds the GIL for its whole run.
