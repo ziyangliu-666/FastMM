@@ -69,7 +69,7 @@ python3 tools/doc_snippets.py
 
 Code that the docs show should be compiled or run by a test: the examples and the tutorial have ctest labels `examples` and `tutorial`, `scripts/docs/tutorial.sh` holds the tutorial's shell steps, and `tests/docs/strategy_api_doc_test.cpp` holds the strategy API reference.
 
-A `text` block of a backtest's output is preceded by the command that prints it, `<!-- output: fastmm-backtest --config configs/backtest-example.toml --data synthetic --out - -->` (the program, then its arguments). The test `docs.reference_output` runs each one and fails when a line of the block, `...` matching anything, is not in the output; after a change that moves the numbers, rerun the command and paste them.
+A `text` block of a backtest's output is preceded by the command that prints it, `<!-- output: fastmm-backtest --config configs/backtest-example.toml --data synthetic --out - -->` (the program, then its arguments). The test `docs.reference_output` runs each one and fails when a line of the block, `...` matching anything, is not in the output; after a change that moves the numbers, rerun the command and paste them. `python/tests/test_docs_output.py` checks the outputs of Python runs.
 
 ## Diagrams
 

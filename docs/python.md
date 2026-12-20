@@ -223,14 +223,14 @@ For each fold after the first, the choice is the best point of the previous fold
 walk-forward: 4 folds, 8 points, metric net_pnl, chosen on the previous fold
 fold  from (UTC)               chosen     in_sample  out_of_sample    best     hindsight
    0  2023-11-14 22:13:20.000       -             -              -      #1     0.0139937
-   1  2023-11-14 22:14:20.000      #1     0.0139937       0.136523      #2      0.179756
-   2  2023-11-14 22:15:20.000      #2      0.179756       0.156102      #2      0.156102
-   3  2023-11-14 22:16:20.000      #2      0.156102      0.0280221      #2     0.0280221
+   1  2023-11-14 22:14:20.000      #1     0.0139937       0.140896      #2      0.179756
+   2  2023-11-14 22:15:20.000      #2      0.179756       0.156082      #2      0.156082
+   3  2023-11-14 22:16:20.000      #2      0.156082      0.0280221      #2     0.0280221
   #1  half_spread_bps=0.005 skew_bps_per_unit=0.01
   #2  half_spread_bps=0.01 skew_bps_per_unit=0.0
-mean in-sample best   0.116617
-mean out-of-sample    0.106882
-mean hindsight best   0.121293
+mean in-sample best   0.11661
+mean out-of-sample    0.108333
+mean hindsight best   0.121286
 choice changes        1 of 2
 ```
 

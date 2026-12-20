@@ -28,10 +28,10 @@ python backtest.py
 ```
 
 ```text
-backtest py:MyMm  seed=1  md_events=7149  steps=12428  wall=0.02s
-  net pnl                        -5.5272
-  realized / unrealized / fees   0.5198 / 0.0005 / 6.0475
-  fills (maker / taker)          1036 (1036 / 0)
+backtest py:MyMm  seed=1  md_events=11661  steps=16911  wall=0.02s
+  net pnl                        -5.5748
+  realized / unrealized / fees   0.5202 / 0.0005 / 6.0956
+  fills (maker / taker)          1046 (1046 / 0)
   ...
 ```
 

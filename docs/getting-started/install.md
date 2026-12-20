@@ -144,11 +144,6 @@ The `fastmm-engine` package (imported as `fastmm`) runs backtests on CPython 3.1
 | `fastmm-engine[live]` | `fastmm-engine-live` of the same version: networking, venue connectors and OpenSSL 3 inside the extension module |
 | `fastmm-engine[hot]` | numba and llvmlite for hot hooks, pandas for `to_pandas()`, `sweep_frame` and `markout_frame` |
 
-```bash
-pip install "fastmm-engine[hot]"    # backtests, Python strategies, the fastmm command
-pip install "fastmm-engine[live]"   # adds fastmm-engine-live of the same version
-```
-
 Both wheels are `manylinux_2_28` x86-64 and must be the same version ([Versions and compatibility](../reference/compatibility.md)). `fastmm` and `python -m fastmm` are the same command; `fastmm run module:Class --config file.toml` runs a strategy live ([Run a Python strategy live](../how-to/strategies/python-live.md)).
 
 ### Install from source

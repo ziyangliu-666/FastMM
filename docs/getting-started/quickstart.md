@@ -14,15 +14,15 @@ python backtest.py
 ```
 
 ```text
-backtest py:MyMm  seed=1  md_events=7149  steps=12428  wall=0.02s
-  net pnl                        -5.5272
-  realized / unrealized / fees   0.5198 / 0.0005 / 6.0475
+backtest py:MyMm  seed=1  md_events=11661  steps=16911  wall=0.02s
+  net pnl                        -5.5748
+  realized / unrealized / fees   0.5202 / 0.0005 / 6.0956
   ...
-  fills (maker / taker)          1036 (1036 / 0)
-  orders / cancels / replaces    2621 / 1622 / 0
+  fills (maker / taker)          1046 (1046 / 0)
+  orders / cancels / replaces    2605 / 1599 / 0
   ...
-net PnL -5.5272 = capture 0.5356 + mid drift -0.0152 - fees 6.0475
-markout   1s: +0.8629 bps over 1029 fills
+net PnL -5.5748 = capture 0.5402 + mid drift -0.0195 - fees 6.0956
+markout   1s: +0.8637 bps over 1039 fills
 ...
 CSV and JSON: runs/backtest
 ```
