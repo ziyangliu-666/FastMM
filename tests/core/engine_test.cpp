@@ -924,6 +924,33 @@ TEST_CASE("core.engine: the End of a reconciliation begun before the return does
   CHECK(ctx.send(hedge_order()).has_value());
 }
 
+// The user stream is back and its reconciliation is due when the order connection comes up for the
+// first time. That announces no reconciliation of its own, and it does not cancel the one due.
+TEST_CASE("core.engine: a connection's first Live does not end another's wait to reconcile") {
+  Fixture f(false);
+  auto& ctx = f.engine->context();
+  f.push_book("100.00", "100.02", 1, true);
+  f.drain();
+  push_link(f, ConnState::Live, 0, ConnectionStateMsg::kReconcileFollows);
+  push_link(f, ConnState::Disconnected, 0);
+  push_link(f, ConnState::Live, 0, ConnectionStateMsg::kReconcileFollows);
+  SUBCASE("before its Begin") {
+    push_link(f, ConnState::Live, 1);
+    CHECK(ctx.send(hedge_order()).error() == RejectReason::NotReconciled);
+    f.reconcile(ReconcileMsg::Kind::Begin);
+  }
+  SUBCASE("between its Begin and its End") {
+    f.reconcile(ReconcileMsg::Kind::Begin);
+    f.drain();
+    push_link(f, ConnState::Live, 1);
+  }
+  f.drain();
+  CHECK(ctx.send(hedge_order()).error() == RejectReason::NotReconciled);
+  f.reconcile(ReconcileMsg::Kind::End);
+  f.drain();
+  CHECK(ctx.send(hedge_order()).has_value());
+}
+
 TEST_CASE("core.engine: a Live that announces no reconciliation ends the blindness at once") {
   Fixture f(false);
   auto& ctx = f.engine->context();

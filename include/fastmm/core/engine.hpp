@@ -4677,8 +4677,11 @@ class Engine {
     if ((blind_ & bit) == 0) return;
     if ((m.flags & ConnectionStateMsg::kReconcileFollows) != 0) {
       relinked_ |= bit;  // see_again() at the End of the reconciliation it announced
+      relink_begun_ &= ~bit;
       return;
     }
+    // A connection up for the first time announces none; one another link announced is still due.
+    if (((relinked_ | relink_begun_) & bit) != 0) return;
     see_again(venue);
   }
   // A cancel whose order the snapshot still lists: the cancel may have gone with a connection
