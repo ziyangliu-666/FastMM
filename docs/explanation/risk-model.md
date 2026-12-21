@@ -224,7 +224,7 @@ Tripping the global bit turns quoting off (`on_quoting(false)`), pulls every quo
 
 `max_loss` compares net PnL with the limit on every book update, venue mark, fill, funding payment and position snapshot. Net PnL is realised plus unrealised, valued at the venue mark or the mid ([Valuation](#valuation-at-the-venue-mark)), minus fees, plus the PnL carried from earlier sessions.
 
-While a venue replays the executions a session missed, the check waits for the end of the reconciliation that follows: a position opened and closed in the replay shows, between the two fills, the loss of a position nobody holds. After the first reconciliation of a session it waits 10 s at most.
+While a venue replays the executions a session missed, the check waits for the end of the reconciliation that follows: a position opened and closed in the replay shows, between the two fills, the loss of a position nobody holds. Until every venue's first reconciliation no order goes out, and the check waits as long as that takes, the position a store restored included; after it, 10 s at most.
 
 A `max_loss` trip is latched on disk in `[engine] kill_file`, with the cumulative realised PnL and fees of every session since the file was last cleared. The next start reads that carry into the budget and refuses to trade while the trip is latched. Unrealised PnL is not carried; the position is remeasured from the venue after the restart.
 

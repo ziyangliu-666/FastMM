@@ -4822,6 +4822,7 @@ class Engine {
                 "are sent from now on");
             succession_.store(kSuccessionSettled | stats_.orders_adopted,
                               std::memory_order_relaxed);
+            check_loss();
           }
         }
         if (reconciling()) break;  // another venue's is still in progress
@@ -5090,16 +5091,19 @@ class Engine {
 
   // [risk] max_loss against the session's net PnL now. Not while a venue's execution replay is
   // being booked: its fills are old and marked at today's prices one by one, so between a fill that
-  // opened a position and the one that closed it the PnL is that of a position nobody holds. The
-  // End of the reconciliation the replay runs ahead of judges the whole.
+  // opened a position and the one that closed it the PnL is that of a position nobody holds. Nor
+  // before it, on the position a store restored, which the replay may close. The End of the
+  // reconciliation the replay runs ahead of judges the whole.
   FASTMM_FORCE_INLINE void check_loss() noexcept {
-    if (FASTMM_UNLIKELY(catching_up_ != 0) && catch_up_holds()) return;
+    if (FASTMM_UNLIKELY((catching_up_ | awaiting_) != 0) && catch_up_holds()) return;
     if (risk_.on_pnl(net_pnl())) on_kill(KillReason::MaxLoss);
   }
-  // Before the venue's first reconciliation no order goes anywhere, so the check waits for it as
-  // long as it takes; later, other venues may be trading and it waits kCatchUpLimit at most.
+  // Until every venue's first reconciliation no order goes anywhere, so the check waits for them as
+  // long as it takes; later, other venues may be trading and it waits kCatchUpLimit at most. (A
+  // session that handed over awaits again, and is judged: its orders may still rest.)
   [[nodiscard]] FASTMM_NOINLINE bool catch_up_holds() const noexcept {
-    return (awaiting_ & catching_up_) != 0 || now_ < catch_up_until_;
+    if (awaiting_ != 0 && !handed_over_) return true;
+    return catching_up_ != 0 && now_ < catch_up_until_;
   }
   // The venue replayed a fill or a funding payment from its history.
   FASTMM_NOINLINE void catching_up(VenueId venue) noexcept {

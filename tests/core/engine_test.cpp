@@ -1373,6 +1373,41 @@ TEST_CASE("core.engine: max_loss judges an execution replay when its reconciliat
   }
 }
 
+// The position a store restored is judged after the replay too: the fill that closed it may be in
+// there, and a book can arrive first.
+TEST_CASE("core.engine: max_loss judges a restored position once its venue has reconciled") {
+  Fixture f(false, [](EngineConfig& cfg) {
+    cfg.risk.max_loss = Notional::from_decimal("0.05").value();
+    cfg.await_reconcile = 1;
+  });
+  PositionUpdateMsg p{};
+  init_header(p, EventType::PositionUpdate, InstrumentId{0}, VenueId{0});
+  p.qty = qt("0.01");
+  p.avg_px = px("100.00");
+  f.push(p);
+  f.push_book("90.00", "90.02", 1, true);  // 0.0999 under water
+  f.drain();
+  REQUIRE(f.engine->position(InstrumentId{0}).qty == qt("0.01"));
+  CHECK_FALSE(f.engine->risk().killed());
+  bool closed = false;
+  SUBCASE("closed while the session was down") {
+    closed = true;
+    OrderFillMsg m{};
+    init_header(m, EventType::OrderFill, InstrumentId{0}, VenueId{0});
+    m.side = Side::Sell;
+    m.price = px("99.90");
+    m.qty = qt("0.01");
+    m.exec_id = "r1";
+    m.flags = OrderFillMsg::kReplayed;
+    f.push(m);
+  }
+  SUBCASE("still held") {}
+  f.reconcile(ReconcileMsg::Kind::Begin);
+  f.reconcile(ReconcileMsg::Kind::End);
+  f.drain();
+  CHECK(f.engine->risk().killed() == !closed);
+}
+
 // The fills behind a cum_qty the venue reports but never sent used to vanish: the OMS counters
 // moved and the position did not.
 TEST_CASE("core.engine: a reconciliation cum_qty jump is booked as a synthetic fill") {
