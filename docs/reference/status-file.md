@@ -118,7 +118,7 @@ The venue's view of a derivative ([Perpetuals](strategy-api.md#perpetuals)).
 | Bit | Value | Meaning |
 |---|---|---|
 | 0 | `0x1` | global kill switch: no new orders on any venue |
-| 1 + venue id | `0x2` (venue 0), `0x4` (venue 1), ... | one venue only; venues from id 62 share bit 63 |
+| 1 + venue id | `0x2` (venue 0), `0x4` (venue 1), ... | one venue only |
 
 ### Kill reasons
 
@@ -179,7 +179,7 @@ Side entry:
 | `reconnects`, `rest_errors`, `rate_limit_cooldowns` | u64 | connection health |
 | `clock_offset_ms` | i64 | venue clock minus local clock, ms |
 | `orders_10s`, `orders_1m`, `orders_1d`, `weight` | {window_ms, used, admits, limit} (i64 each) | the account's order budget as its connector last published it (`ctx.order_budget` without the orders still on their way to it): each window's count, what the connector admits (its cap, below the venue's limit; 0 when the window is not known) and the venue's limit. These count requests in a time window, not open orders |
-| `budget_known`, `budget_paused` | u8, u8 | the connector has published a budget; the venue asked for a pause (429, -1003) or REST is stopped (418) |
+| `budget_known`, `budget_paused` | u8, u8 | the connector has published a budget; the venue asked for a pause (429, -1003) or REST is stopped (an IP ban) |
 | `refused_weight`, `refused_orders_10s`, `refused_orders_1m`, `refused_orders_1d`, `refused_paused` | u64 | orders and replaces the connector's own limiter refused (`VenueRateLimit`, never sent), by the limit that refused them |
 | `fill_audits`, `fill_audit_failures` | u64 | fill audits done, and not done (a side could not be read) ([Fill audit](configuration.md#fill-audit)) |
 | `fill_audit_missing`, `fill_audit_phantom`, `fill_audit_mismatched`, `fill_audit_duplicates` | u64 | executions the venue has and the engine never booked, the engine booked and the venue does not have, that differ, that the store holds twice; each counted once |

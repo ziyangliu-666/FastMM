@@ -39,7 +39,7 @@ Requests are charged what their endpoint charges, per venue; the venue pages giv
 
 A member's status line reads `md=down books=0/0` while `order` and `user` are live. Every event a member emits carries its own venue id, so the engine keeps each order with its account. The engine sums the members' position reports into the instrument's position.
 
-Binance Spot and Binance USDⓈ-M run as members; any other connector is refused at configuration time. Binance counts request weight per IP, so accounts leaving from one [source address](../configuration.md#source-address) share one weight window. A 429 pause or 418 stop answered to one account holds them all.
+Binance Spot and Binance USDⓈ-M run as members; any other connector is refused at configuration time. Binance counts request weight per IP, so accounts leaving from one [source address](../configuration.md#source-address) share one weight window. A 429 pause or 418 ban answered to one account holds them all.
 
 ## Internal transfers
 
@@ -66,7 +66,7 @@ Binance Spot and USDⓈ-M support transfers, through the master account's univer
 | [Hyperliquid](hyperliquid.md#dead-mans-switch) | scheduled cancel | `dead_mans_switch_s`, at least 10 | off |
 | [Lighter](lighter.md#dead-mans-switch) | scheduled cancel-all | `dead_mans_switch_s`, 310 s to 15 days | off |
 | [Gemini](gemini.md#dead-mans-switch) | cancel on disconnect; heartbeat countdown | `cancel_on_disconnect`, `heartbeat` | on; heartbeat off |
-| [Deribit](deribit.md#session) | cancel on disconnect, per connection | always on | on |
+| [Deribit](deribit.md#session) | cancel on disconnect, per connection | `cancel_on_disconnect` | on |
 | [Bybit](bybit.md#dead-mans-switch) | cancel after all private connections drop | `dead_mans_switch_s`, 3 to 300 | off |
 | Binance Spot, Coinbase, Alpaca | none | | |
 

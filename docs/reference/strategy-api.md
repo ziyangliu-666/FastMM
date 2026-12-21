@@ -489,11 +489,11 @@ A loading set here replaces one that followed an inverse contract's mark or an o
 |---|---|
 | `local_tokens` | orders the `[risk] orders_per_sec` bucket admits now; `kUnlimited` with the limit off |
 | `local_wait_ns` | time until the bucket admits the next order, 0 if it admits one now |
-| `wait_ns` | time until every limit admits an order again: 0 while `orders_remaining() > 0`, else the latest of `local_wait_ns`, the end of each full window and the end of a pause; `kUnlimited` where the end is unknown (a 418). A strategy refused `RateLimit` waits this long |
+| `wait_ns` | time until every limit admits an order again: 0 while `orders_remaining() > 0`, else the latest of `local_wait_ns`, the end of each full window and the end of a pause; `kUnlimited` where the end is unknown. A strategy refused `RateLimit` waits this long |
 | `orders_10s`, `orders_1m`, `orders_1d` | the venue's order counts per 10 s, minute and day: its last report plus the orders sent since |
 | `weight` | request weight over the venue's shortest window: 6000 a minute on Binance Spot, 2400 on USDⓈ-M |
-| `venue_paused` | the connector sends nothing: a 429 `Retry-After` or a 418 |
-| `paused_until_ns` | when a 429's pause ends, on the engine's clock; 0 for a 418 |
+| `venue_paused` | the connector sends nothing: a 429 `Retry-After` or an IP ban |
+| `paused_until_ns` | when the pause ends, on the engine's clock; 0 where the connector stopped until a restart |
 | `venue_known` | the connector has published counts |
 | `orders_remaining()` | the least of the windows |
 

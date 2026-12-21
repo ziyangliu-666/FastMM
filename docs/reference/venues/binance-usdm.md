@@ -182,7 +182,7 @@ Limits come from `exchangeInfo.rateLimits`, the WS API `rateLimits`, and the hea
 | place, modify | 0 | 1 against the 10 s and 1-minute windows |
 | cancel | 1 | none |
 
-The `userTrades` and `income` queries, order lookups and the start's `symbolConfig` queries wait while the bulk share is spent or the venue asked for a pause. A 429 waits `Retry-After`, longer for a second 429 within a minute; a 418 stops REST. Windows, pacing and refusal counts work as on [Binance Spot](binance-spot.md#rate-limits).
+The `userTrades` and `income` queries, order lookups and the start's `symbolConfig` queries wait while the bulk share is spent or the venue asked for a pause. A 429 waits `Retry-After`, longer for a second 429 within a minute; a 418 pauses REST until the ban ends. Windows, pacing and refusal counts work as on [Binance Spot](binance-spot.md#rate-limits).
 
 ## Errors
 
@@ -194,7 +194,7 @@ The `userTrades` and `income` queries, order lookups and the start's `symbolConf
 | -4164 | minimum notional |
 | -4014, -4023 | tick, lot |
 | -1003, -1015, HTTP 429 | cool down |
-| HTTP 418 | stop REST |
+| HTTP 418, or -1003 naming a ban | pause REST until the ban ends and trip the venue's kill switch |
 | -1021, -5028 | resync the clock |
 | -1022, -2015, -4109, -4061 (hedge mode) | fatal |
 | -2011, -2013, -4116 | reconcile |

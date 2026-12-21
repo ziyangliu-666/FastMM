@@ -130,7 +130,7 @@ Binance Spot has no batch endpoint. The order lists (OCO, OTO, OTOCO, OPO, OPOCO
 
 ### Warm standby
 
-Binance Spot is the one connector that takes `defer_private()`: a [warm standby](../../how-to/operations/hand-over-a-session.md#warm-standby) opens market data only, and nothing of the account until `enable_private()`.
+Binance Spot is the one connector with a [warm standby](../../how-to/operations/hand-over-a-session.md#warm-standby): it opens market data only, and nothing of the account until it takes over.
 
 ## Reconciliation and fills
 
@@ -204,7 +204,7 @@ REST runs on two connections, one request at a time each. Orders, REST-fallback 
 | headers read | `X-MBX-USED-WEIGHT-1M`, `X-MBX-ORDER-COUNT-10S`, `Retry-After` |
 | 429 | pauses every send for `Retry-After` (10 s without the header) |
 | another 429 within a minute of a pause's end | waits 2, 4, 8 … s more, up to 120 s |
-| 418 | stops REST |
+| 418 | no REST request until the ban ends: the time the message names, `Retry-After`, or 2 minutes |
 | windows | roll on the venue's clock, as Binance's do on the UTC minute and 10 s |
 | bulk share | half the weight; the process's bulk requests may fill a fifth of it at the minute's start and all of it at the end |
 | orders and cancels | not paced |
@@ -222,14 +222,14 @@ A window whose limit differs is resized, keeping its count, and the connector lo
 
 A count the venue reports raises the local estimate to it. It lowers the estimate to that count plus what was sent in the last 2 s, except in a window's first 2 s.
 
-A pool's accounts that leave from one IP share one weight window, keyed by the REST URL and the [source address](../configuration.md#source-address). A 429 pause or a 418 stop answered to one account holds them all. The kill switch's `cancel_all()` retries a 418 or 429 three times before reporting failure.
+A pool's accounts that leave from one IP share one weight window, keyed by the REST URL and the [source address](../configuration.md#source-address). A 429 pause or a 418 ban answered to one account holds them all. The kill switch's `cancel_all()` retries a 418 or 429 three times before reporting failure.
 
 ## Errors
 
 | Code | Action |
 |---|---|
 | -1003, -1015, HTTP 429 | cool down |
-| HTTP 418 | stop REST |
+| HTTP 418, or -1003 naming a ban | pause REST until the ban ends and trip the venue's kill switch |
 | -1021 | resync the clock |
 | -1022, -2014, -2015 | fatal |
 | -2010, -2011 | by message: `Order would immediately match and take.`, `Unknown order sent.`, `Account has insufficient balance for requested action.`, `Duplicate order sent.` |
