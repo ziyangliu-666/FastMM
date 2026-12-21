@@ -48,6 +48,11 @@
 // (StrategyContext::balance_room), the next usable one that can does. When none can, the hedge is
 // held (logged and counted once per episode) until a balance report or a fill changes that.
 //
+// An instrument held reduce-only (StrategyContext::reduce_only: the venue takes only reducing
+// orders for now, an operator, a window) takes the part of a hedge that brings its own position
+// towards zero, and the next usable one the rest. It counts for can_hedge() again when the hold
+// ends.
+//
 // Refusals that pass by themselves (passes(): a venue not reconciled, a kill switch, the rate
 // limit) say nothing about the instrument: it is left alone for Config::retry while the next usable
 // one takes the hedge, and nothing is counted against it.
@@ -186,7 +191,17 @@ class HedgeExecutor {
   };
 
   // Why a hedge instrument is not usable now.
-  enum class Reason : std::uint8_t { Usable, Down, Killed, NoBook, Stale, Gated, Benched, Refused };
+  enum class Reason : std::uint8_t {
+    Usable,
+    Down,
+    Killed,
+    NoBook,
+    Stale,
+    Gated,
+    Benched,
+    Refused,
+    ReduceOnly,  // usable, but only for a hedge that reduces its own position
+  };
 
   struct Status {
     State state = State::Idle;
@@ -352,11 +367,11 @@ class HedgeExecutor {
         ++stats_.maker_refused;
         next_ns_ = std::max(next_ns_, now + cfg_.repeg.ns);
       } else if (o.state == OrderState::Rejected) {
-        failed(ctx, static_cast<std::size_t>(k), now);
+        rejected(ctx, static_cast<std::size_t>(k), o, now);
       }
     } else if (o.cum_qty.is_zero() &&
                !(cfg_.maker && o.tif == TimeInForce::Gtc && o.state == OrderState::Canceled)) {
-      failed(ctx, static_cast<std::size_t>(k), now);
+      rejected(ctx, static_cast<std::size_t>(k), o, now);
     }
     if (uncertain(u)) hold_uncertain(o, now);
     update(ctx);
@@ -460,7 +475,7 @@ class HedgeExecutor {
     }
     std::size_t first = n_hedges_;
     for (std::size_t i = 0; i < n_hedges_; ++i) {
-      if (why(ctx, i, now) == Reason::Usable) {
+      if (why(ctx, i, now, residual) == Reason::Usable) {
         first = i;
         break;
       }
@@ -474,7 +489,7 @@ class HedgeExecutor {
                         residual,
                         ctx.venue_name(h.venue),
                         h.symbol.view(),
-                        to_string(why(ctx, 0, now)));
+                        to_string(why(ctx, 0, now, residual)));
       }
       state_ = State::Unavailable;
       blocked(ctx, residual, now);
@@ -494,7 +509,7 @@ class HedgeExecutor {
     if (!covered(ctx, req)) {
       k = n_hedges_;
       for (std::size_t j = first + 1; j < n_hedges_; ++j) {
-        if (why(ctx, j, now) != Reason::Usable) continue;
+        if (why(ctx, j, now, residual) != Reason::Usable) continue;
         bool cut_j = false;
         const std::optional<NewOrderRequest> r = order_on(ctx, j, residual, &cut_j);
         if (r && covered(ctx, *r)) {
@@ -529,7 +544,7 @@ class HedgeExecutor {
       held_ = false;
       FASTMM_LOG_INFO("{}: the hedge venue's balance covers the hedge again", cfg_.name);
     }
-    if (k != active_) switch_to(ctx, k, now);
+    if (k != active_) switch_to(ctx, k, now, residual);
     const auto sent = ctx.send(req);
     if (!sent && passes(sent.error())) {
       refused(ctx, k, sent.error(), now);
@@ -632,31 +647,31 @@ class HedgeExecutor {
     return true;
   }
 
-  // Why hedge instrument `i` cannot take a hedge now (Reason::Usable: it can).
+  // Why hedge instrument `i` cannot take a hedge that adds to its position now (Reason::Usable: it
+  // can).
   template <class Ctx>
   [[nodiscard]] Reason why(const Ctx& ctx, std::size_t i, std::int64_t now) const noexcept {
-    const Leg& h = hedges_[i];
-    const VenueId v = venue_of_[n_sources_ + i];
-    if (h.down != 0) return Reason::Down;
-    if (ctx.venue_killed(v)) return Reason::Killed;
-    if (!takes_orders(ctx, v)) return Reason::Down;
-    if (now < bench_until_[i]) return Reason::Benched;
-    const auto& b = ctx.book(h.id);
-    if (!b.is_valid()) return Reason::NoBook;
-    if (cfg_.stale.ns > 0) {
-      const Timestamp t = b.last_update();
-      const std::int64_t last = std::max(t.valid() ? t.ns : 0, ticker_[i].ns);
-      if (last > 0 && now - last > cfg_.stale.ns) return Reason::Stale;
-    }
-    if (ctx.venue_health(v).gated) return Reason::Gated;
-    if (now < refused_until_[i]) return Reason::Refused;
-    return Reason::Usable;
+    const Reason r = blocker(ctx, i, now);
+    return r == Reason::Usable && reduce_only(ctx, hedges_[i].id) ? Reason::ReduceOnly : r;
+  }
+  // The same for the hedge of `residual`, which an instrument held reduce-only takes when it, or
+  // the part of it that closes the instrument's position, is an order that reduces.
+  template <class Ctx>
+  [[nodiscard]] Reason why(const Ctx& ctx,
+                           std::size_t i,
+                           std::int64_t now,
+                           Qty residual) const noexcept {
+    const Reason r = blocker(ctx, i, now);
+    if (r != Reason::Usable || !reduce_only(ctx, hedges_[i].id)) return r;
+    bool cut = false;
+    return order_on(ctx, i, residual, &cut) ? Reason::Usable : Reason::ReduceOnly;
   }
 
-  // Some hedge instrument can take a hedge now, and hedging is not halted. A quoting strategy pulls
-  // its quotes while this is false: a fill could not be hedged, and a de-risk order may be working.
-  // An instrument waiting Config::retry after a refusal still counts, as one waiting after a
-  // failure does: quotes do not come off and go back at every rate limit.
+  // Some hedge instrument can take a hedge that adds to its position now, and hedging is not
+  // halted. A quoting strategy pulls its quotes while this is false: a fill could not be hedged,
+  // and a de-risk order may be working. An instrument waiting Config::retry after a refusal still
+  // counts, as one waiting after a failure does: quotes do not come off and go back at every rate
+  // limit.
   template <class Ctx>
   [[nodiscard]] bool can_hedge(const Ctx& ctx) const noexcept {
     if (!ready_ || halted_) return false;
@@ -808,6 +823,7 @@ class HedgeExecutor {
       case RejectReason::PricedOut:
       case RejectReason::NotReconciled:
       case RejectReason::HomeUnavailable:
+      case RejectReason::ReduceOnly:
         return true;
       default:
         return false;
@@ -832,6 +848,8 @@ class HedgeExecutor {
         return "benched";
       case Reason::Refused:
         return "refused for now";
+      case Reason::ReduceOnly:
+        return "reduce-only";
     }
     return "?";
   }
@@ -925,6 +943,47 @@ class HedgeExecutor {
     ticker_ = {};
   }
 
+  // What keeps hedge instrument `i` from any hedge now, one that reduces its position included.
+  template <class Ctx>
+  [[nodiscard]] Reason blocker(const Ctx& ctx, std::size_t i, std::int64_t now) const noexcept {
+    const Leg& h = hedges_[i];
+    const VenueId v = venue_of_[n_sources_ + i];
+    if (h.down != 0) return Reason::Down;
+    if (ctx.venue_killed(v)) return Reason::Killed;
+    if (!takes_orders(ctx, v)) return Reason::Down;
+    if (now < bench_until_[i]) return Reason::Benched;
+    const auto& b = ctx.book(h.id);
+    if (!b.is_valid()) return Reason::NoBook;
+    if (cfg_.stale.ns > 0) {
+      const Timestamp t = b.last_update();
+      const std::int64_t last = std::max(t.valid() ? t.ns : 0, ticker_[i].ns);
+      if (last > 0 && now - last > cfg_.stale.ns) return Reason::Stale;
+    }
+    if (ctx.venue_health(v).gated) return Reason::Gated;
+    if (now < refused_until_[i]) return Reason::Refused;
+    return Reason::Usable;
+  }
+
+  // A reduce-only hold on `id`, whoever holds it. A context without the engine (a test double)
+  // has none.
+  template <class Ctx>
+  [[nodiscard]] static bool reduce_only(const Ctx& ctx, InstrumentId id) noexcept {
+    if constexpr (requires { ctx.reduce_only(id); }) {
+      return ctx.reduce_only(id);
+    } else {
+      return false;
+    }
+  }
+  // `residual` (base units of `id`), or under a reduce-only hold the part of it whose hedge closes
+  // the instrument's own position: zero when the hedge would add to it.
+  template <class Ctx>
+  [[nodiscard]] static Qty reducible(const Ctx& ctx, InstrumentId id, Qty residual) noexcept {
+    if (!reduce_only(ctx, id)) return residual;
+    const Qty pos = to_base(ctx.instrument(id), ctx.position(id).qty);
+    if (pos.is_zero() || pos.is_negative() != residual.is_negative()) return Qty{};
+    return pos.abs() < residual.abs() ? pos : residual;
+  }
+
   // The engine sends orders to `v` now, or to a member of the pool it is the primary of. A context
   // without the engine (a test double) has only on_connection to go by.
   template <class Ctx>
@@ -950,8 +1009,8 @@ class HedgeExecutor {
     }
   }
 
-  // The hedge of `residual` on hedge instrument `i`, priced from its book and cut to what [risk]
-  // admits (`cut` says whether it was).
+  // The hedge of `residual` on hedge instrument `i`, priced from its book and cut to what a
+  // reduce-only hold and [risk] admit (`cut` says whether [risk] did).
   template <class Ctx>
   [[nodiscard]] std::optional<NewOrderRequest> order_on(const Ctx& ctx,
                                                         std::size_t i,
@@ -960,7 +1019,7 @@ class HedgeExecutor {
     const Leg& h = hedges_[i];
     const auto& b = ctx.book(h.id);
     const Instrument& inst = ctx.instrument(h.id);
-    residual = in_base(ctx, h.id, residual);
+    residual = reducible(ctx, h.id, in_base(ctx, h.id, residual));
     std::optional<NewOrderRequest> r =
         cfg_.maker && !cross_
             ? maker_order(inst,
@@ -1059,7 +1118,7 @@ class HedgeExecutor {
     const Side want = residual.is_negative() ? Side::Buy : Side::Sell;
     const bool stop = residual.is_zero() || inside_flat(ctx, residual) ||
                       under_minimum(ctx, residual) || ctx.reconciling() || halted_ ||
-                      why(ctx, maker_k_, now) != Reason::Usable;
+                      why(ctx, maker_k_, now, residual) != Reason::Usable;
     bool move = false;
     bool crosses = false;
     if (!stop && want == o->side) {
@@ -1069,7 +1128,8 @@ class HedgeExecutor {
         const Price px = touch(ctx, id, want);
         if (px.is_positive() && px != o->price) move = true;
         if (cfg_.resize.is_positive()) {
-          const Qty need = inst.round_qty(to_contracts(inst, in_base(ctx, id, residual.abs())));
+          const Qty need = inst.round_qty(
+              to_contracts(inst, reducible(ctx, id, in_base(ctx, id, residual)).abs()));
           const Qty off = (o->leaves_qty() - need).abs();
           if (inst.notional(o->price, off) > cfg_.resize) move = true;
         }
@@ -1135,14 +1195,14 @@ class HedgeExecutor {
   }
 
   template <class Ctx>
-  void switch_to(const Ctx& ctx, std::size_t k, std::int64_t now) noexcept {
+  void switch_to(const Ctx& ctx, std::size_t k, std::int64_t now, Qty residual) noexcept {
     const std::size_t from = active_;
     active_ = k;
     const InstrumentId a = hedges_[from].id;
     const InstrumentId b = hedges_[k].id;
     if (k > from) {
       ++stats_.failovers;
-      const Reason r = why(ctx, from, now);
+      const Reason r = why(ctx, from, now, residual);
       FASTMM_LOG_WARN("{}: hedging moves from {}:{} to {}:{}: the first is {}",
                       cfg_.name,
                       ctx.venue_name(ctx.instrument(a).venue),
@@ -1175,6 +1235,19 @@ class HedgeExecutor {
                     inst.symbol.view(),
                     r,
                     cfg_.retry.millis());
+  }
+
+  // Hedge `o` on instrument `k` ended with nothing filled. The venue refusing it because it takes
+  // only reducing orders for now (the refusal that starts the hold) says nothing against the
+  // instrument; a refusal of an order already marked reduce-only does.
+  template <class Ctx>
+  void rejected(Ctx& ctx, std::size_t k, const Order& o, std::int64_t now) noexcept {
+    if (o.state == OrderState::Rejected && o.reject_reason == RejectReason::ReduceOnly &&
+        !o.has(Order::kReduceOnly)) {
+      refused(ctx, k, RejectReason::ReduceOnly, now);
+    } else {
+      failed(ctx, k, now);
+    }
   }
 
   template <class Ctx>

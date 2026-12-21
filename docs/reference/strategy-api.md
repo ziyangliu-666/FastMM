@@ -788,8 +788,8 @@ static_assert(std::same_as<decltype(lvalue<const HedgeExecutor>().status(lvalue<
 | `restart()` | clears a halt |
 | `on_fill`, `on_order_update`, `on_book`, `on_timer`, `on_connection`, `on_balance`, `update` | the strategy's hooks forwarded; the `bool` ones return whether the event concerned a leg or its orders |
 | `residual(ctx)` | sources plus hedges minus the target, base units |
-| `can_hedge(ctx)` | some hedge instrument can take a hedge now and hedging is not halted |
-| `why(ctx, i, now)` | the `Reason` hedge `i` is not usable: `Down`, `Killed`, `NoBook`, `Stale`, `Gated`, `Benched`, or `Usable` |
+| `can_hedge(ctx)` | some hedge instrument can take a hedge that adds to its position now and hedging is not halted |
+| `why(ctx, i, now)` | the `Reason` hedge `i` is not usable: `Down`, `Killed`, `NoBook`, `Stale`, `Gated`, `Benched`, `Refused`, `ReduceOnly`, or `Usable` |
 | `held()`, `halted()`, `derisking()`, `state()`, `status(ctx)`, `stats()` | monitoring ([Monitor it](../how-to/strategies/hedge-executor.md#monitor-it)) |
 | `hedge_order(inst, residual, bid, ask, tolerance, tag)` | static: the IOC that brings `residual` towards zero on `inst`, or none under its lot, `min_qty` or `min_notional` |
 

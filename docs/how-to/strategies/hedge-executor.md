@@ -83,7 +83,7 @@ void quote(auto& ctx) noexcept {
 }
 ```
 
-`can_hedge` is false when no hedge instrument can take a hedge or hedging is halted. `set_target(qty)` moves the net base position the executor hedges to, 0 by default. `set_config` and `set_tolerance` change parameters while it runs, from `on_params`; the legs are fixed at start.
+`can_hedge` is false when no hedge instrument can take a hedge that adds to its position, or hedging is halted. `set_target(qty)` moves the net base position the executor hedges to, 0 by default. `set_config` and `set_tolerance` change parameters while it runs, from `on_params`; the legs are fixed at start.
 
 ## What it sends
 
@@ -105,7 +105,7 @@ One order is in flight at a time, across all hedge instruments and the de-risk o
 | residual under the lot, `min_qty` or `min_notional` of the first usable instrument | waits for more exposure; does not move it to another venue |
 | residual under the lot or `min_qty` of every hedge instrument | waits, usable or not; does not de-risk it |
 | a venue is reconciling (`ctx.reconciling()`) | sends nothing |
-| order refused for a reason that passes by itself: `NotReconciled`, `RateLimit`, `KillSwitch`, `VenueKilled`, `StaleMarketData`, `FeedLag`, `PricedOut`, `HomeUnavailable` | leaves the instrument for `retry` and gives the hedge to the next usable one; not a failure |
+| order refused for a reason that passes by itself: `NotReconciled`, `RateLimit`, `KillSwitch`, `VenueKilled`, `StaleMarketData`, `FeedLag`, `PricedOut`, `HomeUnavailable`, `ReduceOnly` | leaves the instrument for `retry` and gives the hedge to the next usable one; not a failure |
 | order refused for another reason, or ends with nothing filled | counts a failure of the instrument; the next order waits `retry` |
 | order ends without the venue saying how | holds all orders for `uncertain_hold`, so a fill still on its way is booked first |
 
@@ -157,9 +157,10 @@ The executor skips a hedge instrument, and the next one in the list takes the he
 | the feed-lag gate holds its venue (`[risk] max_feed_lag_ms`) | `Gated` |
 | it failed `max_failures` times within `failure_window` | `Benched` for `bench` |
 | the engine refused its last order for a reason that passes | `Refused` for `retry` |
+| it is held reduce-only (`ctx.reduce_only`): its venue takes only reducing orders for now, or an operator, a window or a retire holds it | `ReduceOnly`, for a hedge that adds to its position |
 | its balance or margin cannot cover the hedge (`ctx.balance_room`) | hedge sent to the next usable one |
 
-Hedges return to an earlier instrument as soon as it is usable again. When no usable instrument's balance covers the hedge, the hedge is held (`held()`) until a balance report or a fill changes that. When the last instrument that is not benched fails `max_failures` times, the executor halts until `restart()`.
+An instrument held reduce-only still takes the part of a hedge that closes its own position; the rest goes to the next one. Hedges return to an earlier instrument as soon as it is usable again. When no usable instrument's balance covers the hedge, the hedge is held (`held()`) until a balance report or a fill changes that. When the last instrument that is not benched fails `max_failures` times, the executor halts until `restart()`.
 
 ## De-risk
 
@@ -202,7 +203,7 @@ The executor sends these orders itself so they share the hedges' sizing, in-flig
 |---|---|
 | `status(ctx)` | `State` of the last evaluation, the residual, the active hedge instrument, in-flight, held, halted and de-risking flags, the end of the last retry or uncertain hold |
 | `stats()` | counts of hedges sent, failures, refusals that pass, unreported outcomes, halts, held episodes, failovers, benches, de-risk episodes and de-risk orders |
-| `why(ctx, i, now)` | the `Reason` instrument `i` is skipped |
+| `why(ctx, i, now)` | the `Reason` instrument `i` is skipped by a hedge that adds to its position; with a residual as the fourth argument, by the hedge of that residual |
 
 The states are `Flat`, `Waiting`, `Inside` (the band), `Resting` (a maker hedge), `InFlight`, `Reconciling`, `Holding`, `Held`, `Unavailable` and `Halted`. Each transition is logged once: a failover or a return, a bench, a halt, a held hedge and its release, no instrument usable, a de-risk episode's start and end.
 

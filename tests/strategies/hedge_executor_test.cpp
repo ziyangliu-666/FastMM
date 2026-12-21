@@ -79,6 +79,7 @@ struct Ctx {
   RejectReason refuse_with = RejectReason::MaxPosition;
   std::array<bool, 3> killed{};  // per venue
   std::array<bool, 3> gated{};   // per venue
+  std::array<bool, 3> reduce{};  // per instrument: held reduce-only
   bool reconciling_now = false;
   std::array<std::array<Qty, 2>, 3> room{};
   std::array<RiskHeadroom, 3> risk{};  // per instrument: what [risk] admits (unlimited)
@@ -106,6 +107,7 @@ struct Ctx {
   [[nodiscard]] Timestamp now() const { return t; }
   [[nodiscard]] bool reconciling() const { return reconciling_now; }
   [[nodiscard]] bool venue_killed(VenueId v) const { return killed[v.value]; }
+  [[nodiscard]] bool reduce_only(InstrumentId id) const { return reduce[id.value]; }
   [[nodiscard]] std::string_view venue_name(VenueId) const { return "sim"; }
   [[nodiscard]] VenueHealthView venue_health(VenueId v) const {
     VenueHealthView h;
@@ -115,6 +117,9 @@ struct Ctx {
   [[nodiscard]] RiskHeadroom risk_headroom(InstrumentId id) const { return risk[id.value]; }
   Result<ClientOrderId, RejectReason> send(const NewOrderRequest& r) {
     if (refuse[r.instrument.value]) return fail(refuse_with);
+    if (reduce[r.instrument.value] &&
+        !nearer_zero(pos[r.instrument.value].raw, r.side, 0, r.qty.raw))
+      return fail(RejectReason::ReduceOnly);
     // The engine's risk check: an order over what the limits admit is refused whole.
     const RiskHeadroom& h = risk[r.instrument.value];
     const Instrument& inst = table.get(r.instrument);
@@ -1139,6 +1144,93 @@ TEST_CASE("strategies.hedge_executor: a refusal that passes by itself benches an
   }
 }
 
+// The venue takes only reducing orders on B for now (Binance's -4400): no failure of B, C takes
+// what would add, and B is hedged on again once the hold ends.
+TEST_CASE("strategies.hedge_executor: a reduce-only hold is waited out, not halted on") {
+  Ctx c;
+  SUBCASE("without a fallback: nothing goes out, can_hedge is false, then it resumes") {
+    HedgeExecutor h = make(c, false);
+    CHECK(h.can_hedge(c));
+    source_fill(h, c, "0.01");
+    REQUIRE(c.sent.size() == 1);
+    // The refusal that starts the hold: the engine hears of the status first.
+    c.reduce[1] = true;
+    end(h, c, 0, OrderState::Rejected, "0", true, "0", RejectReason::ReduceOnly);
+    for (int i = 0; i < 40; ++i) {
+      c.advance(milliseconds(100));
+      h.on_timer(c);
+      CHECK_FALSE(h.can_hedge(c));
+    }
+    CHECK(c.sent.size() == 1);
+    CHECK(h.state() == HedgeExecutor::State::Unavailable);
+    CHECK(h.why(c, 0, c.t.ns) == HedgeExecutor::Reason::ReduceOnly);
+    CHECK(h.stats().hedge_failures == 0);
+    CHECK_FALSE(h.halted());
+    c.reduce[1] = false;
+    CHECK(h.can_hedge(c));
+    h.on_timer(c);
+    REQUIRE(c.sent.size() == 2);
+    CHECK(c.sent[1].req.instrument == kB);
+  }
+  SUBCASE("refused again at the end of every hold: still no failure") {
+    HedgeExecutor h = make(c, false);
+    source_fill(h, c, "0.01");
+    for (std::size_t i = 0; i < 6; ++i) {
+      REQUIRE(c.sent.size() == i + 1);
+      end(h, c, i, OrderState::Rejected, "0", true, "0", RejectReason::ReduceOnly);
+      c.advance(milliseconds(100));
+      h.on_timer(c);
+    }
+    CHECK(h.stats().hedge_failures == 0);
+    CHECK_FALSE(h.halted());
+  }
+  SUBCASE("a fallback takes the hedge") {
+    HedgeExecutor h = make(c, true);
+    c.reduce[1] = true;
+    CHECK(h.can_hedge(c));
+    source_fill(h, c, "0.01");
+    REQUIRE(c.sent.size() == 1);
+    CHECK(c.sent[0].req.instrument == kC);
+    c.reduce[2] = true;
+    CHECK_FALSE(h.can_hedge(c));
+  }
+  SUBCASE("B takes the part that closes its position, C the rest") {
+    c.pos[1] = qt("2");  // 0.02 BTC
+    c.pos[0] = qt("-0.02");
+    c.reduce[1] = true;
+    HedgeExecutor h = make(c, true);
+    source_fill(h, c, "0.05");  // the residual: long 0.05
+    REQUIRE(c.sent.size() == 1);
+    CHECK(c.sent[0].req.instrument == kB);
+    CHECK(c.sent[0].req.side == Side::Sell);
+    CHECK(c.sent[0].req.qty == qt("2"));
+    filled(h, c, 0);
+    REQUIRE(c.sent.size() == 2);
+    CHECK(c.sent[1].req.instrument == kC);
+    CHECK(c.sent[1].req.qty == qt("0.03"));
+    filled(h, c, 1);
+    CHECK(h.state() == HedgeExecutor::State::Flat);
+    CHECK(h.stats().hedge_refusals == 0);
+  }
+  SUBCASE("a maker hedge that closes B's position rests, resize included") {
+    HedgeExecutor::Config cfg = maker_config();
+    cfg.resize = usd("500");
+    c.pos[1] = qt("2");
+    c.pos[0] = qt("-0.02");
+    c.reduce[1] = true;
+    HedgeExecutor h = make(c, false, cfg);
+    source_fill(h, c, "0.05");
+    REQUIRE(c.sent.size() == 1);
+    CHECK(c.sent[0].req.qty == qt("2"));
+    for (int i = 0; i < 5; ++i) {
+      c.advance(milliseconds(200));
+      h.on_timer(c);
+    }
+    CHECK(c.cancels.empty());
+    CHECK(h.state() == HedgeExecutor::State::Resting);
+  }
+}
+
 // ---- xmm with a fallback through the real engine ------------------------------------------------
 
 namespace {
@@ -1313,6 +1405,36 @@ TEST_CASE("strategies.hedge_executor: engine: hedges wait for B's order stream t
   REQUIRE(h.fill(Side::Buy, Qty{}, a));
   h.advance(milliseconds(5));
   CHECK(h.engine().position(kB).qty == qt("-2"));
+}
+
+// B's venue reports it reduce-only (InstrumentRulesMsg), then trading again, through the engine's
+// own permits: the quotes come off with no hedge that could add, and return with it.
+TEST_CASE("strategies.hedge_executor: engine: quotes wait while the only hedge is reduce-only") {
+  StrategyHarness<Xmm> h(
+      ParamMap{{"quote_qty", "0.02"}, {"basis_halflife_s", "0"}, {"max_unhedged", "0.1"}},
+      three_venues());
+  const InstrumentId a{0};
+  const auto books = [&] {
+    h.book(px("99990"), px("100010"), Qty::from_int(1), a);
+    h.book(px("100000.0"), px("100000.2"), Qty::from_int(1), kB);
+    h.advance(Xmm::kTimerPeriod + milliseconds(1));
+  };
+  const auto status = [&](TradingStatus s) {
+    InstrumentRulesMsg m{};
+    init_header(m, EventType::InstrumentRules, kB, VenueId{1});
+    m.status = s;
+    m.changed = InstrumentRulesMsg::kStatus;
+    h.push(m.hdr);
+  };
+  books();
+  REQUIRE(h.working_orders(a).size() == 2);
+  status(TradingStatus::ReduceOnly);
+  books();
+  CHECK(h.working_orders(a).empty());
+  CHECK_FALSE(h.strategy().hedger().can_hedge(h.engine().context()));
+  status(TradingStatus::Trading);
+  books();
+  CHECK(h.working_orders(a).size() == 2);
 }
 
 namespace {
