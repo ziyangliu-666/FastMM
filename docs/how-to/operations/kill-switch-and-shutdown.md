@@ -11,7 +11,7 @@ While the global switch is set, every new order and replace is refused (`KillSwi
 | Bit | In the log | Scope |
 |---|---|---|
 | 0 | `0x1` | every venue |
-| 1 + venue id | `0x2` for venue 0, `0x4` for venue 1, ... | one venue; ids 30 and up share `0x80000000` |
+| 1 + venue id | `0x2` for venue 0, `0x4` for venue 1, ... | one venue |
 
 Venue ids follow the order of the `[venues.<name>]` tables, from 0. The engine keeps the first reason each bit was set for, and `fastmm-top` shows the flags and reasons ([Monitoring a live session](monitor-with-fastmm-top.md)).
 
@@ -142,7 +142,7 @@ A connector error that makes one venue unusable trips only that venue's bit.
 | Kind | Examples |
 |---|---|
 | `Fatal` | Binance `-1022`, `-2014`, `-2015`, a failed `session.logon`; Bybit failed private or trade authentication and its key and permission `retCode`s; Deribit failed `public/auth`, including after a failed token refresh |
-| `HardStop` | Binance HTTP 418 IP ban; the venue's cancel-all fails while the ban lasts |
+| `HardStop` | an IP ban, such as Binance HTTP 418; the venue's cancel-all fails while the ban lasts |
 
 The connector logs `fatal venue error (<code> <msg>); order entry disabled` and refuses further orders. Then the engine:
 
@@ -167,13 +167,6 @@ Python strategies stop the same way ([Run a Python strategy live](../strategies/
 7. The status file is marked `stopped` and the store records the close.
 8. The instance lock is released, so a `--standby` or `--takeover` process starts ([Hand over a running session](hand-over-a-session.md)).
 9. `fastmm-live: exit code <n>` is logged last.
-
-| Venue | Cancel-all request |
-|---|---|
-| Binance Spot | `DELETE /api/v3/openOrders`; `-2011` (nothing open) counts as success |
-| Binance USDⓈ-M | `DELETE /fapi/v1/allOpenOrders` |
-| Bybit | `/v5/order/cancel-all` |
-| Deribit | `private/cancel_all_by_instrument` |
 
 A one-venue, one-symbol Binance Demo session shuts down in 0.5 to 0.7 s. The upper bound is about 5 s per REST request that times out, plus 300 ms.
 
@@ -216,10 +209,7 @@ With a [sentinel](run-a-sentinel.md), a session whose cancel-all failed does not
 2. Find the cause in the ERROR lines before the shutdown line:
 
     ```text
-    <venue>: kill-switch cancel-all for <symbol> failed: <status> <error>                         # Binance
-    <venue>: kill-switch cancel-all for <symbol> failed: status=<s> retCode=<code> <msg>          # Bybit
-    <venue>: kill-switch cancel_all_by_instrument <symbol> failed: status=<s> code=<code> <msg>   # Deribit
-    <venue>: kill-switch cancel-all failed: <error>                                               # the connection failed
+    <venue>: kill-switch cancel-all for <symbol> failed: <status> <error>
     ```
 
     | Status | Usual cause |
@@ -229,5 +219,5 @@ With a [sentinel](run-a-sentinel.md), a session whose cancel-all failed does not
     | `418` on Binance, `403` on Bybit | IP ban; `VenueHardStop` |
     | other | the venue is down |
 
-3. Confirm the venue shows no open orders before you start anything. Deribit with `cancel_on_disconnect = true`, Binance USDⓈ-M with `dead_mans_switch_ms` and Bybit with DCP armed also cancel once the connection is gone ([Run in production](running-in-production.md#venue-side-cancel-switches)).
+3. Confirm the venue shows no open orders before you start anything. A venue with an armed [dead man's switch](../../reference/venues/connector-behaviour.md#dead-mans-switch) also cancels once the connection is gone.
 4. A restart sweeps what is left: each connector queries open orders on its first connect and the engine cancels those it does not know (`cancelling unknown live order <id>`), manual orders included. With `[engine] cancel_unknown = "own"` it cancels only those with a FastMM client order id ([Configuration](../../reference/configuration.md#engine)). With `[engine] succession = "adopt"` it adopts the ones an earlier session of the engine left, on venues that can, and the strategy's quotes decide what becomes of them ([Keep the orders resting](hand-over-a-session.md#keep-the-orders-resting)). Until then they rest and can fill; the restarted session books those fills.

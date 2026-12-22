@@ -35,25 +35,15 @@ The shipped systemd unit restarts after a crash ([Deploy](deploy.md#run-under-sy
 
 A process that is gone cancels nothing. Its orders rest until the next session's start-up sweep, or until the venue's own switch clears them.
 
-`cancel_on_order_channel_loss = true`, on by default, makes the connector cancel over REST when its order channel drops. That needs the process alive. After `kill -9`, an OOM kill, a kernel panic or a power loss, only the venue can clear the orders:
+`cancel_on_order_channel_loss = true`, on by default, makes the connector cancel over REST when its order channel drops. That needs the process alive. After `kill -9`, an OOM kill, a kernel panic or a power loss, only the venue's own switch, or a process on another host, can clear the orders.
 
-| Venue | Venue-side switch | Default | After a hard kill |
-|---|---|---|---|
-| Binance USDⓈ-M | `POST /fapi/v1/countdownCancelAll` per symbol, refreshed every third of `dead_mans_switch_ms` | 60 s | orders gone within the window |
-| Deribit | `private/enable_cancel_on_disconnect`, scope `connection`, plus `public/set_heartbeat` | on, 10 s heartbeat | orders gone once the heartbeat misses |
-| Bybit | `POST /v5/order/disconnected-cancel-all` plus the `dcp.spot` or `dcp.future` topic | off | orders rest until you cancel them |
-| Binance Spot | none exists | | orders rest until you cancel them |
-| `nasdaq_itch` | none | | orders rest until you cancel them |
-
-On Binance Spot, and on Bybit without DCP, size quotes so that being filled on all of them while disconnected is survivable, and know where the venue's own cancel-all is.
-
-- Deribit fires promptly because the connector sends heartbeats; without them the venue waits out a ten-minute inactivity timeout.
-- Bybit enables DCP only on request through an account manager. Once the account has it, set `dead_mans_switch_s`; the connector arms the window and subscribes the `dcp.*` topic. Without it the connector logs `disconnect-cancel-all refused` and keeps quoting.
-- Binance Spot has no countdown or cancel-on-disconnect in its REST, WebSocket or FIX APIs. The only venue-side primitive is the manual `openOrders.cancelAll`.
+- Binance USDⓈ-M, OKX, Deribit and Gemini switches are on by default. Bybit, Gate, Hyperliquid and Lighter need `dead_mans_switch_s` ([Dead man's switch](../../reference/venues/connector-behaviour.md#dead-mans-switch) has each venue's kind and window).
+- Bybit also needs its disconnect protection (DCP) enabled on the account, through an account manager. Without it the connector logs `disconnect-cancel-all refused` and keeps quoting.
+- Binance Spot, Coinbase and Alpaca have no switch. Size quotes so that being filled on all of them while disconnected is survivable, know where the venue's own cancel-all is, or run a [sentinel](run-a-sentinel.md) on another host.
 
 ### A lapsed switch is a kill
 
-On Binance USDⓈ-M, if the countdown cannot be refreshed for a whole window while the process runs, the venue has cancelled every order on that symbol. The connector does not put them back. It trips the venue's kill switch with `DeadMansSwitchLost`, so the quoter stops instead of racing a switch it cannot see. Restarting is an operator decision ([Kill switch and shutdown](kill-switch-and-shutdown.md)).
+If a countdown cannot be refreshed for a whole window while the process runs, the venue has cancelled the orders it covers. The connector does not put them back. It trips the venue's kill switch with `DeadMansSwitchLost`, so the quoter stops instead of racing a switch it cannot see. Restarting is an operator decision ([Kill switch and shutdown](kill-switch-and-shutdown.md)).
 
 ## Missed fills
 
@@ -75,7 +65,7 @@ Treat a lost private channel as an accounting event and reconcile against the ac
 
 `fastmm-top --json` for an engine leaves out PnL, `started_ns`, `updated_ns`, `dry_run`, the kill counts and the reject breakdowns; the text view and the exporter have them. Venues, threads, ring sizes and the strategy change only with a restart, instruments only with a restart or `fastmm-ctl universe add` ([Add an instrument](operate-a-running-session.md#add-an-instrument)).
 
-Alert on the process exiting with 5, 6 or 7 from whatever starts it.
+Alert on the process exiting with 5, 6, 7 or 9 from whatever starts it.
 
 ## The journal
 
@@ -105,7 +95,7 @@ Each fill is booked in the instrument's settlement currency: `(px - avg_px) * qt
 | Case | What happens | Where it bites |
 |---|---|---|
 | two settlement currencies | with `[accounting]`, totals, `max_loss` and exposure caps convert to `reporting_currency` at each FX source's mid; an order adding exposure without a current rate is refused (`FxRateUnknown`). Without it, `max_loss` on a mixed table is refused | the rate is a mid, not the venue's conversion; a stale source keeps its last rate ([Configuration](../../reference/configuration.md#accounting)) |
-| perpetual funding | booked as realized PnL, once per venue id: Binance USDⓈ-M from `GET /fapi/v1/income`, Bybit linear from `Funding` executions; counts against `max_loss`; the store's `funding` table shows it | up to a minute late when the stream event is missed; Deribit funding is not booked ([Venues](../../reference/venues/deribit.md#funding)) |
+| perpetual funding | booked as realized PnL, once per venue id; counts against `max_loss`; the store's `funding` table shows it | up to a minute late when the stream event is missed; [Deribit](../../reference/venues/deribit.md#funding) and Lighter funding is not booked |
 | commission in a third asset | the fee is set to zero and left out, with one WARN per session | BNB-discounted Binance fees under-report costs ([Troubleshooting](troubleshooting.md#orders-and-reconciliation)) |
 | cross-instrument risk | position limits are per instrument; `max_loss` and the exposure caps are the only portfolio-wide limits | a hedged pair and two outright positions look the same to per-instrument limits |
 

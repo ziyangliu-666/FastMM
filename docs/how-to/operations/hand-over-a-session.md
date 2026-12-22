@@ -176,7 +176,7 @@ Until the running session accepts the handoff, every failure leaves it trading. 
 |---|---|
 | Position | the store and the venue's execution replay; the old session writes its last fill before releasing the lock |
 | Kill switch and `[risk] max_loss` budget | `[engine] kill_file`, written last by the old session |
-| Client order ids | the next epoch from `[engine] epoch_file`; the epoch is the high 16 bits of every id, so the two sessions' ids never meet |
+| Client order ids | the next epoch from `[engine] epoch_file`; every id starts with it, so the two sessions' ids never meet |
 | Strategy state | `state()` and `restore()` with `[strategy] state_file` ([Strategy API](../../reference/strategy-api.md#state-across-sessions)), in C++ and Python; after a crash, from the replayed journal with `standby_follow` |
 | `fastmm-ctl param`, `limits` and scoped pulls | not carried: put them in the new configuration |
 
@@ -199,7 +199,7 @@ A standby behind a gateway waits cold: the reference data and books are the gate
 | Venue feature | Across a handoff |
 |---|---|
 | Cancel-on-disconnect per connection (Deribit) | nothing to do |
-| Account-wide dead man's switch (Binance USDⓈ-M `countdownCancelAll`) | the old process stops it, the new one arms it; the lock orders the two |
+| Account-wide dead man's switch (such as Binance USDⓈ-M `countdownCancelAll`) | the old process stops it, the new one arms it; the lock orders the two |
 | User stream, Binance USDⓈ-M | the new process reuses or renews the account's listenKey, which FastMM never deletes |
 | User stream, Binance Spot | one subscription per WebSocket API connection |
 | Request weight | both processes use it while the new one loads reference data, a few requests |

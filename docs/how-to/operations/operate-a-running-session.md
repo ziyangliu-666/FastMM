@@ -41,12 +41,14 @@ Replies start with `ok` or `error`, and `fastmm-ctl` exits 0 or 1, except for `s
 | `unkill` | Clears the kill switch and quotes again, as `SIGHUP` does, including a [latched `max_loss`](kill-switch-and-shutdown.md#the-latched-loss-budget). |
 | `flatten [--instrument SYM] [--max-slippage-bps N]` | The engine works the position off itself, also while the kill switch is set ([below](#flatten)). |
 | `reduce-only on\|off [--instrument SYM \| --venue NAME]` | Refuses every order that would take a position further from zero, in the whole session or one scope ([below](#reduce-only-mode)). |
-| `pool home SYM ACCOUNT` | Moves the instrument's home in its account pool to that account ([Keep each position on one account](home-placement.md)). |
+| `pool home SYM ACCOUNT [--free]` | Moves the instrument's home in its account pool to that account and pins it there; `--free` leaves later moves to the planner ([Keep each position on one account](home-placement.md)). |
 | `universe add VENUE:SYM [--tier T]` | Lists a symbol the session was not started with ([below](#add-an-instrument)). |
 | `universe tier SYM T` | Sets an instrument's tier: `known`, `watched` or `quoted` ([below](#tiers)). |
 | `universe retire SYM` | Retires an instrument: reduce-only until no position or order is left, then `known` ([below](#retire-an-instrument)). |
 | `universe list` | The instrument table: id, venue and symbol, trading status, tick, lot, minimums. |
-| `param <name>=<value> ... [--instrument SYM] [--source WHO]` | New strategy parameters ([below](#confirm-a-parameter-change)). |
+| `pool sweep on\|off\|pause VENUE`, `pool sweep SYM` | Turns the pool's sweep on or off or pauses it, or moves one instrument's pieces home now ([Sweep pieces](sweep-pieces.md)). |
+| `param <name>=<value> ... [--instrument SYM \| --group G] [--source WHO]` | New strategy parameters ([below](#confirm-a-parameter-change)). |
+| `param --reset <name> ... [--instrument SYM \| --group G]` | Gives the scope the shared values again ([Values per instrument](../strategies/live-ab-by-instrument.md#set-values-per-instrument)). |
 | `params [--instrument SYM]` | The parameters' values and the update counters. |
 | `limits <key>=<value> ... [--force]` | New risk limits ([below](#change-a-limit)). |
 | `ab`, `ab stop`, `ab promote <arm>` | Show, end or promote the A/B test ([Run an A/B test](../strategies/ab-test.md#run-it-live)). |

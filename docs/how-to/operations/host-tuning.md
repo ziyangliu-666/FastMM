@@ -49,7 +49,7 @@ When the session stops, each copy logs how many of its updates it delivered firs
 
 ## Market data on demand
 
-A session configured with many instruments, of which the strategy quotes a few at a time, receives every instrument's depth, tickers and trades all day. On a cloud host that pays for its traffic, that is most of the bill: a session of 85 Binance Spot pairs (SBE) and their 85 USD-M perpetuals with four md copies received about 490 GB a day, 0.1 GB per spot pair at the median and 0.6 GB per perpetual, and each copy 89 GB of bookTickers. With `md_on_demand` the engine tells each venue which instruments it needs:
+A session configured with many instruments, of which the strategy quotes a few at a time, receives every instrument's depth, tickers and trades all day. On a cloud host that pays for its traffic, that is most of the bill. With `md_on_demand` the engine tells each venue which instruments it needs:
 
 ```toml
 [engine]
@@ -180,13 +180,3 @@ A busy-spinning FIFO thread never yields, so it starves the kernel's per-CPU thr
 - RT throttling stays on: `kernel.sched_rt_runtime_us` (default 950000 per 1000000) leaves 5% of each second to other threads, so the spinning thread can be held off up to 50 ms a second.
 
 `sysctl -w kernel.sched_rt_runtime_us=-1` removes that stall and the safety net with it: a FIFO thread on a core the kernel needs can then hang the host. Set it only on cores proven isolated, and watch `dmesg` for `rcu_sched detected stalls`. With `spin_mode = "adaptive"` the threads sleep when idle and the risk is smaller, but the same rules apply under load.
-
-## Connectors and the OMS
-
-- A live session is not repeatable; its journal is. A replay needs the same binary and the embedded configuration ([Determinism](../../explanation/determinism.md)).
-- The engine consumes L2 books. The `nasdaq_itch` connector keeps its L3 book on the venue thread and emits L2 deltas.
-- Bybit covers spot and linear perpetuals (`category = "linear"`, one-way mode only); linear futures and inverse contracts are refused.
-- `nasdaq_itch` order entry exists for `fastmm-sim-itch` (`order_entry = "sim_ouch"`).
-- Deribit skips its whole open-order reconciliation if any currency's request errors, until the next reconnect.
-- The OMS deduplicates executions in a 4096-entry window. A longer replay, as a Nasdaq SoupBinTCP re-login from sequence 1 can produce, would double-book.
-- Items not yet confirmed against a live venue are listed on [Venue connectors](../../reference/venues.md#capabilities).

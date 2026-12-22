@@ -24,6 +24,9 @@ Messages are quoted as the code writes them: `<...>` stands for a value, and `<v
 | `fastmm-live: the store's newest session (<id>) booked executions more than once ...` (stderr, exit 9) | The position the store would restore counts executions twice, and the venue does not report its own | `fastmm-pnl duplicates --engine <name>`; then `--accept-position` or `[engine] restore_position = false` |
 | `[engine] net_backend = "io_uring" but io_uring is not available (kernel too old, disabled or not permitted); falling back to epoll` | The kernel refuses io_uring (`kernel.io_uring_disabled`, seccomp, an old kernel); the session runs on epoll | Set `net_backend = "epoll"` |
 | `fastmm-live: fatal: <error>` | An uncaught error in the session; exit code 5 | Read the lines before it |
+| `thread affinity: no CPU is free of the engine and the network threads ...: the other threads share CPUs <list> with ...` | `cpu`, `net_cpus` and `md_copy_cpus` take every CPU; the other threads preempt network threads | Leave a CPU unpinned, set `[engine] aux_cpus`, or run on a host with more cores |
+| `thread affinity: [engine] aux_cpus takes in CPU <n> where the engine or a network thread polls` | `aux_cpus` names a polling core | Name another core |
+| `<venue>: the connector opens no market-data copies here; md_copies ignored` | The connector has no copies, or not in this configuration (a pool member; Binance with `md_format = "sbe"`) | Remove `md_copies` |
 
 ## Python strategies
 
@@ -39,9 +42,6 @@ Messages are quoted as the code writes them: `<...>` stands for a value, and `<v
 | `fastmm: py:<Class>.<hook> raised an exception (engine time <n> ns); kill switch tripped: StrategyError` (exit 6 with `on_kill = "exit"`) | The hook raised, for example an index outside a book array | Reproduce it in a backtest with the session's journal |
 | `fastmm: a live session is already running in this process; run one session per process` (RuntimeError) | `run_live` was called while another session runs | Run the second session in another process |
 | `fastmm: this process was forked while a live session was running and cannot run one; ...` (RuntimeError) | A child process started with `fork` during a session | Use the `spawn` or `forkserver` start method |
-| `thread affinity: no CPU is free of the engine and the network threads ...: the other threads share CPUs <list> with ...` | `cpu`, `net_cpus` and `md_copy_cpus` take every CPU; the other threads preempt network threads | Leave a CPU unpinned, set `[engine] aux_cpus`, or run on a host with more cores |
-| `thread affinity: [engine] aux_cpus takes in CPU <n> where the engine or a network thread polls` | `aux_cpus` names a polling core | Name another core |
-| `<venue>: the connector opens no market-data copies here; md_copies ignored` | The connector has no copies, or not in this configuration (a pool member; Binance with `md_format = "sbe"`) | Remove `md_copies` |
 
 ## Reference data
 
@@ -95,7 +95,7 @@ Messages are quoted as the code writes them: `<...>` stands for a value, and `<v
 | `<venue>: rate limited (<code> <msg>); cooling down <n> ms` (Binance, Bybit), `<venue>: rate limited (<code> <msg>)` (Deribit) | The venue signalled a rate limit; the connector sends nothing for the cooldown | Lower `[risk] orders_per_sec`, raise `[engine] min_requote_ticks` and `min_requote_interval_ms` |
 | `<venue>: HTTP 403 (IP rate limit): REST paused for 10 minutes` (Bybit) | Bybit's per-IP limit | Wait, then reduce the request rate |
 | `<venue>: HTTP 418 IP ban: no REST request for <n> s, until it ends (<msg>)` (Binance) | Binance banned the IP after ignored 429 responses; the venue's kill switch trips (`VenueHardStop`) and no REST request goes out until the ban's end; then the user stream, the reconciliation and the cancels resume | Lower the request rate; every process on the host shares the IP's limit |
-| `<venue>: REST hard stop (<code> <msg>)` (Bybit) | Bybit returned an error that stops REST | As for the IP ban |
+| `<venue>: REST hard stop (<code> <msg>)` (not Binance) | The venue banned the address or returned an error that stops REST until the process restarts | Lower the request rate, then restart |
 
 ## Orders and reconciliation
 

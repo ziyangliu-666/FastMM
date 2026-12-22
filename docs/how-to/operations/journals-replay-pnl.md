@@ -40,7 +40,7 @@ A one-symbol Binance Demo session writes 23 to 32 MB per hour. A journal that ca
 
 ### The session epoch
 
-`[engine] epoch_file` (default `runs/session_epoch`) holds a counter that goes up by one each session. Client order ids carry the epoch in their upper 32 bits, so they stay unique across restarts. Keep the file between sessions on the same account; the start-up log shows the value (`epoch=22`).
+`[engine] epoch_file` (default `runs/session_epoch`) holds a counter that goes up by one each session. A client order id is the 16-bit epoch followed by a 32-bit sequence number, so they stay unique across restarts. Keep the file between sessions on the same account; the start-up log shows the value (`epoch=22`).
 
 ## Read a journal
 

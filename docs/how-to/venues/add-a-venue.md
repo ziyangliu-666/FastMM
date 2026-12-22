@@ -160,7 +160,7 @@ Map every documented error code to an `ErrorMapping` (`error_action.hpp`): a `Re
 | `ResyncClock` | fetch the server time and recompute the offset |
 | `Reconcile` | `request_open_orders()` |
 | `DisableInstrument` | log `venue rejected a precision/filter rule (...)`; the config is wrong for the symbol |
-| `HardStop` | stop all REST (IP ban), log `REST hard stop (...)`, kill this venue with `VenueHardStop` |
+| `HardStop` | stop all REST, until the ban ends when the venue says when; log `REST hard stop (...)`, kill this venue with `VenueHardStop` |
 | `Fatal` | refuse every further order, log `fatal venue error (...)`, kill this venue once with `VenueFatal` via `trip_venue_kill_once()` |
 
 ## 8. Parse the private stream and reconcile
@@ -213,6 +213,19 @@ Subclass `Venue` and implement:
 | `refused_account_settings()` | true after a setting a retry will not fix, such as hedge mode, so the exit code is 3, not 4 |
 | `status()` | fill `VenueStatus`, which the log and `fastmm-top` show |
 
+These have a default that turns the feature off; `venue.hpp` documents each:
+
+| Method | Enables |
+|---|---|
+| `refresh_rules()` | [trading rules](../../reference/venues/trading-rules.md) read again while the session runs |
+| `set_universe()`, with `VenueCaps::discovery` | [`[[universe]]`](../../reference/configuration.md#universe) rules |
+| `make_md_copy()` | [`md_copies`](../operations/host-tuning.md#redundant-market-data) |
+| `defer_private()`, `enable_private()` | a [warm standby](../operations/hand-over-a-session.md#warm-standby) that reads market data before it takes over |
+| `audit_executions()`, `can_audit_executions()` | `fill_audit_interval_s` |
+| `transfer()`, `transfer_status()`, `transfer_account()`, with `VenueCaps::internal_transfer` | [internal transfers](../../reference/venues/connector-behaviour.md#internal-transfers) between a pool's accounts |
+| `request_balances()` | a balance snapshot on request |
+| `account_fees()` | the account's fee rates at start |
+
 REST on the reactor thread goes through `RestChannel`. Orders, cancels, cancel-all and dead man's switch refreshes take `RestLane::Orders`, a connection of their own, so they never wait behind a snapshot. A venue that needs requests to arrive in signing order, like Gemini's nonce, keeps them on one lane. Honour `--record-raw` with `RawRecorder`. In a dry run, open market data only and refuse orders.
 
 ## 10. Register it
@@ -263,7 +276,7 @@ Then add two lines to `src/venues/registry.cpp`: a declaration of `register_foo_
 | `aliases` | other `kind` values (`binance_spot` answers to `binance` and `sim`) |
 | `summary` | one line for the connector table in [Configuration](../../reference/configuration.md#connectors) |
 | `keys` | the section keys the venue owns beyond the generic ones |
-| `caps` | `credentials`, `market_data_keys`, `order_entry`, `replace`, `positions`, `position_snapshot`, `polls`, `executions`, `adopt_orders` |
+| `caps` | `VenueCapabilities` (`venues/registry.hpp`), all false by default; `account_pools`, `internal_transfer` and `adopt_orders` each promise behaviour the core cannot check |
 | `make` | the factory, called after the keys are validated |
 
 The core reads `caps` instead of testing `kind`. For example, `credentials = false` is why `nasdaq_itch` is never asked for a key, and `executions = true` lets a restart restore the position. `caps` says what the connector can do; `Venue::caps()` says what this instance does, given a dry run or missing credentials.
