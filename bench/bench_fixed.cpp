@@ -5,10 +5,13 @@
 // are throughput: real code parses and formats independent fields, and nothing here chains one call
 // to the next, so they say how many the pipeline retires per unit time, not what one costs.
 #include "fastmm/core/fixed_point.hpp"
+#include "fastmm/core/rng.hpp"
 
 #include <benchmark/benchmark.h>
 
+#include <string>
 #include <string_view>
+#include <vector>
 
 using namespace fastmm;
 
@@ -22,6 +25,31 @@ static void BM_Fixed_FromDecimal(benchmark::State& state) {
   }
 }
 BENCHMARK(BM_Fixed_FromDecimal);
+
+// 4096 prices and quantities of changing length, as a USD-M or Bybit book sends them (trailing
+// zeros dropped). The four texts above repeat, so the branch predictor knows where each one ends.
+static void BM_Fixed_FromDecimalMixed(benchmark::State& state) {
+  std::vector<std::string> text;
+  Xoshiro256ss rng(1);
+  for (int i = 0; i < 4096; ++i) {
+    char buf[kMaxDecimalChars];
+    // 60000.0 to 69999.9 in tenths, then 0.001 to 9999.999 with a random number of digits
+    Price p =
+        Price::from_raw((600'000 + static_cast<std::int64_t>(rng.uniform(100'000))) * 10'000'000);
+    if ((i & 1) != 0) {
+      std::uint64_t digits = 10;
+      for (std::uint64_t k = rng.uniform(7); k > 0; --k) digits *= 10;
+      p = Price::from_raw((1 + static_cast<std::int64_t>(rng.uniform(digits))) * 100'000);
+    }
+    text.emplace_back(buf, p.to_decimal(buf));
+  }
+  std::size_t k = 0;
+  for (auto _ : state) {
+    benchmark::DoNotOptimize(Price::from_decimal(text[k & 4095]));
+    ++k;
+  }
+}
+BENCHMARK(BM_Fixed_FromDecimalMixed);
 
 static void BM_Fixed_ToDecimal(benchmark::State& state) {
   Price p = Price::from_decimal("50000.12345678").value();

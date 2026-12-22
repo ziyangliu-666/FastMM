@@ -5,8 +5,10 @@
 
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <random>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -178,4 +180,40 @@ TEST_CASE("core.fixed: checked arithmetic reports overflow instead of wrapping")
   CHECK(checked_sub(big, big)->raw == 0);
   CHECK(!checked_mul(big, 2).has_value());
   CHECK(checked_mul(Price::from_raw(21), 2)->raw == 42);
+}
+
+namespace {
+std::optional<Price> by_digit(std::string_view s) {
+  std::int64_t raw = 0;
+  return detail::parse_decimal(s, raw) ? std::optional(Price::from_raw(raw)) : std::nullopt;
+}
+}  // namespace
+
+TEST_CASE("core.fixed: from_decimal equals the digit-by-digit parse on any text") {
+  std::mt19937_64 rng(7);
+  // Mostly digits and dots, so that many texts are decimals and many are nearly one.
+  const std::string alphabet = "00123456789..-+e /:";
+  std::size_t accepted = 0;
+  for (int k = 0; k < 400'000; ++k) {
+    const std::size_t n = rng() % 25;
+    // Exactly as long as the text, so that an address sanitizer sees a read past either end.
+    std::vector<char> text(n);
+    const std::size_t symbols = k % 4 == 0 ? alphabet.size() : 13;
+    for (char& c : text) c = alphabet[rng() % symbols];
+    const std::string_view s(text.data(), n);
+    CAPTURE(std::string(s));
+    const auto got = Price::from_decimal(s);
+    REQUIRE(got == by_digit(s));
+    accepted += got.has_value() ? 1U : 0U;
+  }
+  CHECK(accepted > 50'000);
+  // Every split of 1 to 9 integer and 0 to 9 fraction digits.
+  for (std::size_t whole = 1; whole <= 9; ++whole) {
+    for (std::size_t frac = 0; frac <= 9; ++frac) {
+      const std::string s = std::string(whole, '9') + "." + std::string(frac, '9');
+      CAPTURE(s);
+      CHECK(Price::from_decimal(s) == by_digit(s));
+      CHECK(Price::from_decimal(s).has_value() == (frac <= 8));
+    }
+  }
 }

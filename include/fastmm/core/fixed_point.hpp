@@ -8,13 +8,19 @@
 #include "fastmm/core/config_macros.hpp"
 #include "fastmm/core/enums.hpp"
 
+#include <bit>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <optional>
 #include <string_view>
 #include <type_traits>
+
+#if defined(__SSE4_1__)
+#include <smmintrin.h>
+#endif
 
 namespace fastmm {
 
@@ -46,6 +52,106 @@ template <std::int64_t D>
   std::int64_t p = 0;
   if (FASTMM_LIKELY(!__builtin_mul_overflow(a, b, &p))) return p / D;
   return static_cast<std::int64_t>(static_cast<Int128>(a) * b / D);
+}
+
+#if defined(__SSE4_1__)
+// The 1..16 bytes at s in a register, zeros after them. Reads no byte outside [s, s + n).
+[[nodiscard]] FASTMM_FORCE_INLINE __m128i load_text16(const char* s, std::size_t n) noexcept {
+  const auto load = []<class T>(const char* p, T v) noexcept {
+    std::memcpy(&v, p, sizeof v);
+    return static_cast<std::uint64_t>(v);
+  };
+  if (n >= 8) {
+    // The last 8 bytes overlap the first 8 by 16 - n; the shift drops the overlap.
+    const std::uint64_t hi = load(s + n - 8, std::uint64_t{});
+    const auto drop = static_cast<unsigned>(16 - n) * 8U;
+    return _mm_set_epi64x(static_cast<std::int64_t>(drop == 64 ? 0 : hi >> drop),
+                          static_cast<std::int64_t>(load(s, std::uint64_t{})));
+  }
+  std::uint64_t v = 0;
+  if (n >= 4) {
+    v = load(s, std::uint32_t{}) | (load(s + n - 4, std::uint32_t{}) << ((n - 4) * 8));
+  } else {
+    v = load(s, std::uint8_t{}) | (load(s + n / 2, std::uint8_t{}) << (n / 2 * 8)) |
+        (load(s + n - 1, std::uint8_t{}) << ((n - 1) * 8));
+  }
+  return _mm_cvtsi64_si128(static_cast<std::int64_t>(v));
+}
+
+// "<1..8 digits>[.<0..8 digits>]" of at most 16 bytes, which is what venues send, to 1e-8 units
+// without a loop over the digits: their number changes from one field to the next, and a loop's
+// exit mispredicts each time it does. False for any other text, which says nothing about whether it
+// is a decimal.
+[[nodiscard]] FASTMM_FORCE_INLINE bool parse_short_decimal(std::string_view s,
+                                                           std::int64_t& raw) noexcept {
+  const std::size_t n = s.size();
+  if (n - 1 > 15) return false;  // 0 wraps
+  const __m128i text = load_text16(s.data(), n);
+  const __m128i d = _mm_sub_epi8(text, _mm_set1_epi8('0'));
+  const auto digit = static_cast<std::uint32_t>(
+      _mm_movemask_epi8(_mm_cmpeq_epi8(_mm_min_epu8(d, _mm_set1_epi8(9)), d)));
+  const auto dot =
+      static_cast<std::uint32_t>(_mm_movemask_epi8(_mm_cmpeq_epi8(text, _mm_set1_epi8('.'))));
+  const std::uint32_t all = (1U << n) - 1U;
+  const auto n_int = static_cast<unsigned>(std::countr_zero(dot | (1U << n)));
+  if ((digit | dot) != all || (dot & (dot - 1)) != 0 || n_int - 1 > 7 || n - n_int > 9)
+    return false;
+  // The integer digits right-aligned into bytes 0..7 and the fraction's left-aligned into 8..15 (an
+  // index outside the text reads as 0), then multiply-added into two 8-digit numbers.
+  __m128i at = _mm_add_epi8(_mm_setr_epi8(-8, -7, -6, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 6, 7, 8),
+                            _mm_set1_epi8(static_cast<char>(n_int)));
+  at = _mm_or_si128(at, _mm_cmpgt_epi8(at, _mm_set1_epi8(static_cast<char>(n - 1))));
+  const __m128i p2 = _mm_maddubs_epi16(_mm_shuffle_epi8(d, at), _mm_set1_epi16(0x010A));
+  const __m128i p4 = _mm_madd_epi16(p2, _mm_set1_epi32(0x00010064));
+  const __m128i p8 = _mm_madd_epi16(_mm_packus_epi32(p4, p4), _mm_set1_epi32(0x00012710));
+  const auto both = static_cast<std::uint64_t>(_mm_cvtsi128_si64(p8));
+  raw = static_cast<std::int64_t>((both & 0xFFFFFFFFU) * 100'000'000U + (both >> 32U));
+  return true;
+}
+#endif
+
+// from_decimal() a digit at a time: any length, and in constant expressions.
+[[nodiscard]] FASTMM_NOINLINE constexpr bool parse_decimal(std::string_view s,
+                                                           std::int64_t& raw) noexcept {
+  if (s.empty()) return false;
+  std::size_t i = 0;
+  bool neg = false;
+  if (s[0] == '-' || s[0] == '+') {
+    neg = s[0] == '-';
+    i = 1;
+  }
+  constexpr std::int64_t kMaxInt =
+      std::numeric_limits<std::int64_t>::max() / kFixedScale;  // 92233720368
+  std::int64_t ip = 0;
+  std::size_t int_digits = 0;
+  for (; i < s.size() && s[i] != '.'; ++i) {
+    const char c = s[i];
+    if (c < '0' || c > '9') return false;
+    if (ip > (kMaxInt - (c - '0')) / 10) return false;
+    ip = ip * 10 + (c - '0');
+    ++int_digits;
+  }
+  std::int64_t fp = 0;
+  std::size_t frac_digits = 0;
+  if (i < s.size()) {  // s[i] == '.'
+    ++i;
+    for (; i < s.size(); ++i) {
+      const char c = s[i];
+      if (c < '0' || c > '9') return false;
+      if (frac_digits < static_cast<std::size_t>(kFixedDecimals)) {
+        fp = fp * 10 + (c - '0');
+        ++frac_digits;
+      } else if (c != '0') {
+        return false;  // would lose precision
+      }
+    }
+  }
+  if (int_digits == 0 && frac_digits == 0) return false;
+  for (std::size_t k = frac_digits; k < static_cast<std::size_t>(kFixedDecimals); ++k) fp *= 10;
+  const std::int64_t mag = ip * kFixedScale;
+  if (mag > std::numeric_limits<std::int64_t>::max() - fp) return false;
+  raw = neg ? -(mag + fp) : mag + fp;
+  return true;
 }
 
 // Exact parse of "[+-]digits[.digits][(e|E)[+-]digits]" into value * 10^decimals. The result must
@@ -169,46 +275,19 @@ struct Fixed {
 
   // Exact parse of "[+-]digits[.digits]". Rejects: empty, >8 significant fraction digits,
   // integer overflow, exponents, whitespace. Trailing zeros beyond 8 places are accepted.
-  [[nodiscard]] static constexpr std::optional<Fixed> from_decimal(std::string_view s) noexcept {
-    if (s.empty()) return std::nullopt;
-    std::size_t i = 0;
-    bool neg = false;
-    if (s[0] == '-' || s[0] == '+') {
-      neg = s[0] == '-';
-      i = 1;
-    }
-    constexpr std::int64_t kMaxInt =
-        std::numeric_limits<std::int64_t>::max() / kFixedScale;  // 92233720368
-    std::int64_t ip = 0;
-    std::size_t int_digits = 0;
-    for (; i < s.size() && s[i] != '.'; ++i) {
-      const char c = s[i];
-      if (c < '0' || c > '9') return std::nullopt;
-      if (ip > (kMaxInt - (c - '0')) / 10) return std::nullopt;
-      ip = ip * 10 + (c - '0');
-      ++int_digits;
-    }
-    std::int64_t fp = 0;
-    std::size_t frac_digits = 0;
-    if (i < s.size()) {  // s[i] == '.'
-      ++i;
-      for (; i < s.size(); ++i) {
-        const char c = s[i];
-        if (c < '0' || c > '9') return std::nullopt;
-        if (frac_digits < static_cast<std::size_t>(kFixedDecimals)) {
-          fp = fp * 10 + (c - '0');
-          ++frac_digits;
-        } else if (c != '0') {
-          return std::nullopt;  // would lose precision
-        }
-      }
-    }
-    if (int_digits == 0 && frac_digits == 0) return std::nullopt;
-    for (std::size_t k = frac_digits; k < static_cast<std::size_t>(kFixedDecimals); ++k) fp *= 10;
-    const std::int64_t mag = ip * kFixedScale;
-    if (mag > std::numeric_limits<std::int64_t>::max() - fp) return std::nullopt;
-    const std::int64_t r = mag + fp;
-    return from_raw(neg ? -r : r);
+  //
+  // Inlined, and the parsers below return a bool, so that no optional goes through memory: gcc 13
+  // stores its flag as a byte and loads it with its value, which stalls longer than the parse
+  // takes.
+  [[nodiscard]] FASTMM_FORCE_INLINE static constexpr std::optional<Fixed> from_decimal(
+      std::string_view s) noexcept {
+    std::int64_t r = 0;
+#if defined(__SSE4_1__)
+    if (!std::is_constant_evaluated() && FASTMM_LIKELY(detail::parse_short_decimal(s, r)))
+      return from_raw(r);
+#endif
+    if (!detail::parse_decimal(s, r)) return std::nullopt;
+    return from_raw(r);
   }
 
   // Exact parse of a decimal in plain or exponent notation: "0.1", "2e-05", "1.5E3", "-3". Used for
