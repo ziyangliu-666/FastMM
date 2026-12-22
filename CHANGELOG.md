@@ -110,6 +110,7 @@ All notable changes are recorded here (Keep a Changelog format).
 - core: `options = "venue_delta"` or `"venue_vega"` loads options by the venue's greeks times the multiplier.
 - core: a factor's `window_ms`/`max_change` holds the side that adds on every member for `hold_ms` once fills move it too far.
 - core: `ctx.factor`, `exposure`, `loading`, `set_loading` and `add_factor` read and change the ledger from a strategy.
+- strategies: `HedgeExecutor::why(ctx, i, now, residual)` and `Reason::ReduceOnly`; `Stats::hedge_refusals` counts refusals that pass.
 - strategies: `HedgeExecutor::set_factor` hedges a factor's net exposure over the hedge instrument's loading.
 - apps: `fastmm-ctl limits factor.<NAME>.max_net=...` sets a factor's limit; `underlying.<BASE>.max_net` still works.
 - config: `[markets]`, `[accounts]`, `[groups]` and `[links]` describe venues by exchange account and market; each account on each market is a venue, and `[venues]` still works.
@@ -146,6 +147,7 @@ All notable changes are recorded here (Keep a Changelog format).
 - core: a session takes 63 venues and pool accounts, not 31; the kill switch and every set of venues is one 64-bit word.
 - core: `PoolHomesPlan` keeps its per-pool tables on the heap, so `EngineConfig` stays small inside the engine.
 - apps: the status file has a row for every instrument in its quote, perp and gateway position tables, not the first 256, 32 and 256.
+- core: a strategy declares up to 256 parameters, not 128.
 - core: the instrument tables are sized at start-up from the instrument table, no longer capped at 256.
 - core: `[engine] order_slots` sets the open orders the engine holds (4096 by default, 64 to 1048576).
 - core: `[risk.underlying]` and `[gateway.underlying]` take up to 255 base assets, not 8.
@@ -178,6 +180,15 @@ All notable changes are recorded here (Keep a Changelog format).
 - venues: Bybit, OKX, Gate and Coinbase REST requests are signed when sent, so a cancel that waited in the queue is not out of date.
 - venues: orders Gemini's cancel/session took out after an order-channel loss end in the engine at its reply.
 - net: an HTTP reply preceded by any 1xx, such as 103 Early Hints, is read whole, not only after a 100.
+- strategies: `HedgeExecutor` no longer halts on refusals that pass (a venue not reconciled, the rate limit, a kill switch); the next instrument takes the hedge at once.
+- strategies: `HedgeExecutor` waits out a reduce-only hold: hedges that add go to the next instrument, reducing ones still go, and `can_hedge` is false when none can add.
+- strategies: `HedgeExecutor` starts with a maker order again after one that filled before its `taker_after` cancel, not with an IOC.
+- core: `max_loss` waits for the reconciliation after an execution replay, so a position closed while the session was down no longer trips it.
+- live: `[gateway] max_loss` waits for that reconciliation too.
+- core: an order in flight at a kill, a lost lease or a hand-over is cancelled when the venue answers it.
+- core: a replace whose reply was lost with its connection is settled by the next reconciliation.
+- core: an execution that names an estimated fill takes its base-asset commission off the position, and `Fill::fee` has it.
+- core: a private connection up for the first time no longer ends the hold on new orders while another's reconciliation is due.
 
 ## [0.14.0] - 2026-11-19
 
