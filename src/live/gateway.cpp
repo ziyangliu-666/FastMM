@@ -109,6 +109,9 @@ constexpr std::uint32_t kOrderSpin = 100'000;
 constexpr std::int64_t kResyncIntervalNs = 1'000'000'000;
 // Executions no attached strategy has received yet, per venue (VenueRouter::parked).
 constexpr std::size_t kMaxParked = 4096;
+// A venue's PnL waits this long at most for the reconciliation after an execution replay, once a
+// strategy may be trading there (catch_up_holds).
+constexpr std::int64_t kCatchUpLimitNs = 10'000'000'000;
 
 // An order of a strategy's earlier session, by the venue's id of it (gw::PastOrder).
 struct PastOrder {
@@ -286,6 +289,7 @@ struct Route {
   bool dirty = false;             // events routed here since the last notify
   bool snapshot_pending = false;  // it asked for a reconciliation that has not begun
   bool in_snapshot = false;       // it receives the reconciliation being routed
+  bool settled = false;           // it has had one whole: its engine may send orders
   bool md_gap = false;  // its md ring dropped: nothing more until its Resyncing and books went out
   std::atomic<std::uint64_t> md_dropped{0};
   // Its orders the gateway refused, in the order of kStatusGatewayRefusalReasons.
@@ -392,6 +396,15 @@ struct VenueRouter {
   FixedArray<std::int64_t> seed_from_ms{max_instruments()};
   FixedArray<std::shared_ptr<const std::unordered_set<std::string>>> seed_known{max_instruments()};
   bool killed = false;  // it acted on the account's trip
+  // The account is booking what this venue's history says it missed (catch_up_holds).
+  enum class CatchUp : std::uint8_t {
+    None,
+    Replaying,    // since an attach that replays, or the first replayed execution booked
+    Reconciling,  // the reconciliation it runs ahead of has begun; its End ends it
+  };
+  CatchUp catch_up = CatchUp::None;
+  std::int64_t catch_up_until_ns = 0;
+  bool unparking = false;  // inside unpark()
 
   // The account's balances on this venue (core/balance_book.hpp): the venue's reports moved by the
   // orders and fills of every attached strategy, for the balance guard. Published for the status
@@ -491,14 +504,41 @@ bool trip_account(Account& a, std::int64_t net, KillReason why) noexcept {
   return true;
 }
 
+// The venue replays executions into the account: its PnL waits for the reconciliation that follows.
+void begin_catch_up(VenueRouter& v) noexcept {
+  if (v.catch_up != VenueRouter::CatchUp::None || v.unparking) return;
+  v.catch_up = VenueRouter::CatchUp::Replaying;
+  v.catch_up_until_ns = steady_now().ns + kCatchUpLimitNs;
+}
+
+// The venue's PnL is not published now. A store's position and the executions its strategy missed
+// are booked one at a time at today's marks, so between a fill that opened a position and the one
+// that closed it the PnL is that of a position nobody holds, and max_loss would latch on it. The
+// account keeps the PnL published before, and the other venues' go on being judged. While no
+// strategy attached here has had its first reconciliation none can send an order, and it waits as
+// long as that takes.
+bool catch_up_holds(const VenueRouter& v) noexcept {
+  if (v.unparking) return true;
+  if (v.catch_up == VenueRouter::CatchUp::None) return false;
+  if (steady_now().ns < v.catch_up_until_ns) return true;
+  for (const Route* r : v.routes) {
+    if (r->settled) return false;
+  }
+  return !v.routes.empty();
+}
+
 // Publishes this venue's totals, per currency with [accounting], and checks the account's loss.
+// The exposure is always today's; the PnL waits out an execution replay (catch_up_holds).
 void publish_account(VenueRouter& v) noexcept {
   Account& a = *v.acct;
   const PositionTracker& p = v.book->positions();
-  const auto store = [](Account::Totals& t, const PositionTracker::Totals& n) {
-    t.realized.store(n.realized.raw, std::memory_order_relaxed);
-    t.unrealized.store(n.unrealized.raw, std::memory_order_relaxed);
-    t.fees.store(n.fees.raw, std::memory_order_relaxed);
+  const bool pnl = !catch_up_holds(v);
+  const auto store = [pnl](Account::Totals& t, const PositionTracker::Totals& n) {
+    if (pnl) {
+      t.realized.store(n.realized.raw, std::memory_order_relaxed);
+      t.unrealized.store(n.unrealized.raw, std::memory_order_relaxed);
+      t.fees.store(n.fees.raw, std::memory_order_relaxed);
+    }
     t.gross.store(n.gross.raw, std::memory_order_relaxed);
     t.net.store(n.net.raw, std::memory_order_relaxed);
   };
@@ -608,6 +648,7 @@ void account_fill_shared(VenueRouter& v, const OrderFillMsg& m, std::uint8_t tag
   }
   const std::int64_t before = v.book->positions().get(id).qty.raw;
   if (!v.book->first_time(m, tag)) return;
+  if ((m.flags & OrderFillMsg::kReplayed) != 0) begin_catch_up(v);
   v.book->book(m);
   const std::int64_t after = v.book->positions().get(id).qty.raw;
   balance_fill(v, m, before, after);
@@ -631,6 +672,7 @@ void account_fill(VenueRouter& v, const OrderFillMsg& m) {
   }
   const std::int64_t before = v.book->positions().get(id).qty.raw;
   if (!v.book->first_time(m)) return;
+  if ((m.flags & OrderFillMsg::kReplayed) != 0) begin_catch_up(v);
   v.book->book(m);
   const std::int64_t after = v.book->positions().get(id).qty.raw;
   balance_fill(v, m, before, after);
@@ -659,6 +701,7 @@ void account_funding(VenueRouter& v, const FundingMsg& m) {
     }
   }
   if (!v.book->first_time(m)) return;
+  if ((m.flags & FundingMsg::kReplayed) != 0) begin_catch_up(v);
   if (!v.book->book(m)) {
     FASTMM_LOG_ERROR("gateway: funding {} in {} on instrument {} is not in its settlement currency",
                      m.funding_id.view(),
@@ -905,6 +948,8 @@ void route_reconcile(VenueRouter& v, const ReconcileMsg& m) {
   switch (m.kind) {
     case ReconcileMsg::Kind::Begin: {
       ++v.gen;
+      if (v.catch_up == VenueRouter::CatchUp::Replaying)
+        v.catch_up = VenueRouter::CatchUp::Reconciling;
       v.snap_bounded = (m.flags & ReconcileMsg::kSentWatermark) != 0;
       v.snap_known = false;
       v.snap_p = 0;
@@ -1010,7 +1055,12 @@ void route_reconcile(VenueRouter& v, const ReconcileMsg& m) {
       for (Route* r : v.routes) {
         if (!r->in_snapshot) continue;
         r->in_snapshot = false;
+        r->settled = true;
         push_order(*r, m.hdr);
+      }
+      if (v.catch_up == VenueRouter::CatchUp::Reconciling) {
+        v.catch_up = VenueRouter::CatchUp::None;
+        publish_account(v);
       }
       // Orders the snapshot no longer holds and that had reached the venue when it was asked.
       if (!v.snap_bounded || v.snap_known) {
@@ -1176,7 +1226,10 @@ void deliver_fill(VenueRouter& v, const OrderFillMsg& raw, bool unparking) {
 void unpark(VenueRouter& v) {
   std::deque<OrderFillMsg> was;
   was.swap(v.parked);
+  v.unparking = true;
   for (const OrderFillMsg& m : was) deliver_fill(v, m, true);
+  v.unparking = false;
+  publish_account(v);
   v.parked_count.store(v.parked.size(), std::memory_order_relaxed);
 }
 
@@ -2608,11 +2661,11 @@ class Gateway {
     return status_.open(path, error, StatusTables{0, n, n});
   }
 
-  // The snapshot, from what the network threads publish (their atomics) and what this thread
-  // owns (the attachments, the owners): no network thread is asked for anything.
   // When --duration ends the gateway (wall clock), for the status; 0: no end.
   void set_ends(std::int64_t wall_ns) noexcept { ends_ns_ = wall_ns; }
 
+  // The snapshot, from what the network threads publish (their atomics) and what this thread
+  // owns (the attachments, the owners): no network thread is asked for anything.
   [[nodiscard]] StatusSnapshot snapshot(StatusRunState state) const {
     StatusSnapshot s;
     s.kind = StatusKind::Gateway;
@@ -3428,6 +3481,8 @@ class Gateway {
           resume ? res.since_ms : wall_now().ns / 1'000'000 + s.venue->status().clock_offset_ms;
       static_cast<void>(v.routes.push_back(&r));
       v.by_slot[r.slot] = &r;
+      // From its store's position on, until the reconciliation asked for below.
+      if (resume) begin_catch_up(v);
       for (const InstrumentId inst : a.owned) {
         if (instruments_.get(inst).venue == v.vid && !acct_.shared[inst.value])
           v.owner[inst.value] = &r;

@@ -113,6 +113,8 @@ The gateway books every execution that passes through it, once, whichever strate
 
 `max_loss` counts realized plus unrealized PnL minus fees, over every strategy, plus what earlier runs carried. Realized PnL and fees persist in the gateway's kill file (`[engine] kill_file`, default `<journal_dir>/<name>.kill`, [format](kill-switch-and-shutdown.md#the-latched-loss-budget)). Give the gateway an `[engine] name` of its own: with `max_loss` set it refuses a strategy with the same name.
 
+While a venue replays executions into the account, from a strategy's attach or the first replayed fill to the end of the reconciliation that follows, that venue's PnL stays at its last value and `max_loss` does not judge the fills one by one. Its exposure stays current, and so does the other venues' PnL. The wait is 10 s at most once a strategy may be trading on the venue.
+
 When the account trips, the gateway:
 
 1. refuses new orders and replaces with `GatewayAccountKilled`;

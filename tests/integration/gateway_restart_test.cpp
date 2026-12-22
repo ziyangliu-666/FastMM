@@ -12,11 +12,14 @@
 #include "fastmm/core/status_segment.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace fastmm;
@@ -277,6 +280,95 @@ TEST_CASE(
   // sent again (kUnresolved). The gateway holds it back from b; a later replay names the order and
   // a receives it (or its store has it). The account books it once.
   restart_with_fill("gw-rs-sh-p", Plan{true, false, 0, true, true});
+}
+
+TEST_CASE(
+    "gateway restart: positions opened and closed while the gateway was down do not trip its "
+    "max_loss when the replay books them") {
+  // The strategy's four orders fill while nothing runs: long then flat, short then flat. Then the
+  // market moves far enough that, at today's mid, one of the two looks like a loss of at least
+  // twice the account's budget between the fill that opened it and the one that closed it.
+  sim::server::SimServerConfig sc = two_markets(kEthUsdt);
+  sc.generator.market_rate_per_s = 0.0;
+  sc.weight_limit_per_minute = 60000;  // as restart_server()
+  sc.maker_bps = 0.0;
+  sc.generator.mid_step_ticks = 2000;  // 20 USD
+  sc.generator.mid_step_rate_per_s = 8.0;
+  sc.generator.regimes = false;
+  ServerFixture fx(sc);
+  const Configs c = write_configs(fx, "gw-rs-loss", "\n[gateway]\nmax_loss = \"2\"\n", kEthUsdt);
+  for (const SessionFiles* f : {&c.gw, &c.a}) {
+    rewrite(f->config, [](std::string& t) {
+      replace_first(t, "quote_qty = 0.001", "quote_qty = 0.1");
+      replace_first(t, "max_inventory = 0.01", "max_inventory = 1");
+      replace_first(t, "levels = 1", "levels = 2");
+      replace_first(t, "max_order_qty = \"0.01\"", "max_order_qty = \"1\"");
+      replace_first(t, "max_order_notional = \"1000\"", "max_order_notional = \"100000\"");
+      replace_first(t, "max_position = \"0.02\"", "max_position = \"2\"");
+    });
+  }
+  using Open = sim::server::SimExchangeServer::OpenOrder;
+  GatewayProcess g = spawn_gateway(c.gw);
+  wait_gateway_up(fx, g);
+  const pid_t a = spawn_strategy(c.a, g);
+  // Killed with both sides quoted twice and the account flat.
+  std::vector<Open> open;
+  bool ready = false;
+  for (int i = 0; i < 400 && !ready; ++i) {
+    open = fx.server.open_orders();
+    const Qty pos = position(fx.server.stats(), 0);
+    if (open.size() == 4 && pos.is_zero()) {
+      ready = true;
+      break;
+    }
+    // The market took one of its quotes: the other side brings it back.
+    if (!pos.is_zero()) {
+      for (const Open& o : open) {
+        if ((o.side == Side::Buy) == pos.is_negative()) {
+          static_cast<void>(fx.server.fill_open_order(o.client_order_id, pos.abs()));
+          break;
+        }
+      }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  REQUIRE_MESSAGE(ready, fastmm::test::read_file(c.a.config + ".log"));
+  REQUIRE(::kill(g.pid, SIGKILL) == 0);
+  REQUIRE(::kill(a, SIGKILL) == 0);
+  CHECK(reap(g.pid) == -1);
+  CHECK(reap(a) == -1);
+  open = fx.server.open_orders();
+  const auto fill = [&](Side side) {
+    for (Open& o : open) {
+      if (o.side != side || !o.leaves.is_positive()) continue;
+      o.leaves = Qty{};
+      return fx.server.fill_open_order(o.client_order_id);
+    }
+    return Qty{};
+  };
+  for (const Side s : {Side::Buy, Side::Sell, Side::Sell, Side::Buy})
+    REQUIRE(fill(s) == Qty::from_decimal("0.1").value());
+  REQUIRE(position(fx.server.stats(), 0).is_zero());
+  const auto mid = [&] {
+    const sim::server::SimServerStats s = fx.server.stats();
+    return (s.best_bid.price.to_double() + s.best_ask.price.to_double()) / 2;
+  };
+  const double from = (open.front().price.to_double() + open.back().price.to_double()) / 2;
+  REQUIRE(wait_until([&] { return std::abs(mid() - from) > 130; }, 180000));
+
+  remove_all_of({c.gw.kill});  // the first run's own PnL
+  g = spawn_gateway(c.gw);
+  wait_gateway_up(fx, g);
+  std::this_thread::sleep_for(std::chrono::seconds(1));  // its book is in: the fills are marked
+  const pid_t a2 = spawn_strategy(c.a, g);
+  // It rests orders once its replay and reconciliation are done: the account did not trip.
+  static_cast<void>(wait_resting(fx, c.a, {}));
+  ::kill(a2, SIGTERM);
+  static_cast<void>(reap(a2));
+  static_cast<void>(::kill(g.pid, SIGTERM));
+  static_cast<void>(reap(g.pid));
+  const std::string log = fastmm::test::read_file(g.log);
+  CHECK_MESSAGE(log.find("account kill switch tripped") == std::string::npos, log);
 }
 
 TEST_CASE(
