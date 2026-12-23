@@ -6,7 +6,7 @@ The results and the machine are on [Benchmarks](../docs/explanation/benchmarks.m
 scripts/bench-e2e.sh --duration 30 --runs 3 --sim-cpu 0 --engine-cpu 1 --net-cpu 3 --out bench/results/e2e
 ./scripts/bench.sh --preset release-native --cpu 1 --rounds 3 --e2e bench/results/e2e
 python3 tools/check_budgets.py bench/results/latest
-python3 tools/bench_compare.py bench/results/baseline bench/results/latest
+python3 tools/bench_compare.py <earlier results> bench/results/latest
 ```
 
 `check_budgets.py` fails when a benchmark exceeds its budget in `bench/ci_budget.toml` by more than 10 %. `scripts/build-pgo.sh [--bolt]` builds `release-native` with PGO, and BOLT, trained on these benchmarks; shipped builds do not use it.

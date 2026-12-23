@@ -1,6 +1,6 @@
 # FastMM
 
-- **[Low latency](explanation/architecture.md#memory).** In the engine a book update becomes an order in 143 ns (p50). Core pinning, busy polling, AF_XDP or DPDK receive and OpenOnload or XLIO order entry tune the host around it.
+- **[Low latency](explanation/architecture.md#memory).** In the engine benchmark a book update cancels both stale quotes in 143 ns (p50). Core pinning, busy polling, AF_XDP or DPDK receive and OpenOnload or XLIO order entry tune the host around it.
 - **[High-performance backtesting](explanation/backtesting.md#many-runs-in-one-pass).** Thousands of parameter sets run at once, each with the result its own backtest gives: 16,384 sets over four hours of Binance BTCUSDT futures took 228 s on 8 threads.
 - **[Cross-exchange market making](how-to/strategies/xmm.md).** `xmm` quotes on one exchange and hedges each fill with an IOC on another.
 - **[One strategy for backtest, replay and live](how-to/strategies/python-hot-hooks.md).** One strategy file, in C++ or Python, runs in backtests, replays and live sessions; replays are deterministic and the simulated exchange models queue position. Python hooks marked `@fastmm.hot` compile to machine code with Numba.

@@ -83,7 +83,7 @@ The Binance bookTicker comes in one layout. The Spot and USDⓈ-M parsers read a
 
 | Number | Starts | Ends |
 |---|---|---|
-| Tick to order | a book delta pushed into the engine's feed | the last order it caused serialised into the transport: book, strategy, quote diff, risk, OMS and encoding of one cancel per side |
+| Tick to order | a book delta pushed into the engine's feed | the last order it caused serialised into the transport: book, strategy, quote diff, risk, OMS and one cancel message per side. The venue's wire encoding is a row of its own, and the journal is off; `BM_TickToOrder_SimReplaceJournal` sends the new prices with the journal on |
 | Wire to wire | the simulator sends an ITCH datagram | the simulator reads the order it caused |
 | Kernel receive to T0 | the kernel's receive timestamp | the network thread takes the frame |
 | T0 to T5 | the network thread takes the frame | the order is in the engine's outbound ring ([Status file](../reference/status-file.md#latency-intervals)) |

@@ -17,6 +17,9 @@ def main():
     a = ap.parse_args()
     base = load(glob.glob(os.path.join(a.baseline, "*.json")))
     new = load(glob.glob(os.path.join(a.latest, "*.json")))
+    if not set(base) & set(new):
+        print(f"no benchmark is in both {a.baseline} ({len(base)}) and {a.latest} ({len(new)})", file=sys.stderr)
+        return 2
     worst = 0.0
     print(f"{'benchmark':60} {'baseline':>12} {'latest':>12} {'delta':>8}")
     for name in sorted(set(base) & set(new)):

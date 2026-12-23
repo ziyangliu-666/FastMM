@@ -49,6 +49,7 @@ HOT_PATH = [
     ("", "Nasdaq ITCH message into the L2 book", "BM_ItchL2Bridge_Message", 1),
     ("", "L2 book, apply a 20-level delta", "BM_L2_ApplyDelta/20", 1),
     ("Engine", "Tick to order, simulator", "BM_TickToOrder_Sim/manual_time", 1),
+    ("", "Tick to order, cancel-replace and journal", "BM_TickToOrder_SimReplaceJournal/manual_time", 1),
     ("", "Tick to order, L1 and L2 cleared first", "BM_TickToOrder_SimCold/2048/min_time:0.002/manual_time", 1),
     ("", "Strategy: two quotes (`basic_mm`)", "BM_BasicMM_ComputeQuotes", 1),
     ("", "Quote diff against resting orders", "BM_QuoteManager_Reconcile_6Orders1Change", 1),

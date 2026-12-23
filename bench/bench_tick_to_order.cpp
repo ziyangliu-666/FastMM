@@ -87,7 +87,13 @@ class Rig {
  public:
   // `underlying`: [risk.underlying.BTC] max_net set (far from the position), so every order also
   // runs the net check over the underlying's instruments.
-  explicit Rig(bool hash_outbound, bool track_queue = false, bool underlying = false) {
+  // `replace`: the venue takes cancel-replace, so the tick sends each side's new price itself.
+  // `journal`: the engine records into a journal ring, which settle() drains.
+  explicit Rig(bool hash_outbound,
+               bool track_queue = false,
+               bool underlying = false,
+               bool replace = false,
+               bool journal = false) {
     Instrument inst{};
     inst.symbol = "BTCUSDT";
     inst.base = "BTC";
@@ -102,6 +108,8 @@ class Rig {
     tc.ack_in = LatencyParams{microseconds(100), Duration{}};
     tc.seed = 1;
     tc.hash_outbound = hash_outbound;
+    tc.supports_replace = replace;
+    if (journal) journal_ = std::make_unique<MsgRing>(1U << 24);
     clock_ = std::make_unique<SimClock>(Timestamp{seconds(1'700'000'000).ns});
     transport_ = std::make_unique<SimTransport>(*clock_, table_, tc);
     feed_ = std::make_unique<InlineFeed>(1U << 22);
@@ -123,7 +131,8 @@ class Rig {
       spec.max_net["BTC"] = "1000";
       if (auto plan = build_factor_plan(table_, FactorsSpec{}, spec)) ec.factors = *plan;
     }
-    engine_ = std::make_unique<SimEngine>(ec, table_, *clock_, *transport_, *feed_, strategy_);
+    engine_ = std::make_unique<SimEngine>(
+        ec, table_, *clock_, *transport_, *feed_, strategy_, journal_.get());
     engine_->warm_up();
     engine_->start();
     if (track_queue) static_cast<void>(engine_->queue_ahead(ClientOrderId{}));
@@ -138,6 +147,9 @@ class Rig {
   // cancel-then-new, which needs another pass). True when the venue is quiet and both quotes are
   // working, so the next tick can requote them.
   [[nodiscard]] bool settle() noexcept {
+    if (journal_) {
+      while (journal_->try_peek() != nullptr) journal_->release();
+    }
     for (int pass = 0; pass < kMaxSettlePasses; ++pass) {
       clock_->advance(milliseconds(1));
       const Timestamp now = clock_->now();
@@ -215,6 +227,7 @@ class Rig {
   std::unique_ptr<SimClock> clock_;
   std::unique_ptr<SimTransport> transport_;
   std::unique_ptr<InlineFeed> feed_;
+  std::unique_ptr<MsgRing> journal_;
   BasicMM strategy_;
   std::unique_ptr<SimEngine> engine_;
   TapeMsg snapshot_{};
@@ -254,8 +267,10 @@ static void tick_to_order(benchmark::State& state,
                           bool hash_outbound,
                           bool track_queue = false,
                           bool underlying = false,
-                          std::size_t evict_bytes = 0) {
-  auto rig = std::make_unique<Rig>(hash_outbound, track_queue, underlying);
+                          std::size_t evict_bytes = 0,
+                          bool replace = false,
+                          bool journal = false) {
+  auto rig = std::make_unique<Rig>(hash_outbound, track_queue, underlying, replace, journal);
   if (!rig->settled()) {
     state.SkipWithError("rig did not settle after the snapshot");
     return;
@@ -321,6 +336,19 @@ static void BM_TickToOrder_SimUnderlying(benchmark::State& state) {
   tick_to_order(state, false, false, true);
 }
 BENCHMARK(BM_TickToOrder_SimUnderlying)->UseManualTime();
+
+// The venue takes cancel-replace: the tick sends a Replace per side, which carries the new price,
+// where BM_TickToOrder_Sim's tick sends a Cancel per side and the New follows the venue's ack.
+static void BM_TickToOrder_SimReplace(benchmark::State& state) {
+  tick_to_order(state, false, false, false, 0, true);
+}
+BENCHMARK(BM_TickToOrder_SimReplace)->UseManualTime();
+
+// The same with the journal on, as a live session runs: the event and both orders are recorded.
+static void BM_TickToOrder_SimReplaceJournal(benchmark::State& state) {
+  tick_to_order(state, false, false, false, 0, true, true);
+}
+BENCHMARK(BM_TickToOrder_SimReplaceJournal)->UseManualTime();
 
 static void engine_step(benchmark::State& state, bool track_queue) {
   static constexpr std::int64_t kBatch = 32;
