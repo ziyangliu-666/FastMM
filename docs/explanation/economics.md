@@ -91,7 +91,7 @@ The routes out are outside what FastMM ships:
 | Market impact of your quotes | Nobody reacts to you |
 | Queue position under `l2_queue` | Fill counts are optimistic |
 | Venue rate limits, throttles, maintenance | More fills and cancels than live |
-| Funding, borrow, settlement | Absent from backtest data; live sessions book funding on Binance USDⓈ-M and Bybit linear |
+| Funding, borrow, settlement | Absent from backtest data; live sessions book funding on every perpetual connector but Deribit and Lighter |
 | Fee tiers that change with volume | `maker_bps` and `taker_bps` are constant |
 | Commission in a third asset such as BNB | Left out of fees and positions, live too ([Troubleshooting](../how-to/operations/troubleshooting.md#orders-and-reconciliation)) |
 

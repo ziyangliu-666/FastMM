@@ -48,8 +48,7 @@ The same benchmark on another machine (AMD Ryzen 7 7800X3D under WSL2, Linux 6.6
 
 | Build and path | Wire to wire p50 | p99 | Kernel receive to T0 p50 |
 |---|---:|---:|---:|
-| main (971f2207): kernel sockets, two threads | 22.5 µs | 38.9 to 114.7 µs | 3.1 µs |
-| this version: kernel sockets, two threads | 22.5 to 23.6 µs | 38.9 to 77.8 µs | 3.1 µs |
+| kernel sockets, two threads | 22.5 to 23.6 µs | 38.9 to 77.8 µs | 3.1 µs |
 | kernel sockets, one thread | 21.5 µs | 32.8 to 45.1 µs | 2.9 µs |
 | `af_packet` ring, kernel TCP, two threads | 20.5 µs | 36.8 to 45.1 µs | 0.2 µs |
 | `af_packet` ring and `user_tcp`, one thread | 18.4 to 19.5 µs | 36.9 to 49.2 µs | 0.2 µs |
@@ -78,7 +77,7 @@ The Binance bookTicker comes in one layout. The Spot and USDⓈ-M parsers read a
 | Spot bookTicker | 115 ns | 65 ns | `BM_Json_BinanceBookTicker` |
 | USDⓈ-M bookTicker | 133 ns | 92 ns | `BM_Json_BinanceUsdmBookTicker` |
 
-The simdjson column of the Spot row is main's figure for the same benchmark; `BM_Json_Binance*BookTickerGeneral` time the general path in this version (122 and 133 ns). A decoder written for exactly one frame, with no member search and AVX-512, measured 26 ns; the shaped path keeps the checks that let it hand every other frame to simdjson.
+`BM_Json_Binance*BookTickerGeneral` time the general simdjson path (122 and 133 ns). A decoder written for exactly one frame, with no member search and AVX-512, measured 26 ns; the shaped path keeps the checks that let it hand every other frame to simdjson.
 
 ## What each number times
 

@@ -12,7 +12,7 @@
 | **cancel-all** | a request that cancels every open order of an instrument or account; `fastmm-live` sends one per venue over REST at shutdown (behind a gateway, the gateway cancels the strategy's orders instead) |
 | **cancel-replace** | amending a working order's price or quantity in one request; FastMM uses it when the venue and `supports_replace` allow, else cancel then new |
 | **channel** | one connection of a venue: 0 is market data, 1 is order entry and the user stream (`ConnectionStateMsg::channel`) |
-| **client order id** | FastMM's id of an order: the session epoch in the upper 32 bits and a sequence number in the lower 32 |
+| **client order id** | FastMM's id of an order: 48 bits, the 16-bit session epoch and a 32-bit sequence number |
 | **context (`ctx`)** | the strategy's view of the engine passed to every hook (`StrategyContext`) |
 | **desired quotes** | the ladder a strategy asks for with `set_quotes` (`DesiredQuotes`), up to 8 levels per side |
 | **dry run** | `--dry-run`: public market data only, no keys; the strategy quotes on paper and nothing is sent. It runs as `<name>-dryrun`, starts flat and writes no store, kill ledger or strategy state |

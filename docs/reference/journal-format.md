@@ -86,7 +86,7 @@ Compression runs at zstd level 3, about 1 GiB of journal in 2 to 4 s of one core
 | Offset | Size | Field | Meaning |
 |---:|---:|---|---|
 | 0 | 4 | `magic` | `FMJ1` |
-| 4 | 4 | `version` | 6 (1 to 5 for old files) |
+| 4 | 4 | `version` | 7 (1 to 6 for old files) |
 | 8 | 4 | `header_bytes` | offset of the first block |
 | 12 | 4 | `instrument_count` | instruments that follow the header |
 | 16 | 8 | `session_id` | session identifier |
