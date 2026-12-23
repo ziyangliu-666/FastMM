@@ -139,6 +139,9 @@ All notable changes are recorded here (Keep a Changelog format).
 - deploy: alerts for a session that stopped, one that ends within the hour and an exporter that reads no status.
 - store: a store records the oldest version that reads it, so `fastmm-pnl` and `fastmm.store` open a newer one that only added columns.
 ### Changed
+- backtest: the Tardis, Binance and CSV readers split and parse a row without a loop over its bytes; four hours of BTCUSDT depth run in half the time.
+- core: a decimal of up to 16 characters is parsed without a loop over its digits; 20 levels of Binance or Bybit JSON decode 12 to 15 % faster.
+- core: `L2Book` finds a level in about half the cycles on recorded BTCUSDT depth, and 30 % fewer on its top 20 levels.
 - venues: the Binance Spot and USDⓈ-M parsers decode a bookTicker in Binance's own layout without simdjson, 115 to 65 ns and 133 to 92 ns.
 - core: `[[windows]]` and `[engine] base_flows` are engine services (`core/service.hpp`) that reach the engine through `Engine::Kernel`.
 - core: a permit that blocks quoting is reported before the engine's other obstacles, the tightest first: a venue kill before a reconciliation.

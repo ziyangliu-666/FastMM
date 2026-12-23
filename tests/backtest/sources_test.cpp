@@ -1,5 +1,6 @@
 // Data sources: CSV parsing, array validation, journal round trip, k-way merge, and the same
 // data through every source giving identical backtest results.
+#include "../../src/backtest/csv_fields.hpp"
 #include "backtest_test_util.hpp"
 
 #include "fastmm/backtest/array_source.hpp"
@@ -8,10 +9,15 @@
 #include "fastmm/backtest/journal_source.hpp"
 #include "fastmm/backtest/synthetic_source.hpp"
 
+#include <algorithm>
+#include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <vector>
 
 using namespace fastmm;
 using namespace fastmm::bt;
@@ -175,6 +181,51 @@ TEST_CASE("backtest.csv: a file streams to the same events as its text") {
   const std::string bad = (fastmm::test::tmp_dir() / "sources_stream_bad.csv").string();
   std::ofstream(bad, std::ios::binary) << "1,T,0,B,1,1,1\n2,T,0,B,1,1,2\n2,X,0,B,1,1,3\n";
   CHECK_THROWS_WITH_AS(CsvSource{bad}, doctest::Contains("(line 3)"), std::runtime_error);
+}
+
+TEST_CASE("backtest.csv: fields split at every length and position") {
+  for (std::size_t len = 0; len <= 70; ++len) {
+    for (std::size_t gap = 1; gap <= 20; ++gap) {
+      std::vector<char> line(len);  // exactly the line, for the address sanitizer
+      std::vector<std::string> want(1);
+      for (std::size_t i = 0; i < len; ++i) {
+        line[i] = (i * 7 + len) % gap == 0 ? ',' : static_cast<char>('a' + i % 26);
+        if (line[i] == ',') {
+          want.emplace_back();
+        } else {
+          want.back().push_back(line[i]);
+        }
+      }
+      bt::csv::Fields<5> f;
+      const std::size_t n = f.split(std::string_view(line.data(), len));
+      CAPTURE(std::string(line.data(), len));
+      REQUIRE(n == want.size());
+      for (std::size_t i = 0; i < std::min<std::size_t>(n, 5); ++i) REQUIRE(f[i] == want[i]);
+    }
+  }
+}
+
+TEST_CASE("backtest.csv: unsigned integers, up to the largest and no further") {
+  std::uint64_t v = 0;
+  for (const char* good :
+       {"0", "7", "12345678", "1788220800464000", "00000000000000000001", "18446744073709551615"}) {
+    CAPTURE(good);
+    REQUIRE(bt::csv::parse_u64(good, v));
+    CHECK(v == std::strtoull(good, nullptr, 10));
+  }
+  for (const char* bad : {"",
+                          "18446744073709551616",
+                          "99999999999999999999",
+                          "1234567a",
+                          "12345678/0",
+                          ":2345678",
+                          "1234 678",
+                          "-1",
+                          "1788220800464\xb0"
+                          "00"}) {
+    CAPTURE(bad);
+    CHECK(!bt::csv::parse_u64(bad, v));
+  }
 }
 
 TEST_CASE("backtest.csv: malformed input is rejected with the line number") {

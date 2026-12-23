@@ -21,7 +21,6 @@ constexpr std::size_t kReadChunk = 1U << 20;
 
 using csv::parse_epoch_ns;
 using csv::parse_u64;
-using csv::split;
 
 Price parse_price(std::string_view s, const CsvLineReader& r) {
   const auto p = Price::from_decimal(s);
@@ -239,12 +238,12 @@ void BinanceBookTickerSource::reset() {
 }
 
 const EventHeader* BinanceBookTickerSource::next() {
-  std::string_view f[7];
+  csv::Fields<7> f;
   for (;;) {
     std::string_view line;
     if (!reader_.next(line)) return nullptr;
     if (line.empty()) continue;
-    const std::size_t n = split(line, f, 7);
+    const std::size_t n = f.split(line);
     if (n < 6)
       fail(reader_.path() + ":" + std::to_string(reader_.line_no()) +
            ": expected at least 6 fields, got " + std::to_string(n));
@@ -335,12 +334,12 @@ void BinanceAggTradesSource::reset() {
 }
 
 const EventHeader* BinanceAggTradesSource::next() {
-  std::string_view f[8];
+  csv::Fields<8> f;
   for (;;) {
     std::string_view line;
     if (!reader_.next(line)) return nullptr;
     if (line.empty()) continue;
-    const std::size_t n = split(line, f, 8);
+    const std::size_t n = f.split(line);
     if (n < 7)
       fail(reader_.path() + ":" + std::to_string(reader_.line_no()) +
            ": expected at least 7 fields, got " + std::to_string(n));

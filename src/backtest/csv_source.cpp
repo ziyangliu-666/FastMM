@@ -1,5 +1,7 @@
 #include "fastmm/backtest/csv_source.hpp"
 
+#include "csv_fields.hpp"
+
 #include <cstdint>
 #include <cstdlib>
 #include <memory>
@@ -9,6 +11,8 @@
 namespace fastmm::bt {
 
 namespace {
+
+using csv::parse_u64;
 
 std::unique_ptr<CsvLineReader> open_file(const std::string& path) {
   try {
@@ -26,18 +30,6 @@ std::string_view trim(std::string_view s) noexcept {
   return s;
 }
 
-bool parse_u64(std::string_view s, std::uint64_t& out) noexcept {
-  if (s.empty()) return false;
-  std::uint64_t v = 0;
-  for (char c : s) {
-    if (c < '0' || c > '9') return false;
-    const auto d = static_cast<std::uint64_t>(c - '0');
-    if (v > (UINT64_MAX - d) / 10) return false;  // overflow
-    v = v * 10 + d;
-  }
-  out = v;
-  return true;
-}
 bool parse_i64(std::string_view s, std::int64_t& out) noexcept {
   bool neg = false;
   if (!s.empty() && (s[0] == '-' || s[0] == '+')) {
@@ -55,17 +47,11 @@ bool parse_i64(std::string_view s, std::int64_t& out) noexcept {
 bool CsvSource::parse_row(std::string_view line, Row& out) {
   line = trim(line);
   if (line.empty() || line.front() == '#') return false;
-  std::string_view f[7];
-  std::size_t n = 0;
-  std::size_t start = 0;
-  for (std::size_t i = 0; i <= line.size(); ++i) {
-    if (i == line.size() || line[i] == ',') {
-      if (n < 7) f[n] = trim(line.substr(start, i - start));
-      ++n;
-      start = i + 1;
-    }
-  }
+  csv::Fields<7> fields;
+  const std::size_t n = fields.split(line);
   if (n != 7) throw std::runtime_error("CsvSource: expected 7 fields, got " + std::to_string(n));
+  std::string_view f[7];
+  for (std::size_t i = 0; i < 7; ++i) f[i] = trim(fields[i]);
   if (!parse_i64(f[0], out.ts)) {
     if (f[0] == "ts_ns" || f[0] == "ts") return false;  // header line
     throw std::runtime_error("CsvSource: bad ts '" + std::string(f[0]) + "'");

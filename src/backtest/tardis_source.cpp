@@ -17,7 +17,6 @@ namespace {
 
 using csv::parse_epoch_ns;
 using csv::parse_u64;
-using csv::split;
 
 }  // namespace
 
@@ -121,12 +120,12 @@ bool TardisFileSource::provide(Row& r) {
     r = held_;
     return true;
   }
-  std::string_view f[8];
+  csv::Fields<8> f;
   while (!done_) {
     std::string_view line;
     if (!reader_.next(line)) return false;
     if (line.empty()) continue;
-    const std::size_t n = split(line, f, 8);
+    const std::size_t n = f.split(line);
     if (n < 8)
       fail(reader_.path() + ":" + std::to_string(reader_.line_no()) + ": expected 8 fields, got " +
            std::to_string(n));
