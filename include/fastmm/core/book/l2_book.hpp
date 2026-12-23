@@ -243,35 +243,47 @@ class L2Book {
   }
   // The index of the first level at or better than `price` counted from the worst (front): a
   // lower_bound in "goodness" order; `found` when that level is at `price`. Scans the top
-  // kLinearScan levels from the best (back), then bisects the rest.
+  // kLinearScan levels from the best (back); a price behind them goes to locate_deep().
   FASTMM_FORCE_INLINE static std::size_t locate(const Levels& v,
                                                 Side side,
                                                 Price price,
                                                 bool& found) noexcept {
-    std::size_t i = v.size();
     found = false;
-    const std::size_t stop = v.size() > kLinearScan ? v.size() - kLinearScan : 0;
-    while (i > stop) {
+    std::size_t i = v.size();
+    if (i > kLinearScan && better(side, v[i - kLinearScan].price, price))
+      return locate_deep(v, side, price, found);
+    for (; i > 0; --i) {
       const Price p = v[i - 1].price;
       if (p == price) {
         found = true;
         return i - 1;
       }
       if (better(side, price, p)) return i;  // insert after v[i-1]
-      --i;
     }
-    if (stop == 0) return 0;
+    return 0;
+  }
+  // Out of line, so that the search near the top stays small where it is inlined.
+  FASTMM_NOINLINE static std::size_t locate_deep(const Levels& v,
+                                                 Side side,
+                                                 Price price,
+                                                 bool& found) noexcept {
+    // Venues publish far more levels than a side holds, so half the updates of a deep feed are
+    // behind the worst one.
+    if (better(side, v[0].price, price)) return 0;
+    // No branch on which half: it is a coin toss, and a wrong guess costs more than the step.
+    // Flipping the bits of an ask's price orders the asks as the bids are.
+    const std::int64_t flip = side == Side::Buy ? 0 : -1;
+    const std::int64_t key = price.raw ^ flip;
     std::size_t lo = 0;
-    std::size_t hi = stop;
-    while (lo < hi) {
-      const std::size_t mid = lo + (hi - lo) / 2;
-      if (better(side, price, v[mid].price)) {
-        lo = mid + 1;
-      } else {
-        hi = mid;
-      }
+    std::size_t n = v.size() - kLinearScan;
+    while (n > 1) {
+      const std::size_t half = n / 2;
+      const bool above = (v[lo + half - 1].price.raw ^ flip) < key;
+      lo += half & (std::size_t{0} - static_cast<std::size_t>(above));
+      n -= half;
     }
-    found = lo < v.size() && v[lo].price == price;
+    lo += static_cast<std::size_t>((v[lo].price.raw ^ flip) < key);
+    found = v[lo].price == price;
     return lo;
   }
   // A side flagged kTruncatedBids/Asks left out the venue's changes behind the last level it

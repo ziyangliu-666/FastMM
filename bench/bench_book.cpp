@@ -97,6 +97,33 @@ static void BM_L2_ApplyDelta(benchmark::State& state) {
 }
 BENCHMARK(BM_L2_ApplyDelta)->Arg(20)->Arg(100);
 
+// Deltas as a full-depth feed sends them: 4096 different ones of 12 levels a side, spread over 600
+// ticks. A side holds 256 levels, so about half the updates are behind the worst one, and they do
+// not repeat soon enough for the branch predictor to learn where each one goes.
+static void BM_L2_ApplyDeltaDeep(benchmark::State& state) {
+  L2Book<256> b;
+  fill_book(b, 256);
+  Xoshiro256ss rng(1);
+  constexpr std::uint32_t kLevels = 12;
+  std::vector<std::vector<std::byte>> deltas;
+  for (int i = 0; i < 4096; ++i) {
+    deltas.push_back(make_delta(kLevels, 0, rng));
+    auto* d = reinterpret_cast<BookDeltaMsg*>(deltas.back().data());
+    for (std::uint32_t k = 0; k < kLevels; ++k) {
+      d->levels()[k].price = px(10000 - static_cast<std::int64_t>(rng.uniform(600)));
+      d->levels()[kLevels + k].price = px(10001 + static_cast<std::int64_t>(rng.uniform(600)));
+    }
+  }
+  std::size_t k = 0;
+  for (auto _ : state) {
+    b.apply_delta(*reinterpret_cast<const BookDeltaMsg*>(deltas[k & 4095].data()));
+    ++k;
+    benchmark::DoNotOptimize(b.seq());
+  }
+  state.SetItemsProcessed(state.iterations() * kLevels * 2);
+}
+BENCHMARK(BM_L2_ApplyDeltaDeep);
+
 static void BM_L2_PriceForQty(benchmark::State& state) {
   L2Book<256> b;
   fill_book(b, 100);
