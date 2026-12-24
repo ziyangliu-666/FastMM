@@ -105,6 +105,7 @@ jobs:
     # targets its tests need, a little over half of the tree. The integration tests run one at a time
     # (RUN_SERIAL) and take two shards. The filters together select every test of the preset: `rest`
     # takes what no other shard names, and a suite none of them builds fails there as NOT_BUILT.
+    # fmt-c and simdjson_static are there for the install step, which copies every installed library.
     name: gcc ${{ matrix.shard }}
     strategy:
       fail-fast: false
@@ -127,7 +128,7 @@ jobs:
               src/research/all fastmm_config_tests fastmm_core_tests fastmm_docs_tests
               fastmm_modules_tests fastmm_research_tests fastmm_sim_tests fastmm_store_tests
               fastmm_xdp_tests fastmm_test_module_backtest fastmm_test_module_conflict
-              fastmm_test_module_live
+              fastmm_test_module_live fmt-c simdjson_static
             tests: >-
               -E '^((backtest|bench|codecs|hotpath|integration|net|strategies|venues)\.|fastmm_(backtest|codecs|hotpath|integration|net|strategies|venues)_tests_NOT_BUILT)'
     steps:
