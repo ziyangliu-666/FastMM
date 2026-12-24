@@ -152,16 +152,13 @@ def test_run_live_trades_stops_on_sigint_and_replays(sim, tmp_path):
     assert meta["numba"] == numba.__version__
     assert info["outbound_messages"] > 0
 
-    # BasicMMHot sends what C++ basic_mm sends: the C++ strategy with the same parameters replays
-    # the journal to the recorded outbound stream.
-    replay_cfg = _config(tmp_path, sim, strategy="basic_mm", name="replay.toml")
-    r = subprocess.run([str(REPLAY), "--journal", str(journal), "--config", str(replay_cfg),
-                        "--strategy", "basic_mm", "--verify"], capture_output=True, text=True,
-                       cwd=REPO, timeout=60)
-    assert r.returncode == 0, r.stdout + r.stderr[-3000:]
-    assert "replay MATCH" in r.stdout
-    hashes = re.findall(r"(recorded|replayed) outbound (\d+) msgs sha256 ([0-9a-f]{64})", r.stdout)
-    assert len(hashes) == 2 and hashes[0][1:] == hashes[1][1:]
+    # Against the class itself: C++ basic_mm also requotes on a balance report, which hot hooks do
+    # not see. python/tests/test_hot.py compares the two where no balance is reported.
+    import live_strategies
+
+    replayed = fastmm.replay(journal, live_strategies.BasicMMHot, verify=True)
+    assert replayed.ok, (replayed.first_mismatch, replayed.expected_message,
+                         replayed.actual_message)
 
 
 def test_python_m_fastmm_run_sets_thread_variables(sim, tmp_path):
@@ -392,7 +389,7 @@ def test_hot_and_slow_strategy_trades_publishes_stops_on_sigint_and_replays(sim,
         counts = re.findall(r"\[sim\] md=live .* orders=(\d+) ", text)
         if counts and int(counts[-1]) >= 3:
             ticks += 1
-            if ticks >= 12:  # six more seconds of trading
+            if ticks >= 24:  # twelve more seconds: the first fit needs 70 changes of the top of book
                 break
     assert proc.poll() is None, proc.communicate()[0]
     proc.send_signal(signal.SIGINT)
