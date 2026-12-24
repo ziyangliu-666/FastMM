@@ -1104,11 +1104,11 @@ class Oms {
     o.flags &= static_cast<std::uint8_t>(~Order::kReplaceOldCanceled);
   }
 
-  void terminate(OmsUpdate& u,
-                 Handle<Order> h,
-                 Order& o,
-                 OrderState final_state,
-                 bool by_reconcile = false) noexcept {
+  FASTMM_HOT void terminate(OmsUpdate& u,
+                            Handle<Order> h,
+                            Order& o,
+                            OrderState final_state,
+                            bool by_reconcile = false) noexcept {
     o.state = final_state;
     if (final_state == OrderState::Canceled) ++stats_.canceled;
     --stats_.open;

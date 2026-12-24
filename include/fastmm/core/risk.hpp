@@ -404,11 +404,11 @@ class RiskEngine {
     return r;
   }
 
-  FASTMM_NOINLINE RejectReason evaluate(const OrderIntent& o,
-                                        const Instrument& inst,
-                                        const RiskInputs& in,
-                                        Qty exclude_open,
-                                        bool count_order) noexcept {
+  FASTMM_NOINLINE FASTMM_HOT RejectReason evaluate(const OrderIntent& o,
+                                                   const Instrument& inst,
+                                                   const RiskInputs& in,
+                                                   Qty exclude_open,
+                                                   bool count_order) noexcept {
     const std::uint64_t kill = kill_.load(std::memory_order_acquire);
     if (FASTMM_UNLIKELY((kill & 1U) != 0) && !in.flatten) return RejectReason::KillSwitch;
     if (FASTMM_UNLIKELY((kill & venue_bit(o.venue)) != 0)) return RejectReason::VenueKilled;

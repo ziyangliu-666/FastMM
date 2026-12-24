@@ -1786,7 +1786,7 @@ class Engine {
     unlatch_clock();
   }
 
-  void dispatch(const EventHeader* h) noexcept {
+  FASTMM_HOT void dispatch(const EventHeader* h) noexcept {
     switch (h->type) {
       [[likely]] case EventType::BookDelta:
       case EventType::BookSnapshot:
@@ -1925,7 +1925,7 @@ class Engine {
 
   // ---- market data --------------------------------------------------------------------------
 
-  void on_book_delta(const BookDeltaMsg& d) noexcept {
+  FASTMM_HOT void on_book_delta(const BookDeltaMsg& d) noexcept {
     const InstrumentId id = d.hdr.instrument;
     if (FASTMM_UNLIKELY(!instruments_.contains(id))) return;
     Book& b = books_[id.value];
@@ -1983,7 +1983,7 @@ class Engine {
 
   // What a change of an instrument's book does besides the book: the risk engine's mid, the
   // positions' marks, a crossed book's pull, the strategy.
-  void book_changed(InstrumentId id, const Book& b, Cycles t2) noexcept {
+  FASTMM_HOT void book_changed(InstrumentId id, const Book& b, Cycles t2) noexcept {
     const Timestamp now = now_;
     const Instrument& inst = instruments_.get(id);
     if (FASTMM_LIKELY(b.is_valid())) {
@@ -3573,7 +3573,7 @@ class Engine {
       own_->on_outbound(h);
   }
   // Queue position updates, out of line: the market-data handlers keep only the check.
-  FASTMM_NOINLINE void queue_on_book(const BookDeltaMsg& d, const Book& b) noexcept {
+  FASTMM_NOINLINE FASTMM_HOT void queue_on_book(const BookDeltaMsg& d, const Book& b) noexcept {
     const InstrumentId id = d.hdr.instrument;
     queue_.on_book(
         d,
@@ -3658,7 +3658,9 @@ class Engine {
   }
 
   // `hold_done`: on_fill moved the order's hold already.
-  void after_oms_update(const OmsUpdate& u, const EventHeader& h, bool hold_done = false) noexcept {
+  FASTMM_HOT void after_oms_update(const OmsUpdate& u,
+                                   const EventHeader& h,
+                                   bool hold_done = false) noexcept {
     if (FASTMM_UNLIKELY(balances_live_) && !hold_done && u.changed && u.slot.valid())
       update_hold(u, h.exch_ts);
     if (u.known) {
@@ -3689,7 +3691,7 @@ class Engine {
     flush_out();
   }
 
-  void on_order_ack(const OrderAckMsg& m) noexcept {
+  FASTMM_HOT void on_order_ack(const OrderAckMsg& m) noexcept {
     own_inbound(m.hdr);
     // A replace keeps its place in the queue at the same price and no more than the leaves (the
     // simulator's rule); otherwise the order joins the back again at its new price.
@@ -5589,7 +5591,7 @@ class Engine {
     return open_after.raw <= (pos < 0 ? -pos : pos);
   }
 
-  bool place_quote(QuoteAction& a) noexcept {
+  FASTMM_HOT bool place_quote(QuoteAction& a) noexcept {
     switch (a.kind) {
       case QuoteActionKind::New: {
         NewOrderRequest r{};
@@ -5692,9 +5694,8 @@ class Engine {
   // position on). The price collar, the fat-finger band, the size, notional and rate limits all
   // still apply.
   // `buy`: price the order ([capacity]) on the account it goes to; refused PricedOut below it.
-  Result<ClientOrderId, RejectReason> submit_new(const NewOrderRequest& req,
-                                                 bool flatten = false,
-                                                 const Purchase* buy = nullptr) noexcept {
+  FASTMM_HOT Result<ClientOrderId, RejectReason> submit_new(
+      const NewOrderRequest& req, bool flatten = false, const Purchase* buy = nullptr) noexcept {
     // A tier that takes no orders still lets a flatten slice through.
     if (FASTMM_UNLIKELY(!instruments_.contains(req.instrument) || closed(req.instrument))) {
       if (!instruments_.contains(req.instrument) || not_trading(req.instrument) || !flatten)
@@ -6696,7 +6697,7 @@ class Engine {
     return best;
   }
 
-  Result<void, RejectReason> submit_cancel(Handle<Order> h) noexcept {
+  FASTMM_HOT Result<void, RejectReason> submit_cancel(Handle<Order> h) noexcept {
     // The venue refuses a cancel on an instrument it does not trade; the order stays as the engine
     // knows it until the reconciliation that follows the instrument's return.
     if (FASTMM_UNLIKELY(oms_.is_live(h) && not_trading(oms_.get(h).instrument)))
@@ -6716,7 +6717,9 @@ class Engine {
     return {};
   }
 
-  Result<void, RejectReason> submit_replace(Handle<Order> h, Price px, Qty qty) noexcept {
+  FASTMM_HOT Result<void, RejectReason> submit_replace(Handle<Order> h,
+                                                       Price px,
+                                                       Qty qty) noexcept {
     if (!oms_.is_live(h)) return fail(RejectReason::UnknownOrder);
     const Order& o = oms_.get(h);
     if (!o.is_working()) return fail(RejectReason::InvalidState);
@@ -7159,7 +7162,7 @@ class Engine {
     static_cast<void>(out_batch_.push_back(hdr));
   }
 
-  void flush_out() noexcept {
+  FASTMM_HOT void flush_out() noexcept {
     if (out_batch_.empty()) return;
     const Cycles t4 = clock_.cycles();
     const std::size_t ok =
@@ -7383,7 +7386,7 @@ class Engine {
   }
 
   // ---- one step ---------------------------------------------------------------------------------
-  std::size_t step_from(const EventHeader* first) noexcept {
+  FASTMM_HOT std::size_t step_from(const EventHeader* first) noexcept {
     ++stats_.steps;
     in_engine_ = true;
     catch_up();

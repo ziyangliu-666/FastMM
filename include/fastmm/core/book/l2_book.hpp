@@ -127,7 +127,7 @@ class L2Book {
 
   // Applies a BookDeltaMsg (or snapshot with kSnapshot). Uses last_update_id as seq and
   // exch_ts (falling back to recv_ts) as the update time.
-  void apply_delta(const BookDeltaMsg& d) noexcept {
+  FASTMM_HOT void apply_delta(const BookDeltaMsg& d) noexcept {
     const Timestamp ts = d.hdr.exch_ts.valid() ? d.hdr.exch_ts : d.hdr.recv_ts;
     if (d.is_snapshot()) {
       apply_snapshot(d.bids(), d.asks(), d.last_update_id, ts);

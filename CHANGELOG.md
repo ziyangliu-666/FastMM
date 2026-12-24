@@ -142,6 +142,7 @@ All notable changes are recorded here (Keep a Changelog format).
 - backtest: the Tardis, Binance and CSV readers split and parse a row without a loop over its bytes; four hours of BTCUSDT depth run in half the time.
 - core: a decimal of up to 16 characters is parsed without a loop over its digits; 20 levels of Binance or Bybit JSON decode 12 to 15 % faster.
 - core: `L2Book` finds a level in about half the cycles on recorded BTCUSDT depth, and 30 % fewer on its top 20 levels.
+- core: the functions between a book update and its orders sit next to each other in the binary (`FASTMM_HOT`), so tick to order depends less on where unrelated code falls.
 - venues: the Binance Spot and USDⓈ-M parsers decode a bookTicker in Binance's own layout without simdjson, 115 to 65 ns and 133 to 92 ns.
 - core: `[[windows]]` and `[engine] base_flows` are engine services (`core/service.hpp`) that reach the engine through `Engine::Kernel`.
 - core: a permit that blocks quoting is reported before the engine's other obstacles, the tightest first: a venue kill before a reconciliation.

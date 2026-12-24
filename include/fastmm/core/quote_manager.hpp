@@ -268,11 +268,11 @@ class QuoteManager {
 
   // Reconciles desired vs resting for one instrument. Returns the number of actions placed.
   template <class Placer>
-  std::uint32_t reconcile(const Instrument& inst,
-                          const DesiredQuotes& desired,
-                          const Oms& oms,
-                          Timestamp now,
-                          Placer&& place) noexcept {
+  FASTMM_HOT std::uint32_t reconcile(const Instrument& inst,
+                                     const DesiredQuotes& desired,
+                                     const Oms& oms,
+                                     Timestamp now,
+                                     Placer&& place) noexcept {
     InstState& st = state_[inst.id.value];
     st.pulled = false;
     st.paused = false;
@@ -512,11 +512,11 @@ class QuoteManager {
   // now. The ack of an order that was pending at a requote applies the recorded target. While the
   // instrument is pulled, an order that has just become working is cancelled instead.
   template <class Placer>
-  void on_order_update(const OmsUpdate& u,
-                       const Instrument& inst,
-                       const Oms& oms,
-                       Timestamp now,
-                       Placer&& place) noexcept {
+  FASTMM_HOT void on_order_update(const OmsUpdate& u,
+                                  const Instrument& inst,
+                                  const Oms& oms,
+                                  Timestamp now,
+                                  Placer&& place) noexcept {
     if (!is_quote_tag(u.order.user_tag)) return;
     const Side side = static_cast<Side>((u.order.user_tag >> 8) & 1U);
     const std::uint32_t lvl = u.order.user_tag & 0xFFU;

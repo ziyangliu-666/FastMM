@@ -11,6 +11,11 @@
 #if defined(__GNUC__) || defined(__clang__)
 #define FASTMM_FORCE_INLINE inline __attribute__((always_inline))
 #define FASTMM_NOINLINE __attribute__((noinline))
+// A function on the way from a book update to its orders, or from their acks. The linker puts
+// these next to each other (.text.hot): which of them share an L1 instruction cache set then
+// depends on them alone. Among the rest of the binary, an unrelated change moved tick to order by
+// 10 %.
+#define FASTMM_HOT __attribute__((hot))
 #define FASTMM_LIKELY(x) __builtin_expect(!!(x), 1)
 #define FASTMM_UNLIKELY(x) __builtin_expect(!!(x), 0)
 #define FASTMM_UNREACHABLE() __builtin_unreachable()
@@ -18,6 +23,7 @@
 #else
 #define FASTMM_FORCE_INLINE inline
 #define FASTMM_NOINLINE
+#define FASTMM_HOT
 #define FASTMM_LIKELY(x) (x)
 #define FASTMM_UNLIKELY(x) (x)
 #define FASTMM_UNREACHABLE() std::abort()
